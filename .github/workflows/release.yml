@@ -402,10 +402,20 @@ jobs:
               | jq -r --argjson want "$ARCHES" '[.manifests[] | select(.platform.os == "linux" and (.platform.architecture as $a | $want | index($a) != null))]
                        | unique_by(.platform.architecture) | .[].digest')"
             [ "$(printf '%s\n' "$digests" | grep -c .)" = "$(printf '%s' "$ARCHES" | jq length)" ] || { echo "$source 缺架构（要 $ARCH_LIST）"; exit 1; }
+            # 先把每个架构按摘要原样复制到目标仓库，再在目标仓库里合成标签。不用 imagetools create 直接跨仓库复制：它会把
+            # 指向这个镜像的构建证明一起带过去，上游用新格式的证明（config 是 application/vnd.oci.empty.v1+json，rustfs 1.0.7 起）
+            # 阿里云个人版拒收（denied: unknown manifest class）。skopeo 只复制清单和它的层，--preserve-digests 保证摘要不变
+            repo="${target%:*}"
+            for digest in $digests; do
+              docker run --rm -v "$HOME/.docker/config.json:/auth.json:ro" "$SKOPEO" copy --retry-times 3 --preserve-digests \
+                --dest-authfile /auth.json "docker://${source%%:*}@$digest" "docker://$repo@$digest"
+            done
             # shellcheck disable=SC2046  # 每个摘要一个参数
-            docker buildx imagetools create --tag "$target" $(printf '%s\n' "$digests" | sed "s|^|${source%%:*}@|")
+            docker buildx imagetools create --tag "$target" $(printf '%s\n' "$digests" | sed "s|^|$repo@|")
             echo "已同步 $source → $target"
           done
+        env:
+          SKOPEO: quay.io/skopeo/stable:v1.25.1
 
   release:
     name: GitHub Release
