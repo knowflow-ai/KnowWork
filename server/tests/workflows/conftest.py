@@ -17,7 +17,14 @@ from knowwork_server.access.models import ACCESS_RLS_TABLES, ACCESS_TABLES
 from knowwork_server.access.rls import enable_row_level_security
 from knowwork_server.access.service import AccessService
 from knowwork_server.db.base import Base, make_engine, make_sessionmaker
-from knowwork_server.kernel.contract import CancelResult, KernelEvent, SessionNotFound
+from knowwork_server.kernel.contract import (
+    HOST_INSTANCE_KIND,
+    LIVE_SOURCE,
+    ROOT_SOURCE,
+    CancelResult,
+    KernelEvent,
+    SessionNotFound,
+)
 from knowwork_server.skills import SKILL_RLS_TABLES, SKILL_TABLES, LocalBlobStore, build_skills
 from knowwork_server.skills.views import Actor as SkillActor
 from knowwork_server.tools import build_tool_service
@@ -134,7 +141,7 @@ class ScriptedKernel:
 
     def _push(self, session_id: str, kind: str, data: dict) -> None:
         frames = self._frames[session_id]
-        frames.append(KernelEvent(epoch="e1", cursor=len(frames) + 1, kind=kind, time=1, data=data))
+        frames.append(KernelEvent(epoch=ROOT_SOURCE, cursor=len(frames) + 1, kind=kind, time=1, data=data))
         self._changed[session_id].set()
 
     async def send(self, session_id, turn):
@@ -154,12 +161,20 @@ class ScriptedKernel:
             self._push(session_id, kind, data)
         return f"m{n}"
 
-    async def subscribe(self, session_id, *, after=0, epoch=None):
+    async def subscribe(self, session_id, *, positions=None):
+        # 照真实宿主的事件流（runtime-host 的 http-host.mjs streamEvents）：位置按 {来源: 官方序号} 给，
+        # 开头一帧实例号、积压之后一帧此刻的 Agent 状态，这两帧来源是 live、游标是 0，不能拿来当续读位置
+        after = (positions or {}).get(ROOT_SOURCE, 0)
+        yield KernelEvent(epoch=LIVE_SOURCE, cursor=0, kind=HOST_INSTANCE_KIND, data={"instance": "i1"})
+        status_sent = False
         while True:
             frames = self._frames.get(session_id, [])
             for frame in frames[after:]:
                 after = frame.cursor
                 yield frame
+            if not status_sent:
+                status_sent = True
+                yield KernelEvent(epoch=LIVE_SOURCE, cursor=0, kind="agent/status", data={"status": "running"})
             changed = self._changed[session_id]
             changed.clear()
             if len(self._frames.get(session_id, [])) <= after:

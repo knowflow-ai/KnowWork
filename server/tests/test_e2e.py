@@ -128,7 +128,8 @@ async def api_key_for(runtime, *, member: bool) -> dict:
     user = await runtime.identity.users.create_user(email=f"u{secrets.token_hex(4)}@example.com", name="测试")
     if member:
         await runtime.access.ensure_default_workspace(user.id)
-    scopes = ["conversations:use", "skills:read", "skills:write", "tools:manage"] if member else ["conversations:use"]
+    scopes = (["conversations:use", "skills:read", "skills:write", "tools:manage", "workflows:run"] if member
+              else ["conversations:use"])
     key = await runtime.identity.api_keys.create(user_id=user.id, name="e2e", scopes=scopes)
     return {"authorization": f"Bearer {key.plaintext}"}
 
@@ -263,12 +264,25 @@ async def test_first_message_with_a_mention_runs_in_a_brand_new_conversation(app
         assert events[-1]["event"] == "run.completed", events[-1]
 
 
-def skill_package(name: str, body: str) -> bytes:
+def skill_package(name: str, body: str, workflow: str | None = None) -> bytes:
     text_md = f"---\nname: {name}\ndescription: 按公司模板写周报\nversion: 1.0.0\n---\n\n{body}\n"
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
         archive.writestr(f"{name}/SKILL.md", text_md)
+        if workflow is not None:
+            archive.writestr(f"{name}/workflow.yaml", workflow)
     return buffer.getvalue()
+
+
+async def install_and_publish(client, headers, package: bytes) -> dict:
+    base = "/api/workspaces/default/skills"
+    installed = await client.post(base, content=package, headers={**headers, "content-type": "application/zip"})
+    assert installed.status_code == 201, installed.text
+    skill = installed.json()
+    published = await client.post(f"{base}/{skill['id']}/publish", json={},
+                                  headers={**headers, "if-match": str(skill["draftRevision"])})
+    assert published.status_code == 201, published.text
+    return skill
 
 
 async def test_published_skill_reaches_the_model(app_db):
@@ -304,6 +318,38 @@ async def test_published_skill_reaches_the_model(app_db):
         assert upstream.requests[2]["body"]["messages"][-1]["role"] == "tool"
         assert body in loaded, "模型经 skill 工具加载，工具结果里应是技能正文"
         assert events[-1]["event"] == "run.completed", [e["event"] for e in events]
+
+
+SUMMARY_WORKFLOW = """
+version: 1
+steps:
+  - key: summarize
+    type: agent
+    prompt: 总结本周进展
+    output_schema: {type: object, properties: {summary: {type: string}}, required: [summary]}
+output: "${steps.summarize.output}"
+"""
+
+
+async def test_workflow_agent_step_runs_on_the_real_host(app_db):
+    """工作流的 agent 步骤在真实宿主上跑完：第一次回答不合格，同一个子会话里再要一次，第二轮只认第二轮的回答
+    （续读位置按来源记、不被进程内的帧冲掉，否则会从头重放、把上一轮的「本轮完成」当成这一轮的）。"""
+    async with stack(app_db, ["不是 JSON", '{"summary": "第二次"}']) as s:
+        client, headers, upstream = s["client"], s["headers"], s["upstream"]
+        skill = await install_and_publish(client, headers, skill_package("weekly-summary", "按流程总结。",
+                                                                          SUMMARY_WORKFLOW))
+        runs = "/api/workspaces/default/workflow-runs"
+        started = await client.post(runs, json={"skillId": skill["id"], "inputs": {}}, headers=headers)
+        assert started.status_code == 202, started.text
+        run_id = started.json()["id"]
+        async with asyncio.timeout(60):
+            while (run := (await client.get(f"{runs}/{run_id}", headers=headers)).json())["status"] in (
+                    "pending", "running"):
+                await asyncio.sleep(0.2)
+        assert run["status"] == "succeeded", run
+        assert run["output"] == {"summary": "第二次"} and run["steps"][0]["attempts"] == 1
+        assert len(upstream.requests) == 2
+        assert "不是合法的 JSON" in json.dumps(upstream.requests[1]["body"]["messages"][-1], ensure_ascii=False)
 
 
 async def test_mcp_tools_run_through_the_bridge_with_approval(app_db):

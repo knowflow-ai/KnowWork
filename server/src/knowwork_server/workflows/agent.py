@@ -14,14 +14,22 @@ import contextlib
 import json
 import logging
 import re
-from collections.abc import Iterable
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 import httpx
 
 from ..conversations.events_v1 import ProjectionState, project
-from ..kernel.contract import AgentKernel, KernelError, SessionPolicy, SessionSpec, TurnInput
+from ..kernel.contract import (
+    LIVE_FRAME_KIND,
+    LIVE_SOURCE,
+    AgentKernel,
+    KernelError,
+    KernelEvent,
+    SessionPolicy,
+    SessionSpec,
+    TurnInput,
+)
 from ..skills.workflow_def import AgentStep
 from ..tools.service import ToolService
 from .errors import StepFailed, StepInterrupted
@@ -33,12 +41,18 @@ DEFAULT_EXTRA_DENY = ("skill", "subagent")  # DSH 内置工具：子会话不加
 FENCE = re.compile(r"^```(?:json)?\s*\n(.*)\n```$", re.DOTALL)
 MAX_REPLY = 200_000
 INFRA_ERRORS = (KernelError, httpx.HTTPError, OSError)
+# 续读位置：各来源已收到的官方序号（根会话 host、子 Agent host:<子会话>），同 conversations/pump.py 交给 subscribe 的
+Positions = Mapping[str, int]
 
 
-@dataclass(frozen=True)
-class _Cursor:
-    after: int = 0
-    epoch: str | None = None
+def _advance(positions: Positions, frame: KernelEvent) -> Positions | None:
+    """收到一帧后的续读位置；进程内的帧（来源 live 的状态、实例号，和逐字输出）返回 None。
+
+    这些帧不带官方序号（游标是 0 或当时最后一个），拿来当位置会让重试那一轮从头重放，
+    读到上一轮的「本轮完成」就把上一轮的回答当成这一轮的；它们也不参与本步完成判定。"""
+    if frame.kind == LIVE_FRAME_KIND or frame.epoch == LIVE_SOURCE:
+        return None
+    return {**positions, frame.epoch: frame.cursor}
 
 
 def compose_prompt(prompt: str, step_input: Any, schema: dict[str, Any]) -> str:
@@ -117,9 +131,9 @@ class KernelAgentRunner:
         return SessionSpec(session_id=session_id, policy=SessionPolicy(deny=deny), tools_token=token)
 
     async def _converse(self, session_id: str, step: AgentStep, prompt: str, step_input: Any) -> Any:
-        text, cursor, problem = compose_prompt(prompt, step_input, step.output_schema), _Cursor(), ""
+        text, positions, problem = compose_prompt(prompt, step_input, step.output_schema), {}, ""
         for _ in range(step.max_retries + 1):
-            reply, cursor = await self._turn(session_id, text, cursor)
+            reply, positions = await self._turn(session_id, text, positions)
             value, problem = parse_reply(reply, step.output_schema)
             if problem is None:
                 return value
@@ -127,17 +141,21 @@ class KernelAgentRunner:
         raise StepFailed("output_schema_mismatch",
                          f"重试 {step.max_retries} 次后输出仍不符合步骤声明：{problem}", "generation")
 
-    async def _turn(self, session_id: str, text: str, cursor: _Cursor) -> tuple[str, _Cursor]:
+    async def _turn(self, session_id: str, text: str, positions: Positions) -> tuple[str, Positions]:
         try:
             await self._kernel.send(session_id, TurnInput(text=text[:200_000]))
-            return await self._await_turn_end(session_id, cursor)
+            return await self._await_turn_end(session_id, positions)
         except INFRA_ERRORS as error:
             raise StepInterrupted("runtime_unavailable", "运行时暂时不可用，稍后可以续跑") from error
 
-    async def _await_turn_end(self, session_id: str, cursor: _Cursor) -> tuple[str, _Cursor]:
+    async def _await_turn_end(self, session_id: str, positions: Positions) -> tuple[str, Positions]:
+        """从上一轮结束的位置接着读，直到这一轮结束；返回助手回答和新的续读位置。"""
         state, reply = ProjectionState(), ""
-        async for frame in self._kernel.subscribe(session_id, after=cursor.after, epoch=cursor.epoch):
-            cursor = _Cursor(after=frame.cursor, epoch=frame.epoch)
+        async for frame in self._kernel.subscribe(session_id, positions=dict(positions)):
+            advanced = _advance(positions, frame)
+            if advanced is None:
+                continue
+            positions = advanced
             state, events = project(state, frame.kind, frame.data, seq=frame.cursor, time=frame.time)
             reply = _assistant_text(frame.kind, frame.data) or reply
             for event in events:
@@ -148,7 +166,7 @@ class KernelAgentRunner:
                 elif kind in ("run.failed", "run.cancelled"):
                     raise StepFailed("agent_turn_failed", "子会话这一轮没有正常完成", "generation")
                 elif kind == "run.completed":
-                    return reply, cursor
+                    return reply, positions
         raise StepInterrupted("runtime_stream_closed", "运行时的事件流中断，稍后可以续跑")
 
     async def _dispose(self, session_id: str) -> None:

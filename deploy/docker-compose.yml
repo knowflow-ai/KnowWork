@@ -285,7 +285,9 @@ services:
     environment:
       <<: [*server-env, *sandbox-env]
       KNOWWORK_AUTO_MIGRATE: "false"
+      # 开放给部署方调的只有这三项（同 guide/configuration.md「后台任务」）；其余池用默认值，要开放时在这里加一行、同步写进文档和 .env.example
       KNOWWORK_JOB_CORE_SLOTS: ${KNOWWORK_JOB_CORE_SLOTS:-2}
+      KNOWWORK_JOB_ANALYSIS_SLOTS: ${KNOWWORK_JOB_ANALYSIS_SLOTS:-1}
       KNOWWORK_JOB_GRACE_SECONDS: ${KNOWWORK_JOB_GRACE_SECONDS:-60}
       # api 的内部端口：扩展替用户发起后台对话（conversations/background.py）
       KNOWWORK_INTERNAL_URL: http://${KNOWWORK_API_HOST_LINK_IP:-172.30.240.10}:8001
