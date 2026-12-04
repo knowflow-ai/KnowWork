@@ -26,6 +26,7 @@ from .snapshot import (
     ProfileNarrowing,
     ProfileSkill,
     ProfileTool,
+    ProfileUpload,
     RuntimeProfile,
     TurnSelection,
     base_in,
@@ -65,6 +66,7 @@ class ProfileFacts:
     host_denied: tuple[str, ...] = ()
     narrowing: ProfileNarrowing | None = None
     plugins: tuple[str, ...] = ()  # 这个人此刻生效的预置插件键（plugins 模块算好的）
+    uploads: tuple[ProfileUpload, ...] = ()  # 要在共享宿主里装的空间插件（plugins 模块算好的）
 
 
 def compile_profile(facts: ProfileFacts) -> RuntimeProfile:
@@ -85,7 +87,8 @@ def compile_profile(facts: ProfileFacts) -> RuntimeProfile:
         tools=tools, denied_tools=_denied((n for n in names if n not in allowed), facts.host_denied),
         skills=_skills(skills, selection.skills), knowledge=knowledge, bound_knowledge=bound,
         dropped_conditions=selection.dropped_conditions, pins=selection.pins,
-        plugins=tuple(sorted(set(facts.plugins))))
+        plugins=tuple(sorted(set(facts.plugins))),
+        uploads=tuple(sorted(set(facts.uploads), key=lambda item: (item.name, item.digest))))
 
 
 def _within(selection: TurnSelection, allowed: tuple[str, ...] | None) -> TurnSelection:

@@ -1,0 +1,15 @@
+{
+  "maxUis": 8,
+  "maxAppBytes": 524288,
+  "maxFileBytes": 4194304,
+  "maxTotalBytes": 16777216,
+  "fileSuffixes": [
+    ".js",
+    ".jsx",
+    ".mjs",
+    ".css",
+    ".json"
+  ],
+  "maxDomains": 32,
+  "domainPattern": "^(?:https?|wss?)://(?:\\*\\.)?[A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)*(?::[0-9]{1,5})?$"
+}

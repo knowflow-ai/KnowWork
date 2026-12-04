@@ -5,7 +5,6 @@
  * - 回答命中（词跨两块）：不重试、客户端看不到完整的词，以 CONTENT_BLOCKED 结束，话术是管理员写的；
  * - 工具参数命中：工具不执行；
  * - 没开：检查接口一次都不调，流程照旧；检查接口出错：开了检查的不放行，以 CHECK_UNAVAILABLE 结束；
- * - 个人专属宿主里模型网关拦下（调用前回 HTTP 错误，或输出中途发错误事件）：换成同样的结束和话术，不重试。
  * - 一次模型调用比令牌有效期长（推理很久才开始写）：中途换了令牌，回答用新令牌送检，不报检查不可用。
  */
 
@@ -207,29 +206,6 @@ test('检查接口出错：开了检查的不放行', async () => {
     await env.stop()
   }
 })
-
-for (const [name, refuse, code, guard] of [
-  ['调用前回 400（网关查到系统提示里的词）', { status: 400, message: `knowwork-content-blocked: ${MESSAGE}` }, 'CONTENT_BLOCKED', {}],
-  ['输出中途发错误事件', { text: '好的，这就', message: `knowwork-content-blocked: ${MESSAGE}` }, 'CONTENT_BLOCKED', {}],
-  ['检查接口不通回 503（本来会重试的状态）', { status: 503, message: 'knowwork-check-unavailable: 内容检查暂时不可用，请稍后再试' },
-    'CHECK_UNAVAILABLE', {}],
-  ['宿主这边没开输出检查', { text: '好的', message: `knowwork-content-blocked: ${MESSAGE}` }, 'CONTENT_BLOCKED', { output: false }],
-]) {
-  test(`专属宿主里模型网关拦下（${name}）：换成同样的结束和话术，不重试`, async () => {
-    const env = await startEnv([{ refuse }, { text: '不该走到这里' }], { guard })
-    try {
-      await open(env.host, 'guard-gateway')
-      const frames = await ask(env.host, 'guard-gateway', '整理一下本周的进度')
-      assert.equal(env.chat().length, 1, '不重试')
-      const end = turnEnd(frames)
-      assert.equal(end?.reason?.kind, 'error')
-      assert.equal(end?.reason?.error?.code, code)
-      assert.equal(end?.reason?.error?.message, refuse.message.slice(refuse.message.indexOf(':') + 1).trim())
-    } finally {
-      await env.stop()
-    }
-  })
-}
 
 test('长任务目标：用 /goal 写进去的目标命中，自动接着做的那一轮不调模型，目标标成卡住、写明原因', async () => {
   const env = await startEnv([{ text: '好的' }], { overlays: true })

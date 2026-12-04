@@ -12,6 +12,7 @@ import {
   type ConversationSummary,
 } from '../../api/conversations';
 import { readableError } from '../../api/http';
+import { slotItems } from '../../slots/registry';
 import { confirm } from '../../ui/confirmStore';
 import { Dialog, DialogActions } from '../../ui/Dialog';
 import { Field } from '../../ui/Field';
@@ -72,7 +73,10 @@ const SOURCES: Readonly<Record<string, string>> = {
   [DEVICE_SOURCE]: '本机',
 };
 
-/** showSource：标题后面写来源小字（「本机」「企业微信」）；分组里已经说明了来源的（例如桌面端的工作区）不写 */
+/**
+ * showSource：标题后面写来源小字（「本机」「企业微信」），带会话预设的写预设的名字（例如「创造模式」，扩展在 chat.presets 登记的）；
+ * 分组里已经说明了来源的（例如桌面端的工作区）不写
+ */
 export function ConversationItem({
   item,
   showSource = true,
@@ -103,13 +107,14 @@ export function ConversationItem({
     }
   };
 
+  const mark =
+    SOURCES[item.source] ??
+    (item.preset ? slotItems('chat.presets').find((preset) => preset.key === item.preset)?.label : undefined);
   return (
     <div className="kw-conversation-item">
       <NavLink to={to} className={linkClass} title={title}>
         <span className="kw-ellipsis">{title}</span>
-        {showSource && SOURCES[item.source] ? (
-          <span className="kw-conversation-source">{SOURCES[item.source]}</span>
-        ) : null}
+        {showSource && mark ? <span className="kw-conversation-source">{mark}</span> : null}
       </NavLink>
       <Menu>
         <Menu.Trigger>

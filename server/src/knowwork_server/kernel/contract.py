@@ -41,6 +41,14 @@ class SessionOwner(_Frozen):
     user_id: str = Field(min_length=1, max_length=128)
 
 
+class UploadRef(_Frozen):
+    """要在共享宿主里装的一个空间插件（方案 tech-design-shared-host-plugins §3.1）：包名与试装通过的那份压缩包的摘要，
+    宿主按摘要向业务服务取包、核对后装上。"""
+
+    name: str = Field(pattern=r"^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]{0,213}$")
+    digest: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class SessionSpec(_Frozen):
     session_id: str = Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")
     policy: SessionPolicy = SessionPolicy()
@@ -54,6 +62,15 @@ class SessionSpec(_Frozen):
     # 这段对话启用的预置插件键（plugins/catalog.py），业务服务已按档位与个人开关算好、排序。宿主按它装官方 Agent 预设；
     # 不带就是没有。设备上的本机宿主用官方预设，不认这一项
     plugins: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")], ...] = Field(default=(), max_length=32)
+    # 会话预设（照官方：一段会话选一种 Agent 预设，例如造插件的创造模式）：宿主的环境层登记的预设键，宿主把它和上面的
+    # 预置插件一起装进这段会话的预设；不认识的键宿主拒绝开会话
+    preset: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,47}$")
+    # 这段对话要在共享宿主里装的空间插件（业务服务按「对他生效、适用于云端、试装通过」算好），宿主运行中装上、和预置插件
+    # 一起组成这段会话的预设。设备上的本机宿主不认这一项（本机的插件由桌面端同步）
+    uploads: tuple[UploadRef, ...] = Field(default=(), max_length=32)
+    # 这段对话此刻技能清单的版本（运行配置里技能那一项的摘要）：设备上的本机宿主每一轮对齐合同时看它变了就重取清单
+    # （云端技能变了由业务服务重开会话）；不带就是不比
+    skills_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
 
 
 class OutlineEntry(_Frozen):
@@ -306,6 +323,14 @@ class CommandOutcome(_Frozen):
     text: str | None = Field(default=None, max_length=20000)
 
 
+class PluginToolResult(_Frozen):
+    """界面调插件操作的结果：MCP 的 CallToolResult（文字块、是否出错，成功且值是对象时的 structuredContent）。"""
+
+    content: tuple[dict[str, Any], ...] = ()
+    is_error: bool = False
+    structured_content: dict[str, Any] | None = None
+
+
 class KernelError(Exception):
     """宿主返回的错误。code 是宿主的稳定错误码，业务服务据此决定怎么处理。"""
 
@@ -325,6 +350,10 @@ class CommandUnknown(KernelError):
 
 class SessionBusy(KernelError):
     pass
+
+
+class PluginsUnavailable(KernelError):
+    """这段会话里没有这个插件（对话开着时才上架、启用的，下一句按新合同重开才有）。"""
 
 
 class ModelUnknown(KernelError):
@@ -364,6 +393,11 @@ class AgentKernel(Protocol):
     async def commands(self, session_id: str) -> tuple[HostCommand, ...]: ...
 
     async def run_command(self, session_id: str, line: str) -> CommandOutcome: ...
+
+    # 界面调插件的操作（插件对这个人生效、工具在插件清单里由调用方核对过）：宿主带这段会话的智能体执行（空间插件按会话
+    # 装在共享宿主里），不进对话记录。会话不在抛 SessionNotFound，这段会话里没有这个工具抛 PluginsUnavailable
+    async def call_plugin_tool(self, session_id: str, plugin: str, tool: str,
+                               arguments: dict[str, Any]) -> PluginToolResult: ...
 
     # 长任务目标的自动续跑此刻开着没有（官方 dsh-goal 只记在宿主内存里、不进会话日志）；没有目标时 False
     async def goal_armed(self, session_id: str) -> bool: ...

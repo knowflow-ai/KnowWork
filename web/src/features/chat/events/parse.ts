@@ -43,7 +43,7 @@ export function parseV1Event(value: unknown): V1Event | undefined {
   };
 }
 
-const PREVIEW_LIMIT = 400;
+export const PREVIEW_LIMIT = 400;
 
 const strings = (value: unknown): readonly string[] =>
   Array.isArray(value) ? value.filter((x): x is string => typeof x === 'string' && x !== '') : [];

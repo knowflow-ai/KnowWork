@@ -133,6 +133,88 @@ test('加载过技能以后，执行命令时报上这个会话加载过的技�
   }
 })
 
+async function startSkillFilesHost(sessionId, script, skill, stubOptions = {}) {
+  const skillsToken = 'remote-files-token-'.padEnd(40, 'f')
+  const skills = await startSkillsStub({ skillsByToken: { [skillsToken]: [skill] }, ...stubOptions })
+  const gateway = await startOpenAiStub({ script })
+  const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [] } })
+  const sandbox = await startSandboxStub({ sessionsByToken: { [TOKEN]: sessionId } })
+  const host = await startHost({ sequence: ['success'] }, {
+    KNOWWORK_MODEL_PROVIDER: 'knowwork-gateway',
+    KNOWWORK_MODEL: 'kw-chat',
+    KNOWWORK_MODEL_BASE_URL: gateway.baseURL,
+    KNOWWORK_MODEL_TOKEN: 'gw-token-remote-0003-aaaaaaa',
+    KNOWWORK_TOOLS_BASE_URL: tools.baseUrl,
+    KNOWWORK_SANDBOX_BASE_URL: sandbox.baseUrl,
+    KNOWWORK_SKILLS_BASE_URL: skills.baseUrl,
+  })
+  await host.call('POST', '/v1/sessions', { sessionId, tools: { token: TOKEN }, skills: { token: skillsToken } })
+  await host.call('POST', `/v1/sessions/${sessionId}/messages`, { text: '列出文档目录' })
+  await collectEvents(host, sessionId, isTurnEnd)
+  const results = gateway.requests.filter(r => r.path.endsWith('/chat/completions')).at(-1).body.messages
+    .filter(m => m.role === 'tool').map(m => String(m.content))
+  return {
+    skills, sandbox, results,
+    stop: async () => { await host.stop(); await gateway.close(); await tools.close(); await sandbox.close(); await skills.close() },
+  }
+}
+
+const OUTLINE = publishedSkill('doc-outline', {
+  body: '用文末说的 Python 跑 `scripts/outline.py <文件>`，按 `assets/t.docx` 的样式出目录。',
+  files: { 'scripts/outline.py': "print('outline')\n", 'assets/t.docx': Buffer.from([0, 255, 1, 254]) },
+})
+
+test('技能的附带文件：加载时写进会话工作区，资源目录报那里，模型的命令读得到；带脚本的正文末尾说明用沙箱里的 python3；再加载不重取', async () => {
+  const dir = `.knowwork-skill-files/doc-outline/${OUTLINE.entry.digest.slice(0, 16)}`
+  const env = await startSkillFilesHost('re-files', [
+    { tool: 'skill', args: { name: 'doc-outline' } },
+    { tool: 'bash', args: { command: `cat ${dir}/scripts/outline.py`, description: '看脚本' } },
+    { tool: 'skill', args: { name: 'doc-outline' } },
+    { text: '完成' },
+  ], OUTLINE)
+  try {
+    const workspace = env.sandbox.workspaceOf('re-files')
+    assert.equal(readFileSync(join(workspace, dir, 'scripts/outline.py'), 'utf8'), "print('outline')\n")
+    assert.deepEqual([...readFileSync(join(workspace, dir, 'assets/t.docx'))], [0, 255, 1, 254], '二进制原样写进容器')
+    const [loaded, ran, again] = env.results
+    assert.ok(loaded.includes(`/sessions/re-files/${dir}`), `资源目录不是会话工作区里的那份：${loaded.slice(0, 300)}`)
+    assert.ok(loaded.includes('## 脚本的环境') && loaded.includes('直接用 `python3`'), '带脚本的技能正文末尾没有说明沙箱环境')
+    assert.ok(ran.includes("print('outline')"), `模型的命令读不到附带文件：${ran}`)
+    assert.ok(again.includes(`/sessions/re-files/${dir}`))
+    assert.equal(env.skills.fileLoads().length, 1, '同一段对话再加载不重取附带文件')
+    assert.deepEqual(env.skills.fileLoads()[0].query, { name: 'doc-outline', digest: OUTLINE.entry.digest })
+  } finally {
+    await env.stop()
+  }
+})
+
+test('附带文件取不到：技能照常加载，资源目录说明这次没取到；只有说明的技能不取文件、不加环境说明', async () => {
+  const plain = publishedSkill('meeting-notes', { body: '整理会议纪要的方法。' })
+  const down = await startSkillFilesHost('re-files-down', [
+    { tool: 'skill', args: { name: 'doc-outline' } },
+    { text: '好' },
+  ], OUTLINE, { filesDown: true })
+  try {
+    const [loaded] = down.results
+    assert.ok(loaded.includes('用文末说的 Python 跑'), '正文照样交给模型')
+    assert.ok(loaded.includes('附带文件（脚本、参考资料）这次没取到'), loaded.slice(0, 400))
+  } finally {
+    await down.stop()
+  }
+  const env = await startSkillFilesHost('re-files-plain', [
+    { tool: 'skill', args: { name: 'meeting-notes' } },
+    { text: '好' },
+  ], plain)
+  try {
+    const [loaded] = env.results
+    assert.ok(loaded.includes('只有说明，没有附带文件'), loaded.slice(0, 300))
+    assert.ok(!loaded.includes('脚本的环境'))
+    assert.equal(env.skills.fileLoads().length, 0)
+  } finally {
+    await env.stop()
+  }
+})
+
 test('官方 apply_patch（生产不开，这里叠加配置打开）一次改几个文件：改、加、删、移都落到会话容器；没读过的文件照样被「先读再改」挡住', async () => {
   const patch = [
     '*** Begin Patch',

@@ -1,6 +1,6 @@
 """试装上传的插件：在一次性的宿主里真的加载一遍，看它的组件激活了没有、给对话新增了哪些工具（插件方案 4.4 节第 2、3 项）。
 
-- 用专属宿主同一套启动器起（容器或进程），不挂任何人的持久目录、不开会话，读完就停；
+- 起一次性的宿主（容器或进程，launcher.py、docker_launcher.py），不挂任何人的目录、不开会话，读完就停；
 - 组件激活了没有，读宿主的插件清单（宿主照官方 dsh-host-plugin-inventory 的读法读加载器）：插件包配置补丁插入的那几行，
   启用着的都要是 active。激活失败（failed）的带着官方给的原因；模块都没导入进来的（没有 fiber）原因只在宿主日志里，
   从日志里找提到这个模块的几行；
@@ -17,9 +17,8 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 
 from ..kernel.host_client import HostKernel, PluginInventory
-from .launcher import HostKey, HostLauncher, HostPlugin, LaunchFailed
+from .launcher import HostLauncher, HostPlugin, LaunchFailed
 
-TRIAL_WORKSPACE = "trial"
 MAX_REASON = 480  # 登记表的原因列 500 字
 MAX_LOG_LINES = 3
 _ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
@@ -72,8 +71,8 @@ class PluginTrial:
         self._baseline: frozenset[str] | None = None
         self._lock = asyncio.Lock()
 
-    async def _read(self, key: HostKey, plugins: Sequence[HostPlugin]) -> tuple[PluginInventory, str]:
-        launched = await self._launcher.launch(key, plugins, ephemeral=True)
+    async def _read(self, label: str, plugins: Sequence[HostPlugin]) -> tuple[PluginInventory, str]:
+        launched = await self._launcher.launch(label, plugins)
         kernel = HostKernel(launched.base_url, launched.token)
         try:
             inventory = await kernel.plugin_inventory()
@@ -91,7 +90,7 @@ class PluginTrial:
         async with self._lock:
             if self._baseline is None:
                 try:
-                    inventory, _ = await self._read(HostKey(TRIAL_WORKSPACE, "baseline"), ())
+                    inventory, _ = await self._read("baseline", ())
                 except LaunchFailed as error:
                     raise TrialUnavailable("试装用的宿主起不来") from error
                 self._baseline = frozenset(inventory.tools)
@@ -101,7 +100,7 @@ class PluginTrial:
         """label 区分同时在试的几个（容器名、临时目录用它），用登记表那一行的编号。"""
         baseline = await self.baseline()
         try:
-            inventory, logs = await self._read(HostKey(TRIAL_WORKSPACE, label), (plugin,))
+            inventory, logs = await self._read(label, (plugin,))
         except LaunchFailed as error:
             found = _log_lines(error.detail, "Error") or _ANSI.sub("", error.detail.strip().splitlines()[-1]
                                                                  if error.detail.strip() else "")

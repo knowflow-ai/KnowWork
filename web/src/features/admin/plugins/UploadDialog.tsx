@@ -2,6 +2,7 @@
  * 上传插件的对话框（管理员传空间插件、成员传个人插件共用）：选一个 .tgz、勾「适用于」。
  * 上传时只做静态检查，不执行包里的代码；检查不过的当场说明原因。
  * 勾了「本机对话」时提示：插件在员工电脑上运行，能读写本机文件、执行命令、联网，没有容器隔离。
+ * 勾了「云端对话」时提示：插件装进所有人共用的那一个宿主，和宿主同样的权限（只有一个共享宿主，没有按人隔开的运行环境）。
  */
 import { useRef, useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -98,6 +99,11 @@ export function UploadDialog({
             ))}
           </div>
         </Field>
+        {targets.includes('cloud') ? (
+          <p className="kw-plugin-upload-warning">
+            适用于云端对话的插件装进所有人共用的宿主，和宿主同样的权限，能影响空间里每个人的对话。只上传审核过、来源可信的插件。
+          </p>
+        ) : null}
         {targets.includes('device') ? (
           <p className="kw-plugin-upload-warning">
             适用于本机对话的插件在员工自己的电脑上运行，能读写本机文件、执行命令、联网，没有容器隔离。只上传来源可信的插件。

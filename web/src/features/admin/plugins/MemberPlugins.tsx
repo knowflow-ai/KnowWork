@@ -18,23 +18,24 @@ import { Table, type Column } from '../../../ui/Table';
 import { RowActions } from '../common';
 import { useMembers } from '../queries';
 import { useAction } from '../useAction';
-import { capabilitiesText, targetsText, trialFacts } from './labels';
+import { capabilitiesText, targetsText, uiFacts } from './labels';
 import { PluginDetail } from './PluginDetail';
 import { TrialNote } from './TrialNote';
 import { uploadDetailView } from './detailView';
 import { uploadsKey } from './queries';
+import { pluginTitle } from '../../plugin-ui/surface';
 
 export function MemberPlugins({
   plugins,
   settings,
   loading,
-  cloudAvailable,
+  uiNetwork = true,
 }: {
   readonly plugins: readonly UploadedPlugin[];
   readonly settings: PluginSettings;
   readonly loading: boolean;
-  /** 部署开没开个人专属宿主；没开时服务端不试装 */
-  readonly cloudAvailable: boolean;
+  /** 部署开没开插件界面联网 */
+  readonly uiNetwork?: boolean;
 }) {
   const members = useMembers();
   const save = useAction((next: PluginSettings) => savePluginSettings(next), {
@@ -44,10 +45,12 @@ export function MemberPlugins({
   });
   const adopt = useAction((id: string) => adoptMemberPlugin(id), {
     invalidate: [uploadsKey(currentWorkspaceId())],
-    success: '已转成空间插件。到「空间插件」里定启用方式和给谁用',
+    success: '已转成空间插件，默认启用、全体成员都能用（开了试装的等试装通过）。要改到「空间插件」里改',
     failure: '没能转，请稍后重试',
   });
   const [confirming, setConfirming] = useState(false);
+  // 提交上来、等转成空间插件的排最前（同一类里保持原来的顺序）
+  const rows = [...plugins].sort((a, b) => Number(b.submitted) - Number(a.submitted));
   const [viewing, setViewing] = useState<UploadedPlugin>();
   const nameOf = (userId: string) => {
     const member = members.data?.find((m) => m.userId === userId);
@@ -67,7 +70,7 @@ export function MemberPlugins({
       render: (p) => (
         <div className="kw-plugin-name">
           <span>
-            {p.title || p.name} <span className="kw-secondary">{p.version}</span>
+            {pluginTitle(p, p.ui[0]?.title)} <span className="kw-secondary">{p.version}</span>
           </span>
           {p.description ? <span className="kw-secondary">{p.description}</span> : null}
           <TrialNote plugin={p} />
@@ -75,7 +78,12 @@ export function MemberPlugins({
       ),
     },
     { key: 'owner', title: '谁装的', width: 160, ellipsis: true, render: (p) => nameOf(p.owner) },
-    { key: 'capabilities', title: '用到的能力', width: 240, render: (p) => capabilitiesText(p.capabilities) },
+    {
+      key: 'capabilities',
+      title: '用到的能力',
+      width: 240,
+      render: (p) => capabilitiesText(p.capabilities),
+    },
     { key: 'targets', title: '适用于', width: 130, render: (p) => targetsText(p.targets) },
     {
       key: 'state',
@@ -95,7 +103,7 @@ export function MemberPlugins({
             {
               key: 'adopt',
               label: '转成空间插件',
-              confirm: `把「${p.name}」转成空间插件？转完默认关闭，再定给谁用`,
+              confirm: `把「${p.name}」转成空间插件？转完默认启用、全体成员都能用，之后可以在「空间插件」里改启用方式和给谁用`,
               disabled: adopt.pending,
               onClick: () => void adopt.run(p.id),
             },
@@ -122,8 +130,14 @@ export function MemberPlugins({
             [
               { key: 'source', label: '来源', value: `个人插件（${nameOf(viewing.owner)} 装的）` },
               { key: 'targets', label: '适用于', value: targetsText(viewing.targets) },
-              { key: 'capabilities', label: '用到的能力', value: capabilitiesText(viewing.capabilities) },
-              ...trialFacts(viewing, cloudAvailable),
+              {
+                key: 'capabilities',
+                label: '用到的能力',
+                value: capabilitiesText(viewing.capabilities),
+              },
+              // 个人插件只给本机对话用，在他自己的电脑上跑，服务端不试装
+              { key: 'trial', label: '试装', value: '个人插件只在桌面端的本机对话里跑，不在服务端试装' },
+              ...uiFacts(viewing, uiNetwork),
             ],
             true,
           )}
@@ -133,7 +147,7 @@ export function MemberPlugins({
       <SettingList className="kw-plugin-settings">
         <SettingRow
           title="允许成员安装个人插件"
-          description="成员在个人设置的「我的插件」里上传，只有本人用。关掉后已装的也不再生效，成员只能开关管理员给的。"
+          description="成员在插件页的「我的插件」里上传，只有本人用。关掉后已装的也不再生效，成员只能开关管理员给的。"
         >
           {(id) => (
             <Switch
@@ -161,7 +175,7 @@ export function MemberPlugins({
       <Table<UploadedPlugin>
         rowKey={(p) => p.id}
         columns={columns}
-        rows={plugins}
+        rows={rows}
         minWidth={900}
         loading={loading}
         empty="还没有成员安装个人插件"

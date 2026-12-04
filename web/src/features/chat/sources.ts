@@ -22,6 +22,8 @@ import { Globe } from '@openai/apps-sdk-ui/components/Icon';
 import type { InputLimits } from './components/Composer';
 import type { SentAttachment } from '../../api/attachments';
 import type { Mention } from '../../api/mentions';
+import type { PluginToolCall } from '../../api/pluginUis';
+import type { CallToolResult } from '../plugin-ui/bridge';
 import { slotItems } from '../../slots/registry';
 import { listNewChatCommands } from '../../api/plugins';
 import { SERVER_ACTIONS } from './serverActions';
@@ -40,6 +42,10 @@ export interface StartInput {
   readonly command?: string;
   /** 只建对话、不发第一句，标题用 text（输入框里的附件直接进编辑器时用：先有对话才能放文件） */
   readonly blank?: boolean;
+  /** 会话预设（例如造插件的创造模式）：建对话时带上，云端、本机都写进开会话的合同 */
+  readonly preset?: string;
+  /** 新对话页备着的空白对话（来源的 useDraft 给的编号）：在它上面开始、不另建；对不上（换了文件夹这类）来源照旧新建 */
+  readonly draft?: string;
 }
 
 /** 消息上已经发出去的附件（工作区里的路径 input/...），或输入框里还没发出去的（暂存时给的 id） */
@@ -100,6 +106,11 @@ export interface ConversationFiles {
    * （本机对话；云端对话的沙箱目录用户现在看不到，先不给）
    */
   readonly references?: (conversationId: string, query: string) => Promise<readonly FileReference[]>;
+  /**
+   * 文件面板里的一个文件（path 同 list）写成 @ 引用的文字，同 @ 菜单选中它时插的：文件右键「添加到对话」用
+   * （照官方 dsh-client-ui-reference 的 Add to chat）。给了 list 的来源才可能给
+   */
+  readonly mention?: (conversationId: string, path: string) => Promise<string>;
   /**
    * 文件面板（照 DSH 官方的工作区文件）：工作文件夹里一层的直接子项，path 相对工作文件夹、根是空串。只有执行的一方看得到
    * 文件夹时有（本机对话）
@@ -183,6 +194,18 @@ export interface ConversationActions {
    * 不给就不知道，目标面板不显示「待继续」
    */
   readonly goalArmed?: (conversationId: string) => Promise<boolean>;
+  /**
+   * 插件界面调插件的操作（features/plugin-ui，协议照 MCP Apps 的 tools/call）：云端对话交业务服务（它按插件清单核对后送到
+   * 共享宿主上的这段对话），本机对话交桌面端（主进程核对后送本机宿主）。一个接口两份实现，同发消息、审批（方案 §5.5）。
+   * 不给就是这里不能用插件界面
+   */
+  readonly pluginTool?: (conversationId: string, call: PluginToolCall) => Promise<CallToolResult>;
+  /**
+   * 执行插件的一方此刻装着哪些插件（包名）：新装的插件要过一会儿才换上的来源给（本机对话：创造模式刚装好一个，桌面端同步下来、
+   * 本机宿主运行中换上，几秒钟）。业务服务已经列出来、这里还没换上的先不让打开，回答下方写「正在装上」。云端对话的会话下一句
+   * 发出前就按新的插件集装上，不给
+   */
+  readonly pluginsReady?: () => Promise<readonly string[]>;
 }
 
 export interface ConversationSource {
@@ -206,6 +229,13 @@ export interface ConversationSource {
   readonly footnote?: string;
   /** 新对话页还不能发时的原因（例如还没选工作文件夹）：有原因时输入框不可用、占位文字写这句。是 hook，按 hook 的规矩调用 */
   readonly useBlocker?: () => string | null;
+  /**
+   * 新对话页先备一段空白对话（照 DSH 官方点「新会话」就有会话）：文件面板、@ 文件这些按会话查的官方接口，新对话页就能用。
+   * active 是这个来源选中、能发；preset 是选的会话预设。返回备好的对话编号，还没备好、不用备是 null；新对话页拿它查文件、
+   * 列「+」里的插件，开始时交给 start（StartInput.draft）。空白对话开始之前不进「最近」和搜索。
+   * 是 hook，按 hook 的规矩调用：每个来源的都调，只有选中的那个 active 为真
+   */
+  readonly useDraft?: (active: boolean, preset: string | undefined) => string | null;
   /** 新对话页按了发送：建对话、发第一句（或执行 input.command）。建出来的都是业务服务里的对话，建好进 /chat/<编号>；
    *  执行命令时没有第一句 */
   readonly start: (
@@ -219,6 +249,13 @@ export interface ConversationSource {
    */
   readonly dropFiles?: (
     files: readonly File[],
+    conversationId: string | null,
+  ) => Promise<{ readonly mentions: readonly string[]; readonly skipped: readonly string[] }>;
+  /**
+   * 输入框的「+」在这里不是加附件，而是弹系统的选择框、选中的写成 @路径（同 dropFiles，不传也不复制）；取消了是空的。
+   * 和 dropFiles 一起给（执行的一方直接读得到这台电脑上的文件时）
+   */
+  readonly pickFiles?: (
     conversationId: string | null,
   ) => Promise<{ readonly mentions: readonly string[]; readonly skipped: readonly string[] }>;
   /** 会话页的操作交给谁（每个来源都要给，云端的是 SERVER_ACTIONS） */

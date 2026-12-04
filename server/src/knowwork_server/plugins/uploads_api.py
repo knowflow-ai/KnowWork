@@ -44,13 +44,20 @@ ARCHIVE_TYPES = frozenset({"application/gzip", "application/x-gzip", "applicatio
 Target = Literal["cloud", "device"]
 
 
+class GrantItem(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    subject: str = Field(max_length=128)
+    action: Literal["use", "edit", "owner"] = "use"  # 使用 / 编辑（改共享数据）/ 管理（审批）
+
+
 class UpdateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["off", "on", "optional"] | None = None
     targets: list[Target] | None = Field(default=None, max_length=2)
-    # 给谁用：role:editor 是全体成员；否则是部门、用户组、个人这些授权对象
-    subjects: list[Annotated[str, Field(max_length=128)]] | None = Field(default=None, max_length=200)
+    # 给谁用（带档位）：role:editor 是全体成员；否则是部门、用户组、个人这些授权对象。整体替换
+    grants: list[GrantItem] | None = Field(default=None, max_length=200)
 
 
 class SettingsBody(BaseModel):
@@ -107,10 +114,12 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
     @router.get("/uploads")
     async def workspace_uploads(workspace_id: IdPath, who: Who) -> dict:
         """空间上传的插件
-        空间插件（带档、适用于、给谁用）、成员安装的个人插件，和管控开关。"""
+        空间插件（带档、适用于、给谁用）、成员安装的个人插件，和管控开关。cloud_available：开了试装，空间插件能给云端对话用。
+        ui_network：部署开了插件界面联网，界面在清单里声明的地址才生效。"""
         shared, personal = await _call(service.workspace_list(who.user_id, workspace_id), denied)
         return {"plugins": [asdict(item) for item in shared], "member_plugins": [asdict(item) for item in personal],
-                "settings": asdict(await service.settings(workspace_id)), "cloud_available": service.cloud}
+                "settings": asdict(await service.settings(workspace_id)), "cloud_available": service.cloud,
+                "ui_network": service.ui_network}
 
     @router.post("/uploads", status_code=201)
     async def upload_workspace_plugin(workspace_id: IdPath, request: Request, who: Who,
@@ -125,9 +134,10 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
     @router.put("/uploads/{plugin_id}")
     async def update_workspace_plugin(workspace_id: IdPath, plugin_id: PluginId, body: UpdateBody, who: Who) -> dict:
         """改空间插件的档、适用于、给谁用
-        没给的项不动。给谁用里有全体成员（role:editor）就是全空间，否则只给选中的对象。"""
+        没给的项不动。给谁用带档位（使用、编辑、管理），整体替换；里面有全体成员（role:editor）就是全空间，否则只给选中的对象。"""
+        grants = None if body.grants is None else {item.subject: item.action for item in body.grants}
         return asdict(await _call(service.update(who.user_id, workspace_id, plugin_id, mode=body.mode,
-                                                 targets=body.targets, subjects=body.subjects), denied))
+                                                 targets=body.targets, grants=grants), denied))
 
     @router.delete("/uploads/{plugin_id}", status_code=204)
     async def delete_workspace_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> Response:
@@ -167,17 +177,18 @@ def build_my_uploads_router(service: UploadService,
     @router.get("/uploads")
     async def my_uploads(workspace_id: IdPath, who: Who) -> dict:
         """我的上传插件
-        管理员给了我的空间插件，和我自己装的个人插件；带这个空间允不允许我自己装。"""
+        管理员给了我的空间插件，和我自己装的个人插件（只给本机对话用）；带这个空间允不允许我自己装。
+        cloud_available：部署开了试装，管理员给我的空间插件试装通过就能在云端对话里用。"""
         plugins = await _call(service.mine(who.user_id, workspace_id), denied)
         settings = await service.settings(workspace_id)
         return {"plugins": [asdict(item) for item in plugins], "can_install": settings.allow_personal,
                 "can_install_device": settings.allow_personal and settings.allow_personal_device,
-                "cloud_available": service.cloud}
+                "cloud_available": service.cloud, "ui_network": service.ui_network}
 
     @router.post("/uploads", status_code=201)
     async def upload_my_plugin(workspace_id: IdPath, request: Request, who: Who, targets: Targets = None) -> dict:
         """上传个人插件
-        请求体是 .tgz。只有我自己用，装完默认开着；同名再传是升级。空间管理员可以关掉这个入口。"""
+        请求体是 .tgz。只有我自己在桌面端的本机对话里用，装完默认开着；同名再传是升级。空间管理员可以关掉这个入口。"""
         data = await _read_archive(request)
         return asdict(await _call(service.install(who.user_id, workspace_id, SCOPE_PERSONAL, data, _split(targets)),
                                   denied))

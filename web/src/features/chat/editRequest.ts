@@ -53,17 +53,23 @@ export function editRequestText(
   return [`${head}，${place}：`, ...lines, '', instruction].join('\n');
 }
 
-/** 别处交给输入框的一句话：输入框按对话认领；send 为真且输入框是空的就直接发出，否则放进输入框 */
+/**
+ * 别处交给输入框的一句话：输入框按对话认领；send 为真且输入框是空的就直接发出，否则接在已有内容后面。
+ * caret 为真时插在光标处、保留前后已有的字、不发（文件面板右键「添加到对话」，照官方 dsh-client-ui-reference 的 Add to chat）
+ */
 export interface ComposerRequest {
   readonly id: number;
   readonly conversationId: string;
   readonly text: string;
   readonly send: boolean;
+  readonly caret?: boolean;
 }
 
 interface ComposerInbox {
   readonly request: ComposerRequest | null;
   readonly offer: (conversationId: string, text: string, send: boolean) => void;
+  /** 插在这段对话输入框的光标处（不发） */
+  readonly insert: (conversationId: string, text: string) => void;
   /** 认领了就清掉（同一句不认领两次） */
   readonly take: (id: number) => void;
 }
@@ -73,5 +79,7 @@ let nextId = 1;
 export const useComposerInbox = create<ComposerInbox>((set) => ({
   request: null,
   offer: (conversationId, text, send) => set({ request: { id: nextId++, conversationId, text, send } }),
+  insert: (conversationId, text) =>
+    set({ request: { id: nextId++, conversationId, text, send: false, caret: true } }),
   take: (id) => set((state) => (state.request?.id === id ? { request: null } : state)),
 }));

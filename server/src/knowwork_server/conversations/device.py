@@ -111,11 +111,18 @@ class DeviceConversations:
         return models_body(await self._models() if self._models is not None else ())
 
     async def create(self, *, workspace_id: str, user_id: str, title: str = "",
-                     scope: ScopeClaim | None = None) -> Conversation:
+                     scope: ScopeClaim | None = None, preset: str = "", blank: bool = False) -> Conversation:
         """建一条在设备上执行的对话（不开宿主会话）。设备随后用它的编号建本机会话。scope：要挂的东西（例如专家），
-        同云端建对话，挂不上抛 ScopeRejected。"""
+        同云端建对话，挂不上抛 ScopeRejected。preset：会话预设（例如造插件的创造模式），同云端建对话，进开会话的合同，
+        设备上的宿主按它选官方预设。blank：空白对话（照 DSH 官方新会话先备好的空白会话，新对话页就有文件、@ 文件可用），
+        start 之前不进「最近」和搜索。"""
         return await self._service.create_on_device(workspace_id=workspace_id, user_id=user_id, title=title,
-                                                    scope=scope)
+                                                    scope=scope, preset=preset, blank=blank)
+
+    async def start(self, conversation: Conversation, title: str = "") -> Conversation:
+        """空白对话开始了（设备发第一句之前）：进「最近」和搜索，写上标题；已经开始过的不改。"""
+        self._on_device(conversation)
+        return await self._service.start_on_device(conversation, title)
 
     async def delete(self, conversation: Conversation) -> None:
         """删掉这段对话（连同已收到的事件与按对话记的数据）。扩展建完对话、后面的步骤没成时用它收回。"""

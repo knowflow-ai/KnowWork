@@ -12,12 +12,28 @@
  * - 子 Agent 不用管：官方 dsh-subagent 自己从父会话接预设；
  * - 官方的 tools.restrict 管不到预设里的工具（会话策略的 deny 对它们无效）：一段会话能不能用某个插件，只由业务服务
  *   放不放进清单决定。
+ * - 共享宿主运行中装的空间插件（uploaded-plugins.mjs 交来的条目，按摘要）一起进组合，预设名也按摘要算：换了版本就是新预设。
+ *   带空间插件的预设没有会话在用、过了一段时间由 retire 撤销（官方 register 交回的撤销函数），它们的包随后收掉；
+ *   只有预置插件的预设一直留着（组合就那么几种）。
  */
 
 import { createHash } from 'node:crypto'
 import { BUILTIN_PLUGINS } from './plugin-catalog.mjs'
 
 export const EMPTY_PRESET = 'kw-none'
+
+/**
+ * 环境层登记的会话预设（例如造插件的创造模式）：键 → 要装进预设的插件条目，同预置插件目录的写法。合同里的 preset 用它；
+ * 宿主起来时由环境层的插件登记（照官方：预设由配置层提供，一段会话选一种），返回撤销函数。
+ * @type {Map<string, { rows: readonly object[] }>}
+ */
+const SESSION_PRESETS = new Map()
+
+/** @param {string} key @param {{ rows: readonly object[] }} entry */
+export function registerSessionPreset(key, entry) {
+  SESSION_PRESETS.set(key, entry)
+  return () => { if (SESSION_PRESETS.get(key) === entry) SESSION_PRESETS.delete(key) }
+}
 
 /** 这组插件键对应的预设名（键已排序去重） */
 export function presetIdOf(keys) {
@@ -38,18 +54,32 @@ export class UnknownPlugin extends Error {
  * @param {Record<string, { rows: readonly object[] }>} [extra] 目录之外再认的插件（测试、部署自己加的）
  */
 export function createPluginPresets(ctx, extra = {}) {
-  const catalog = { ...BUILTIN_PLUGINS, ...extra }
+  // 预置插件、部署加的、环境层登记的会话预设：查的时候才合（会话预设可能在这之后才登记）
+  const entryOf = (key) => BUILTIN_PLUGINS[key] ?? extra[key] ?? SESSION_PRESETS.get(key)
   /** 预设名 → 登记完成的承诺；同组合同时来的请求等同一次登记 */
   const registered = new Map()
+  /** 带空间插件的预设：预设名 → { digests, dispose（登记好后有）, lastUsed } */
+  const withUploads = new Map()
 
-  function register(presets, id, keys) {
+  function register(presets, id, keys, uploads) {
     const found = registered.get(id)
     if (found !== undefined) return found
-    const rows = keys.flatMap(key => catalog[key].rows.map(row => structuredClone(row)))
-    const task = presets.register({ id, plugins: rows }).then(() => id)
+    const rows = [
+      ...keys.flatMap(key => entryOf(key).rows.map(row => structuredClone(row))),
+      ...uploads.flatMap(upload => upload.rows.map(row => structuredClone(row))),
+    ]
+    const record = uploads.length > 0 ? { digests: uploads.map(upload => upload.digest), lastUsed: Date.now() } : undefined
+    if (record !== undefined) withUploads.set(id, record)
+    const task = presets.register({ id, plugins: rows }).then((dispose) => {
+      if (record !== undefined) record.dispose = dispose
+      return id
+    })
     registered.set(id, task)
     // 登记失败（插件起不来）不记住：下一次再试，这一次的会话开不了
-    task.catch(() => { registered.delete(id) })
+    task.catch(() => {
+      registered.delete(id)
+      withUploads.delete(id)
+    })
     return task
   }
 
@@ -59,19 +89,45 @@ export function createPluginPresets(ctx, extra = {}) {
     /**
      * 这段会话建 Agent 要带的东西；登记处不在且没有插件时返回空（照旧建）。
      * @param {string[]} keys 排序去重后的插件键
+     * @param {{ digest: string, rows: object[] }[]} [uploads] 共享宿主运行中装好的空间插件（uploaded-plugins.mjs）
      * @returns {Promise<{ preset?: string, setup?: (agentCtx: object) => Promise<void> }>}
      */
-    async compose(keys) {
-      const unknown = keys.find(key => catalog[key] === undefined)
+    async compose(keys, uploads = []) {
+      const unknown = keys.find(key => entryOf(key) === undefined)
       if (unknown !== undefined) throw new UnknownPlugin(unknown)
       const presets = ctx.get('agentPresets')
       if (presets === undefined) {
-        if (keys.length > 0) throw new Error('宿主没有挂官方预设登记处，带插件的会话开不了')
+        if (keys.length > 0 || uploads.length > 0) throw new Error('宿主没有挂官方预设登记处，带插件的会话开不了')
         return {}
       }
       // 用 ctx.get 取：http-host 不把登记处声明成必需的依赖（没有它时不带插件的会话照旧能开）
-      const preset = await register(presets, presetIdOf(keys), keys)
+      const id = presetIdOf([...keys, ...uploads.map(upload => `upload:${upload.digest}`)].sort())
+      const preset = await register(presets, id, keys, uploads)
+      const record = withUploads.get(preset)
+      if (record !== undefined) record.lastUsed = Date.now()
       return { preset, setup: async (agentCtx) => { await presets.mount(agentCtx, preset) } }
+    },
+    /**
+     * 撤销没有会话在用、闲了 idleMs 以上的带空间插件的预设（官方 register 交回的撤销函数）。
+     * @param {Set<string>} inUse 此刻有会话在用的预设名
+     * @returns {Promise<Set<string>>} 还留着的预设用到的空间插件摘要（其余的包可以收掉）
+     */
+    async retire(inUse, idleMs, now = Date.now()) {
+      for (const [id, record] of [...withUploads]) {
+        if (inUse.has(id)) {
+          record.lastUsed = now
+          continue
+        }
+        if (record.dispose === undefined || now - record.lastUsed < idleMs) continue
+        withUploads.delete(id)
+        registered.delete(id)
+        try {
+          await record.dispose()
+        } catch (error) {
+          ctx.logger.warn('retiring preset %s failed: %s', id, error instanceof Error ? error.message : String(error))
+        }
+      }
+      return new Set([...withUploads.values()].flatMap(record => record.digests))
     },
   }
 }

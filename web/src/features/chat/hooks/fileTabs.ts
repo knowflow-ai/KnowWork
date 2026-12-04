@@ -5,14 +5,33 @@
  * - 记在这台浏览器的 localStorage（键 `kw.file-tabs.v1.<对话>`，同官方按会话一个键）：刷新页面后恢复打开了哪些、
  *   当前是哪个、展开着没有；只记文件位置，不记内容。读出来先校验，形状不对的整份不要。取不到（隐私模式、存储被禁）就只在本页有效。
  * 开在哪、关掉以后切到哪照 ui/docTabList.ts。
+ * 标签除了文件还可以是插件界面（features/plugin-ui，照官方右侧栏插件的视图和文件标签排在同一条上）：记插件编号与界面编号，
+ * 标题、内容按这段对话现在能用的插件界面现取，插件停用了的这个标签就不显示。
  */
 import { useCallback, useMemo } from 'react';
 import { create } from 'zustand';
 import { closeDocTabs, openDocTab } from '../../../ui/docTabList';
 import type { FileTarget } from '../components/fileLinks';
 
+/** 插件界面的标签：哪个插件（上传插件的编号）的哪个界面 */
+export interface PluginTarget {
+  readonly plugin: string;
+  readonly ui: string;
+}
+
+/** 右边那栏的一个标签：文件或插件界面 */
+export type PaneTarget = FileTarget | PluginTarget;
+
+export const isPluginTarget = (target: PaneTarget): target is PluginTarget => 'plugin' in target;
+
+/** 插件界面标签的编号；文件的就是路径（路径以 / 或盘符开头，不会撞上） */
+export const pluginTabId = (plugin: string, ui: string) => `plugin:${plugin}:${ui}`;
+
+export const tabIdOf = (target: PaneTarget) =>
+  isPluginTarget(target) ? pluginTabId(target.plugin, target.ui) : target.path;
+
 export interface FileTabs {
-  readonly items: readonly FileTarget[];
+  readonly items: readonly PaneTarget[];
   readonly activeId: string | undefined;
   /** 这一栏展开着没有（收起时标签还在） */
   readonly expanded: boolean;
@@ -25,11 +44,20 @@ const MAX_TABS = 50;
 const MAX_PATH = 4096;
 
 const keyOf = (conversationId: string) => `kw.file-tabs.v1.${conversationId}`;
-const pathOf = (target: FileTarget) => target.path;
+const MAX_ID = 200;
 
-function targetOf(value: unknown): FileTarget | undefined {
+const isId = (value: unknown): value is string =>
+  typeof value === 'string' && value.length > 0 && value.length <= MAX_ID;
+
+function targetOf(value: unknown): PaneTarget | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { path, line } = value as { path?: unknown; line?: unknown };
+  const { path, line, plugin, ui } = value as {
+    path?: unknown;
+    line?: unknown;
+    plugin?: unknown;
+    ui?: unknown;
+  };
+  if (plugin !== undefined || ui !== undefined) return isId(plugin) && isId(ui) ? { plugin, ui } : undefined;
   if (typeof path !== 'string' || path.length === 0 || path.length > MAX_PATH) return undefined;
   if (line === undefined) return { path };
   return Number.isSafeInteger(line) && (line as number) > 0 ? { path, line: line as number } : undefined;
@@ -44,11 +72,11 @@ export function parseFileTabs(raw: string | null): FileTabs {
       return NO_FILE_TABS;
     const items = value.items.map(targetOf);
     if (items.some((item) => item === undefined)) return NO_FILE_TABS;
-    const targets = items as FileTarget[];
-    if (new Set(targets.map(pathOf)).size !== targets.length) return NO_FILE_TABS;
-    const activeId = targets.some((item) => item.path === value.activeId)
+    const targets = items as PaneTarget[];
+    if (new Set(targets.map(tabIdOf)).size !== targets.length) return NO_FILE_TABS;
+    const activeId = targets.some((item) => tabIdOf(item) === value.activeId)
       ? (value.activeId as string)
-      : targets[0]!.path;
+      : tabIdOf(targets[0]!);
     return { items: targets, activeId, expanded: value.expanded === true };
   } catch {
     return NO_FILE_TABS;
@@ -97,13 +125,13 @@ export function useFileTabs(conversationId: string) {
   );
   const actions = useMemo(
     () => ({
-      /** 打开一个文件：放进标签（已开着就切过去），展开这一栏 */
-      open: (target: FileTarget) =>
-        change((current) => ({ ...openDocTab(current, target, pathOf), expanded: true })),
+      /** 打开一个文件或插件界面：放进标签（已开着就切过去），展开这一栏 */
+      open: (target: PaneTarget) =>
+        change((current) => ({ ...openDocTab(current, target, tabIdOf), expanded: true })),
       /** 关掉这几个；关光了这一栏收起 */
       close: (ids: readonly string[]) =>
         change((current) => {
-          const next = closeDocTabs(current, ids, pathOf);
+          const next = closeDocTabs(current, ids, tabIdOf);
           return { ...next, expanded: next.items.length > 0 && current.expanded };
         }),
       select: (id: string) => change((current) => ({ ...current, activeId: id })),

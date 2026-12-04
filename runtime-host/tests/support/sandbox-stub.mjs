@@ -138,6 +138,8 @@ export async function startSandboxStub({ sessionsByToken, ssh }) {
     baseUrl: `http://127.0.0.1:${server.address().port}/internal/extensions/sandbox`,
     requests,
     workspaceOf,
-    close: () => new Promise(resolve => server.close(resolve)),
+    // 收工时删掉各会话的临时工作目录：留着会被后来的智能体当成工作区找到（出过：造技能时 find 到这里、把文件写了进来）
+    close: () => new Promise(resolve => server.close(resolve))
+      .then(() => { for (const dir of workspaces.values()) rmSync(dir, { recursive: true, force: true }) }),
   }
 }

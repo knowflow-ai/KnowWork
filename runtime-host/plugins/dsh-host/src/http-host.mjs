@@ -14,8 +14,9 @@
 
 import { createServer } from 'node:http'
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
-import { setActivationToken } from './multi-user/activation.mjs'
+import { createPluginTools } from './plugin-tools.mjs'
 import { UnknownPlugin, createPluginPresets } from './plugin-presets.mjs'
+import { UploadUnavailable, createUploadedPlugins } from './uploaded-plugins.mjs'
 import { createCommands } from './commands.mjs'
 import { createRequire } from 'node:module'
 import { createHash, timingSafeEqual } from 'node:crypto'
@@ -157,12 +158,17 @@ export function apply(ctx, config) {
   let shuttingDown = false
   const idleMs = idleMsOf(config.idleMinutes ?? process.env.KNOWWORK_HOST_SESSION_IDLE_MINUTES)
   const idle = createIdleTracker(idleMs)
-  /** 整台宿主最后一次被对话用到的时间（GET /v1/activity 报给业务服务，专属宿主据此判断空闲、回收）。规则同会话的空闲 */
-  let lastActive = Date.now()
   // 按会话的预置插件装官方预设（plugin-presets.mjs）
   const presets = createPluginPresets(ctx, config.plugins)
+  // 共享宿主运行中装的空间插件（uploaded-plugins.mjs）：和预置插件一起进这段会话的预设。记下每段会话用的预设，
+  // 没有会话在用、闲了一段时间的带空间插件的预设撤销，它们的包随后收掉（默认闲 30 分钟、每 5 分钟看一次）
+  const uploaded = createUploadedPlugins(ctx)
+  const presetOfSession = new Map()
+  const uploadsIdleMs = Number(config.uploadsIdleMs ?? 30 * 60_000)
+  const uploadsSweepMs = Number(config.uploadsSweepMs ?? 5 * 60_000)
   // 用户的 / 命令（commands.mjs，官方 dsh-commands，环境层里挂着）
   const commands = createCommands(() => ctx.get('commands'))
+  const pluginTools = createPluginTools(ctx)
 
   // 官方会话日志里的事件（根会话的，和它的子 Agent 的）推给这段会话的订阅方：游标是官方序号，按来源各记各的
   ctx.on('session/event', (session, event) => {
@@ -179,7 +185,6 @@ export function apply(ctx, config) {
     const sessionId = String(agent.session.id)
     if (handles.has(sessionId)) {
       idle.touch(sessionId)  // 一轮跑完（变成空闲）从这一刻起算
-      lastActive = Date.now()
     }
     publish(sessionId, 'agent/status', { status })
   })
@@ -209,9 +214,14 @@ export function apply(ctx, config) {
     }
     let composition
     try {
-      composition = await presets.compose(contract.plugins)
+      // 合同里的空间插件先在这个宿主里准备好（取包、链接、重算解析表），取不到、对不上的说清是哪个
+      const uploads = await Promise.all(contract.uploads.map(ref => uploaded.ensure(ref)))
+      // 会话预设（环境层登记的，例如创造模式）、预置插件、空间插件一起装进这段会话的预设
+      composition = await presets.compose(contract.preset === undefined
+        ? contract.plugins : [...new Set([...contract.plugins, contract.preset])].sort(), uploads)
     } catch (error) {
       if (error instanceof UnknownPlugin) throw new HttpError(400, 'plugin_unknown', error.message)
+      if (error instanceof UploadUnavailable) throw new HttpError(400, 'plugin_unavailable', error.message)
       log.warn('composing plugins for session %s failed: %s', sessionId, error instanceof Error ? error.stack : String(error))
       throw new HttpError(400, 'session_open_failed', '会话打开失败，详情见宿主日志')
     }
@@ -234,9 +244,9 @@ export function apply(ctx, config) {
     try {
       const handle = await task
       handles.set(sessionId, handle)
+      if (preset !== undefined) presetOfSession.set(sessionId, preset)
       state.agent = handle.agent
       idle.touch(sessionId)
-      lastActive = Date.now()
       return { sessionId, status: handle.agent.status, epoch: EPOCH }
     } catch (error) {
       dropSession(state)
@@ -316,6 +326,7 @@ export function apply(ctx, config) {
       // 先结算待决审批、结束事件流，再释放 agent；否则释放会等一个最长 30 分钟的审批。
       if (state !== undefined) dropSession(state)
       handles.delete(sessionId)
+      presetOfSession.delete(sessionId)
       idle.forget(sessionId)
       await handle.dispose()
       return { disposed: true }
@@ -396,14 +407,6 @@ export function apply(ctx, config) {
     return { rotated: true }
   }
 
-  /** 个人专属宿主请业务服务激活对话用的令牌（按这个人签，只能激活他自己的对话）；共享宿主不会收到，照旧用宿主令牌 */
-  function rotateActivationCredential(body) {
-    const value = requireString(body.token, 'token')
-    if (value.length < 16 || value.length > 4096) throw new HttpError(400, 'invalid_request', 'token 长度不合法')
-    setActivationToken(value)
-    return { rotated: true }
-  }
-
   /**
    * 回调令牌续期：只对已带令牌打开的会话生效，下一次工具调用或技能加载即使用新值。
    * @param {'toolAccess' | 'skillAccess'} slot
@@ -452,17 +455,6 @@ export function apply(ctx, config) {
     }
   }
 
-  /**
-   * 这台宿主在不在用：idleMs 是离最后一次被对话用到过了多久（续签令牌、查状态不算），busy 是还没真正停下来的会话数
-   * （正在跑、等审批或提问、有订阅者、名下有后台任务，同空闲会话的释放条件）。个人专属宿主由业务服务按它回收：
-   * 几个业务服务进程看到的是同一份，不用各记各的。
-   */
-  function activity() {
-    const jobs = ctx.get('jobs')
-    const busy = [...handles].filter(([sessionId, handle]) => !releasable(handle.agent, getSession(sessionId), jobs))
-    return { idleMs: Date.now() - lastActive, sessions: handles.size + opening.size, busy: busy.length + opening.size }
-  }
-
   async function route(req, res) {
     const url = new URL(req.url ?? '/', 'http://host')
     const path = url.pathname
@@ -471,11 +463,9 @@ export function apply(ctx, config) {
 
     if (req.method === 'POST' && path === '/v1/sessions') return send(res, 201, await openSession(await readJson(req)))
     if (req.method === 'PUT' && path === '/v1/model-credential') return send(res, 200, await rotateModelCredential(await readJson(req)))
-    if (req.method === 'PUT' && path === '/v1/activation-credential') return send(res, 200, rotateActivationCredential(await readJson(req)))
     if (req.method === 'PUT' && path === '/v1/models') return send(res, 200, await syncModels(await readJson(req)))
     if (req.method === 'GET' && path === '/v1/skills/bundled') return send(res, 200, bundledSkills())
     if (req.method === 'GET' && path === '/v1/plugins') return send(res, 200, await pluginInventory())
-    if (req.method === 'GET' && path === '/v1/activity') return send(res, 200, activity())
 
     const match = /^\/v1\/sessions\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(path)
     if (match === null) throw new HttpError(404, 'not_found', '路径不存在')
@@ -485,7 +475,6 @@ export function apply(ctx, config) {
     // 业务服务定期续签令牌、查状态不算活动：否则会话永远不空闲
     if (handles.has(sessionId) && !CREDENTIAL_ACTIONS.has(action) && !(req.method === 'GET' && action === undefined)) {
       idle.touch(sessionId)
-      lastActive = Date.now()
     }
 
     if (req.method === 'DELETE' && action === undefined) return send(res, 200, await dispose(sessionId))
@@ -494,6 +483,10 @@ export function apply(ctx, config) {
     if (req.method === 'POST' && action === 'cancel') return send(res, 200, await cancel(sessionId))
     if (req.method === 'PUT' && action === 'title') return send(res, 200, retitle(sessionId, await readJson(req)))
     if (req.method === 'GET' && action === 'goal') return send(res, 200, goalState(sessionId))
+    // 界面调插件的操作，按对话：带这段会话的智能体执行（共享宿主里空间插件按会话装，plugin-tools.mjs 的 callIn）
+    if (req.method === 'POST' && action === 'plugin-tools') {
+      return send(res, 200, await pluginTools.callIn(liveAgent(sessionId), await readJson(req)))
+    }
     if (req.method === 'PUT' && action === 'tool-credential') return send(res, 200, rotateAccess(sessionId, await readJson(req), 'toolAccess'))
     if (req.method === 'PUT' && action === 'skill-credential') return send(res, 200, rotateAccess(sessionId, await readJson(req), 'skillAccess'))
     if (req.method === 'GET' && action === 'events') return streamEvents(sessionId, url, req, res)
@@ -555,6 +548,27 @@ export function apply(ctx, config) {
     timer.unref?.()
     return () => clearInterval(timer)
   }, 'knowwork.http-host.idle-sweep')
+
+  /** 收掉没人用的空间插件：先撤销闲置的预设，再去掉不再有预设用到的包。正在开会话时不动（可能正要用某个预设） */
+  async function sweepUploads() {
+    if (shuttingDown || opening.size > 0) return
+    const keep = await presets.retire(new Set(presetOfSession.values()), uploadsIdleMs)
+    if (opening.size > 0) return
+    await uploaded.collect(keep)
+  }
+
+  ctx.effect(() => {
+    let sweeping = false
+    const timer = setInterval(() => {
+      if (sweeping) return
+      sweeping = true
+      sweepUploads().catch(error => {
+        log.warn('collecting unused uploads failed: %s', error instanceof Error ? error.stack : String(error))
+      }).finally(() => { sweeping = false })
+    }, uploadsSweepMs)
+    timer.unref?.()
+    return () => clearInterval(timer)
+  }, 'knowwork.http-host.uploads-sweep')
 
   ctx.effect(() => {
     // 照官方就绪边界：整棵插件树（会话策略、技能门、审批应答者等监听）挂好之后才对外服务。

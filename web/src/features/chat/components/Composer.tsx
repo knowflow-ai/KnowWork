@@ -7,7 +7,8 @@
  * 直到手动去掉。开头打 / 弹出技能与命令（mentions/slash.ts）：技能同样变成小标签；带参数的命令也变成带 × 的小标签
  * （同 ChatGPT 输入框里选中的工具），输入框里打参数，不带参数的选中就执行，回车执行都不发给模型（mentions/useCommandClaim）；
  * / 开头却不是认得的命令或技能的，不当提问发出去。
- * 框外左上角是回答方式（智能体 / 快速问答，见 AnswerModeSelect）；左下角的「+」添加文件。快速问答只查知识库（检索与阅读），
+ * 框外左上角是回答方式（智能体 / 快速问答，见 AnswerModeSelect）；左下角的「+」添加文件，这段对话有带右侧界面的插件时
+ * 「+」是个菜单（照 ChatGPT 输入框的工具菜单）：添加文件，下面列出插件的界面，点了打开。快速问答只查知识库（检索与阅读），
  * 不能加文件、@ 菜单不列技能，@ 过的技能先不显示也不发，切回智能体还在。
  * 附件一加进来就传上去、开始解析（useDraftAttachments），打字的工夫多半就好了；点发送时还没好的先等着（卡片上显示
  * 上传中、解析中），好了自动发出去，这一轮模型就拿得到解析出的全文。等不及解析可以点「直接发送」。
@@ -23,7 +24,8 @@ import {
   type ReactNode,
 } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { ArrowUp, AtSign, PlusComposer, StopSm } from '@openai/apps-sdk-ui/components/Icon';
+import { Menu } from '@openai/apps-sdk-ui/components/Menu';
+import { ArrowUp, AtSign, Plugin, PlusComposer, StopSm } from '@openai/apps-sdk-ui/components/Icon';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
 import { validateMessage, type AnswerMode, type SendMode } from '../../../api/conversations';
 import { useComposerInbox } from '../editRequest';
@@ -56,7 +58,10 @@ import {
   useMentionOptions,
   type MentionScope,
 } from '../mentions/useMentionMenu';
-import { AnswerModeSelect } from './AnswerModeSelect';
+import { AnswerModeSelect, type PresetChoice } from './AnswerModeSelect';
+import type { PluginUi, PluginWithUi } from '../../../api/pluginUis';
+import { pluginTitle } from '../../plugin-ui/surface';
+import type { PluginTarget } from '../hooks/fileTabs';
 import { ModelSelect } from './ModelSelect';
 import { AttachmentChips } from './AttachmentChips';
 import { isEditableFormat } from '../../preview/previewKind';
@@ -90,14 +95,18 @@ interface Props {
   readonly chooseModel?: boolean;
   /** 这里用不了的输入能力（在哪执行决定的，见 sources.ts）：按钮照常摆着、置灰，悬停写原因 */
   readonly limits?: InputLimits;
+  /** 回答方式下拉里的会话预设（例如创造模式）：新对话页能选，已有的预设对话固定显示（见 AnswerModeSelect） */
+  readonly preset?: PresetChoice;
+  /** 「+」里的插件界面（带 open 才列）：有右侧标签类的界面时「+」变成菜单，列出它们，点了打开 */
+  readonly plugins?: PluginMenu;
   /** 输入框正下方、那行小字之上的一排（例如新对话页的「在哪执行」） */
   readonly below?: ReactNode;
   /** @ 点名工作文件夹里的文件（见 sources.ts 的 ConversationFiles.references）：给了 @ 菜单多一组「工作文件夹」 */
   readonly fileReferences?: (query: string) => Promise<readonly FileReference[]>;
   /** 拖进来的文件写成 @路径插进光标处（见 sources.ts 的 dropFiles）；给了就不当附件 */
-  readonly dropFiles?: (
-    files: readonly File[],
-  ) => Promise<{ readonly mentions: readonly string[]; readonly skipped: readonly string[] }>;
+  readonly dropFiles?: (files: readonly File[]) => Promise<MentionBatch>;
+  /** 「+」弹系统选择框、选中的写成 @路径插进光标处（见 sources.ts 的 pickFiles）；给了「+」就不是加附件 */
+  readonly pickFiles?: () => Promise<MentionBatch>;
   /** 这段对话的 / 命令（见 sources.ts 的 ConversationActions.commands）：给了 / 菜单里多一组命令，回车执行；新对话页不给 */
   readonly commands?: SlashCommands & { readonly run: (line: string) => Promise<void> };
   /**
@@ -107,6 +116,8 @@ interface Props {
   readonly onOpenDraft?: (attachmentId: string, draft: ComposerDraft) => void;
   /** 接着用的草稿（新对话页点了输入框里的附件、建好对话进会话页时带过来）：打的字与附件；@ 照旧经 initialMentions */
   readonly initialDraft?: ComposerDraft;
+  /** 新对话页备着的空白对话（还没有 conversationId）：别处交来的话（文件面板的「添加到对话」）按它认领 */
+  readonly draftConversation?: string;
 }
 
 /** 输入框此刻的草稿：打的字、附件、@ */
@@ -114,6 +125,15 @@ export interface ComposerDraft {
   readonly text: string;
   readonly attachments: readonly DraftAttachment[];
   readonly mentions: readonly Mention[];
+}
+
+/**
+ * 「+」里列的插件界面。对话页给这段对话的（plugin-ui/surface.ts 的 PluginSurface）；新对话页给自己能在云端打开的
+ * （plugins/newChatMenu.ts），选了先建对话，所以打开时把输入框此刻的草稿一起交出去，带进新建的对话
+ */
+export interface PluginMenu {
+  readonly plugins: readonly PluginWithUi[];
+  readonly open?: (target: PluginTarget, draft: ComposerDraft) => void;
 }
 
 /**
@@ -135,6 +155,8 @@ const NO_SKILLS: readonly MentionSkill[] = [];
 const noBlock = () => undefined;
 export const DEFAULT_FOOTNOTE = '回答可能有误，重要结论请点开出处核对';
 const NO_FILES_IN_QUICK = '快速问答不能带附件，去掉附件或切换到智能体再发';
+/** 「+」选这台电脑上的文件（来源给了 pickFiles）时的悬停说明 */
+const PICK_TIP = '选这台电脑上的文件，写成 @路径交给智能体（不上传）';
 const UNPARSED = '有文件没能解析，已按原文件交给模型';
 const SETTLE_POLL_MS = 200;
 
@@ -201,6 +223,57 @@ function useAutoHeight(value: string) {
   return ref;
 }
 
+type PanelEntry = { readonly plugin: PluginWithUi; readonly ui: PluginUi };
+
+/** 拖进来、选中的一批文件写成的 @路径；skipped 是写不成的 */
+type MentionBatch = { readonly mentions: readonly string[]; readonly skipped: readonly string[] };
+
+/**
+ * 有插件界面时的「+」：添加文件（这里加不了文件时写原因、点不了），下面列出插件的右侧界面，点了打开。
+ */
+function PlusMenu({
+  disabled,
+  files,
+  onFiles,
+  onOpen,
+  panels,
+}: {
+  readonly disabled?: boolean;
+  readonly files: string | null;
+  readonly onFiles: () => void;
+  readonly onOpen: (target: PluginTarget) => void;
+  readonly panels: readonly PanelEntry[];
+}) {
+  return (
+    <Menu>
+      <Menu.Trigger>
+        <Button color="secondary" variant="ghost" uniform aria-label="添加文件或打开插件" disabled={disabled}>
+          <PlusComposer />
+        </Button>
+      </Menu.Trigger>
+      <Menu.Content align="start" minWidth={220}>
+        <Menu.Item disabled={files !== null} onSelect={onFiles}>
+          {files ?? '添加文件'}
+        </Menu.Item>
+        <Menu.Separator />
+        {panels.map(({ plugin, ui }) => (
+          <Menu.Item key={`${plugin.id}:${ui.id}`} onSelect={() => onOpen({ plugin: plugin.id, ui: ui.id })}>
+            {/* 和添加文件分开：插件的图标（侧栏的「插件」、右侧标签同一个） */}
+            <Plugin />
+            <span className="kw-plugin-menu-item">
+              <span>{ui.title}</span>
+              {/* 副标题是插件作者写的标题；没写或和界面同名时不显示 */}
+              {pluginTitle(plugin, undefined, true) && pluginTitle(plugin) !== ui.title ? (
+                <span className="kw-plugin-menu-hint">{pluginTitle(plugin)}</span>
+              ) : null}
+            </span>
+          </Menu.Item>
+        ))}
+      </Menu.Content>
+    </Menu>
+  );
+}
+
 export function Composer({
   running,
   onSend,
@@ -215,12 +288,16 @@ export function Composer({
   mentionScope = NO_SCOPE,
   chooseModel = false,
   limits,
+  preset,
+  plugins,
   below,
   fileReferences,
   dropFiles,
+  pickFiles,
   commands,
   onOpenDraft,
   initialDraft,
+  draftConversation,
 }: Props) {
   const canMention = limits?.mentions === undefined;
   const [value, setValue] = useState(initialDraft?.text ?? '');
@@ -272,7 +349,9 @@ export function Composer({
   const setMode = useAnswerMode((s) => s.setMode);
   const scope = mentionScope;
   const { options: offered } = useMentionOptions(scope);
-  const quick = (answerMode ?? limits?.answerMode?.value ?? chosen) === 'quick';
+  // 选了会话预设（例如创造模式）按智能体答：已有的预设对话不看全局选的回答方式
+  const presetMode = preset?.value !== undefined ? 'agent' : undefined;
+  const quick = (answerMode ?? limits?.answerMode?.value ?? presetMode ?? chosen) === 'quick';
   // 附件这里用不了：快速问答没有读文件的工具；别处执行的对话由来源说明原因
   const noFiles =
     limits?.attachments ?? (quick ? { tip: '快速问答不能带附件', blocked: NO_FILES_IN_QUICK } : null);
@@ -280,10 +359,14 @@ export function Composer({
   const scoped = !canMention ? [] : quick ? mentions.filter((m) => m.type !== 'skill') : mentions;
   // @ 了在别的回答方式里效果更好的东西（例如数据源）：提示切过去；固定了回答方式的不提示
   const suggestion =
-    answerMode || limits?.answerMode
+    answerMode || limits?.answerMode || presetMode
       ? null
       : suggestMode(scoped, offered.extensions, effectiveAnswerMode(chosen, modes), modes);
   const picker = useRef<HTMLInputElement>(null);
+  // 「+」里列的插件界面：都在右侧标签里打开
+  const panels = (plugins?.open ? plugins.plugins : []).flatMap((plugin) =>
+    plugin.ui.map((ui) => ({ plugin, ui })),
+  );
   const input = useAutoHeight(value);
   const found = canMention ? activeTrigger(value, caret) : null;
   const trigger = found && found.start !== dismissed ? found : null;
@@ -390,23 +473,31 @@ export function Composer({
     if (problem) toast.warning(problem);
     if (incoming.length > 0) onAttach?.(incoming.map((file) => file.name));
   };
-  // 拖进来的文件写成 @路径插在光标处（前面不是空白就先空一格，每个后面跟一个空格），模型自己去读
-  const mentionDropped = async (drop: NonNullable<Props['dropFiles']>, files: readonly File[]) => {
+  // 插在光标处：前面不是空白就先空一格，后面跟一个空格。按输入框此刻的内容插（等桌面端回话的工夫用户可能又打了字）
+  const insertAtCaret = (words: string) => {
+    const current = input.current?.value ?? value;
+    const at = input.current?.selectionStart ?? current.length;
+    const gap = at > 0 && !/\s/.test(current[at - 1] ?? '') ? ' ' : '';
+    const text = `${gap}${words} `;
+    setValue(`${current.slice(0, at)}${text}${current.slice(at)}`);
+    placeCaret(at + text.length);
+  };
+  // 拖进来、「+」选中的文件写成 @路径插在光标处（每个之间空一格），模型自己去读
+  const insertMentions = async (load: () => Promise<MentionBatch>, fallback: string) => {
     try {
-      const { mentions: written, skipped } = await drop(files);
+      const { mentions: written, skipped } = await load();
       if (skipped.length > 0)
         toast.warning(`有 ${skipped.length} 个没能写成路径（文件不在了，或路径里有引号）`);
-      if (written.length === 0) return;
-      // 等桌面端回话的这一会儿用户可能又打了字：按输入框此刻的内容插
-      const current = input.current?.value ?? value;
-      const at = input.current?.selectionStart ?? current.length;
-      const gap = at > 0 && !/\s/.test(current[at - 1] ?? '') ? ' ' : '';
-      const text = `${gap}${written.join(' ')} `;
-      setValue(`${current.slice(0, at)}${text}${current.slice(at)}`);
-      placeCaret(at + text.length);
+      if (written.length > 0) insertAtCaret(written.join(' '));
     } catch (error) {
-      toast.error(error instanceof Error ? error.message : '没能读出拖进来的文件');
+      toast.error(error instanceof Error ? error.message : fallback);
     }
+  };
+  // 「+」：来源给了 pickFiles（本机对话）就是选这台电脑上的文件写成 @路径，否则是加附件
+  const choosesFromDisk = pickFiles !== undefined;
+  const chooseFiles = () => {
+    if (pickFiles) void insertMentions(pickFiles, '没能打开选择文件的窗口');
+    else picker.current?.click();
   };
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
     event.preventDefault();
@@ -414,7 +505,7 @@ export function Composer({
     if (disabled) return;
     const files = Array.from(event.dataTransfer.files);
     if (dropFiles) {
-      if (files.length > 0) void mentionDropped(dropFiles, files);
+      if (files.length > 0) void insertMentions(() => dropFiles(files), '没能读出拖进来的文件');
       return;
     }
     if (!canAttach) return;
@@ -514,12 +605,18 @@ export function Composer({
       skipWaiting.current = null;
     }
   };
-  // 别处交来的一句话（编辑器里的「AI 修改」，editRequest.ts）：输入框空着、要直接发就发；否则接在已有内容后面，等用户发
+  // 别处交来的一句话（编辑器里的「AI 修改」、文件面板的「添加到对话」，editRequest.ts）：插在光标处的照插；
+  // 输入框空着、要直接发就发；否则接在已有内容后面，等用户发
   const request = useComposerInbox((state) => state.request);
   const take = useComposerInbox((state) => state.take);
+  const inbox = conversationId ?? draftConversation;
   useEffect(() => {
-    if (request === null || conversationId === undefined || request.conversationId !== conversationId) return;
+    if (request === null || inbox === undefined || request.conversationId !== inbox) return;
     take(request.id);
+    if (request.caret) {
+      insertAtCaret(request.text);
+      return;
+    }
     const current = input.current?.value ?? value;
     if (request.send && !current.trim() && !sending && !disabled) {
       void submit('followup', request.text);
@@ -530,7 +627,7 @@ export function Composer({
     placeCaret(next.length);
     // 只在来了新的一句时处理；submit、value 每次渲染都变，不跟着它们重跑
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [request, conversationId]);
+  }, [request, inbox]);
   const skipParsing = () => {
     skipWaiting.current?.abort();
     setSkipped(true);
@@ -574,13 +671,13 @@ export function Composer({
                 </span>
               </Tooltip>
             ) : (
-              <AnswerModeSelect disabled={disabled} />
+              <AnswerModeSelect disabled={disabled} {...(preset ? { preset } : {})} />
             )}
             {tops.map(({ Component }, index) => (
               <Component
                 key={index}
                 conversationId={conversationId}
-                answerMode={limits?.answerMode?.value ?? effectiveAnswerMode(chosen, modes)}
+                answerMode={limits?.answerMode?.value ?? presetMode ?? effectiveAnswerMode(chosen, modes)}
                 running={running}
                 block={blockers[index] ?? noBlock}
               />
@@ -684,21 +781,37 @@ export function Composer({
             <div className="kw-composer-bar">
               {canAttach ? (
                 <>
-                  {/* 快速问答没有读文件的工具，附件放进去也没人读；别处执行的对话由来源说明 */}
-                  <Tooltip content={noFiles ? noFiles.tip : '添加文件'} compact>
-                    <span>
-                      <Button
-                        color="secondary"
-                        variant="ghost"
-                        uniform
-                        aria-label="添加文件"
-                        disabled={disabled || noFiles !== null}
-                        onClick={() => picker.current?.click()}
-                      >
-                        <PlusComposer />
-                      </Button>
-                    </span>
-                  </Tooltip>
+                  {panels.length > 0 && plugins?.open ? (
+                    <PlusMenu
+                      disabled={disabled}
+                      files={noFiles && !choosesFromDisk ? noFiles.tip : null}
+                      onFiles={chooseFiles}
+                      onOpen={(target) =>
+                        plugins.open?.(target, { text: value, attachments: draft.items, mentions })
+                      }
+                      panels={panels}
+                    />
+                  ) : (
+                    // 快速问答没有读文件的工具，附件放进去也没人读；别处执行的对话由来源说明。来源给了 pickFiles（本机对话）时
+                    // 「+」是选这台电脑上的文件，写成 @路径
+                    <Tooltip
+                      content={choosesFromDisk ? PICK_TIP : noFiles ? noFiles.tip : '添加文件'}
+                      compact
+                    >
+                      <span>
+                        <Button
+                          color="secondary"
+                          variant="ghost"
+                          uniform
+                          aria-label="添加文件"
+                          disabled={disabled || (noFiles !== null && !choosesFromDisk)}
+                          onClick={chooseFiles}
+                        >
+                          <PlusComposer />
+                        </Button>
+                      </span>
+                    </Tooltip>
+                  )}
                   <input
                     ref={picker}
                     type="file"

@@ -1,4 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
+import { waitFor } from '@testing-library/react';
+import { useComposerInbox } from '../editRequest';
 import { fileMenus, folderLocation } from './fileMenus';
 
 describe('文件面板的右键菜单（照官方）', () => {
@@ -19,6 +21,24 @@ describe('文件面板的右键菜单（照官方）', () => {
     const bare = fileMenus('c1', { read: async () => new ArrayBuffer(0) }, null, onOpen);
     expect(bare.file('a.md').map((item) => item.label)).toEqual(['在侧边栏打开']);
     expect(bare.folder('out')).toEqual([]);
+  });
+
+  it('来源给了 mention：文件菜单最后是「添加到对话」，写成 @ 引用交给这段对话的输入框插在光标处', async () => {
+    const mention = vi.fn(async (_id: string, path: string) => `@"${path}"`);
+    const menus = fileMenus('c1', { read: async () => new ArrayBuffer(0), mention }, '/w', vi.fn());
+    const items = menus.file('原始 数据/a.csv');
+    expect(items.at(-1)?.label).toBe('添加到对话');
+    items.at(-1)?.onSelect();
+    await waitFor(() =>
+      expect(useComposerInbox.getState().request).toMatchObject({
+        conversationId: 'c1',
+        text: '@"原始 数据/a.csv"',
+        send: false,
+        caret: true,
+      }),
+    );
+    expect(mention).toHaveBeenCalledWith('c1', '原始 数据/a.csv');
+    expect(menus.folder('out').map((item) => item.label)).not.toContain('添加到对话');
   });
 
   it('文件夹：显示位置、复制文件夹路径（按工作文件夹的写法拼）', () => {

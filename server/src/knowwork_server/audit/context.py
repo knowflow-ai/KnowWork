@@ -20,6 +20,7 @@ class AuditNote:
 
     principal: Principal | None = None
     actor_id: str | None = None
+    workspace_id: str | None = None  # 路径上没有空间的接口（本机宿主经公开入口回调）由业务代码按令牌标注
     action: str | None = None
     resource_type: str | None = None
     resource_id: str | None = None
@@ -49,12 +50,14 @@ def note_principal(principal: Principal) -> None:
         note.principal = principal
 
 
-def annotate(*, actor_id: str | None = None, action: str | None = None, resource_type: str | None = None,
-             resource_id: str | None = None, record: bool | None = None, **detail: Any) -> None:
+def annotate(*, actor_id: str | None = None, workspace_id: str | None = None, action: str | None = None,
+             resource_type: str | None = None, resource_id: str | None = None, record: bool | None = None,
+             **detail: Any) -> None:
     note = _current.get()
     if note is None:
         return
     note.actor_id = actor_id or note.actor_id
+    note.workspace_id = workspace_id or note.workspace_id
     note.action = action or note.action
     note.resource_type = resource_type or note.resource_type
     note.resource_id = resource_id or note.resource_id

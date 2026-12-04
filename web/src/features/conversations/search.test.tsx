@@ -26,6 +26,7 @@ const item = (id: string, title: string, daysAgo: number) => ({
   id,
   title,
   source: '',
+  preset: '',
   createdAt: null,
   updatedAt: at(daysAgo),
 });

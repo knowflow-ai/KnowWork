@@ -20,6 +20,8 @@ import { NEW_CHAT, useChatModel } from '../../stores/chatModel';
 import { slotItems } from '../../slots/registry';
 import { toast } from '../../ui/toastStore';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
+import { useNewChatPluginMenu, type OpenFromNewChat } from '../plugins/newChatMenu';
+import { startPluginConversation } from '../plugins/newConversation';
 import { Composer, DEFAULT_FOOTNOTE, type ComposerDraft } from './components/Composer';
 import { useDraftsEditable } from './hooks/useDraftsEditable';
 import { MessageList } from './components/MessageList';
@@ -27,11 +29,17 @@ import { ConversationView } from './ConversationView';
 import { chatReducer, initialChatState } from './events/reducer';
 import type { ChatState } from './events/types';
 import type { FirstMessage } from './hooks/useConversation';
-import { useStartPlace } from './hooks/useStartPlace';
+import type { PluginTarget } from './hooks/fileTabs';
+import { useFileLinks } from './hooks/useFileLinks';
+import { useStartDraft, useStartPlace } from './hooks/useStartPlace';
+import { useChatPresets } from './presets';
 import { SERVER_SOURCE, sourceOf, type ConversationSource } from './sources';
+import { cx } from '../../ui/cx';
 
 // 对话还在建时那条消息底下没有审批、提问、重新生成可点
 const noop = () => undefined;
+/** 没有空白对话时文件面板那套的占位编号（来源的文件也不给，什么都不列） */
+const NO_DRAFT = '';
 const idle = async () => undefined;
 const unanswered = async () => false;
 
@@ -43,31 +51,69 @@ interface NavigationState {
   readonly draft?: ComposerDraft;
   /** 同上：进来就在编辑器里打开的那个附件（暂存时给的 id） */
   readonly openAttachment?: string;
+  /** 刚建的对话的会话预设（新对话页带过来，省得再问一次） */
+  readonly preset?: string;
+  /** 插件页的「打开」为这个插件界面建好对话：进来就在右边打开它 */
+  readonly openPlugin?: PluginTarget;
 }
 
 /**
  * 从别的页面带着回答方式和 @ 进新对话（例如数据源页的「去问」：问数 + @ 这个数据源）：
  * navigate('/chat', { state: { answerMode, mentions } })。回答方式照常是全局的选择，进来就换过去。
+ * text 是先放进输入框的一句话（例如插件页扩展的「创建插件」：「帮我做一个插件：」），用户接着写完再发。
+ * preset 是会话预设（例如造插件的创造模式）：回答方式下拉里先选上它，建对话时带上；在哪执行由新对话页当前选的定，
+ * 那里用不了（扩展的 available 说不行）就不选。
  */
 export interface NewChatState {
   readonly answerMode?: AnswerMode;
   readonly mentions?: readonly Mention[];
+  readonly text?: string;
+  readonly preset?: string;
 }
+
+/** 扩展给这个会话预设起的名字；没登记的不标 */
+const presetItem = (key: string | undefined) =>
+  key ? slotItems('chat.presets').find((item) => item.key === key) : undefined;
 
 function NewChat() {
   // 按了发送、对话还在建：标题那块换成刚发的这条和「思考中」，建好跳到对话页接着显示；建不成就换回来（输入框放回文字）
   const [pending, setPending] = useState<ChatState | null>(null);
   // 在哪执行（和扩展的新对话页共用）：来源说还不能发（例如还没选工作文件夹）时输入框不可用，占位文字写原因
-  const { source, blocker, below } = useStartPlace(pending !== null);
+  const place = useStartPlace(pending !== null);
+  const { source, blocker, below } = place;
   const sourceDrop = source.dropFiles;
   const dropFiles = useMemo(
     () => (sourceDrop ? (files: readonly File[]) => sourceDrop(files, null) : undefined),
     [sourceDrop],
   );
+  const sourcePick = source.pickFiles;
+  const pickFiles = useMemo(() => (sourcePick ? () => sourcePick(null) : undefined), [sourcePick]);
   const navigate = useNavigate();
   const client = useQueryClient();
   const location = useLocation();
   const preset = location.state as NewChatState | null;
+  // 会话预设（例如创造模式）：回答方式下拉里的一项，入口带进来的先选上，换进来一次（location.key）重新按它选。
+  // 能不能用按在哪执行问（云端、本机各有各的条件），建对话时交给来源，云端、本机都写进开会话的合同
+  const presets = useChatPresets(source.server);
+  const [chosenPreset, setChosenPreset] = useState<{ key: string; value?: string }>(() => ({
+    key: location.key,
+    ...(preset?.preset ? { value: preset.preset } : {}),
+  }));
+  const presetFromRoute = chosenPreset.key === location.key ? chosenPreset.value : preset?.preset;
+  const sessionPreset = presets.some((item) => item.key === presetFromRoute) ? presetFromRoute : undefined;
+  const presetLabel = presetItem(sessionPreset);
+  // 新对话页备着的空白对话（照 DSH 官方新会话先有会话，方案 7.7.4）：本机定了文件夹就有。右上角「文件」与文件面板、
+  // @ 工作文件夹、文件右键「添加到对话」、「+」里这台电脑上的插件都按它，开始时在它上面开始
+  const draft = useStartDraft(place, sessionPreset);
+  const fileLinks = useFileLinks(draft ?? NO_DRAFT, draft !== null ? source.files : undefined);
+  const listReferences = source.files?.references;
+  const references = useMemo(
+    () => (draft !== null && listReferences ? (query: string) => listReferences(draft, query) : undefined),
+    [draft, listReferences],
+  );
+  const onDraft = draft !== null ? { draft } : {};
+  const choosePreset = (value: string | undefined) =>
+    setChosenPreset({ key: location.key, ...(value ? { value } : {}) });
   const setMode = useAnswerMode((s) => s.setMode);
   const mode = useAnswerMode((s) => effectiveAnswerMode(s.mode, s.options));
   const presetMode = preset?.answerMode;
@@ -95,13 +141,19 @@ function NewChat() {
         attachments,
         mentions,
         answerMode: source.limits?.answerMode?.value ?? currentAnswerMode(),
+        ...(sessionPreset ? { preset: sessionPreset } : {}),
+        ...onDraft,
       });
       void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
       // 新对话页上选的模型带到这段对话：首条消息就用它（在哪执行都一样，本机宿主不认识时桌面端会问业务服务要清单）
       useChatModel.getState().carry(NEW_CHAT, id);
       // 事件流从头回放，进入会话页后能看到回答；首条消息由本页带过去，回显之前先摆上。@ 也带过去，输入框接着用
       navigate(`/chat/${encodeURIComponent(id)}`, {
-        state: { firstMessage, source: source.id } satisfies NavigationState,
+        state: {
+          firstMessage,
+          source: source.id,
+          ...(sessionPreset ? { preset: sessionPreset } : {}),
+        } satisfies NavigationState,
       });
     } catch (error) {
       setPending(null);
@@ -136,7 +188,50 @@ function NewChat() {
     }
   };
 
-  // 新对话页的 / 命令：按自己开着的插件列（来源给的）；回车就建对话、执行它，再进会话页
+  // 输入框「+」里的插件界面：云端还没有对话，选了先建一段空对话（标题用界面的名字）、预热（宿主上先按这个人的插件开好会话）；
+  // 本机在备着的空白对话上开始（标题同样用界面的名字，插件装在这台电脑上，不用预热）。再带着输入框里的草稿进会话页，
+  // 那边进来就在右边打开（同插件页的「打开」）。来源能发时给（本机要有空白对话）；这期间输入框写正在打开哪个
+  const [openingPlugin, setOpeningPlugin] = useState<string | null>(null);
+  const openPlugin: OpenFromNewChat = async (target, title, carried) => {
+    if (opening.current) return;
+    opening.current = true;
+    setOpeningPlugin(title);
+    try {
+      const create = () =>
+        source.start({
+          text: title,
+          attachments: [],
+          mentions: carried.mentions,
+          answerMode: source.limits?.answerMode?.value ?? currentAnswerMode(),
+          blank: true,
+          ...(sessionPreset ? { preset: sessionPreset } : {}),
+          ...onDraft,
+        });
+      const id = source.server ? await startPluginConversation(create) : (await create()).id;
+      void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
+      useChatModel.getState().carry(NEW_CHAT, id);
+      navigate(`/chat/${encodeURIComponent(id)}`, {
+        state: {
+          source: source.id,
+          draft: carried,
+          openPlugin: target,
+          ...(sessionPreset ? { preset: sessionPreset } : {}),
+        } satisfies NavigationState,
+      });
+    } catch (error) {
+      opening.current = false;
+      setOpeningPlugin(null);
+      toast.error(readableError(error, '没能打开这个插件，请稍后重试'));
+    }
+  };
+  const pluginMenu = useNewChatPluginMenu(
+    (source.server || draft !== null) && blocker === null
+      ? (target, title, carried) => void openPlugin(target, title, carried)
+      : undefined,
+    source.server ? undefined : (draft ?? undefined),
+  );
+
+  // 新对话页的 / 命令：按自己开着的插件列（来源给的）；回车就建对话（本机在空白对话上开始）、执行它，再进会话页
   const newCommands = source.newCommands;
   const commands = useMemo(
     () =>
@@ -160,6 +255,7 @@ function NewChat() {
                   mentions: [],
                   answerMode: source.limits?.answerMode?.value ?? currentAnswerMode(),
                   command: line,
+                  ...(draft !== null ? { draft } : {}),
                 });
                 void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
                 navigate(`/chat/${encodeURIComponent(id)}`, {
@@ -172,56 +268,87 @@ function NewChat() {
             },
           }
         : undefined,
-    [newCommands, source, client, navigate],
+    [newCommands, source, client, navigate, draft],
   );
 
   // 按了发送：换成和会话页一样的样子（消息在上、输入框贴底），建好再进会话页。输入框在树里的位置两种样子都一样，
   // 不会被重新挂载：发送失败时它还能把文字和附件放回来
+  // 外面一层左右两栏同会话页：有空白对话时右上角「文件」开文件面板，点文件在右边打开
   return (
-    <div className="kw-chat">
-      <div className={pending ? 'kw-chat-starting' : 'kw-chat-welcome'}>
-        {pending ? (
-          <div className="kw-chat-scroll">
-            <MessageList state={pending} onDecide={idle} onAnswer={unanswered} onRegenerate={noop} />
+    <div
+      className={cx(
+        'kw-chat-split',
+        fileLinks.paneMode === 'file' && 'is-open',
+        fileLinks.paneMode === 'files' && 'is-files',
+      )}
+    >
+      <div className="kw-chat">
+        {fileLinks.tools ? <div className="kw-chat-tools">{fileLinks.tools}</div> : null}
+        <div className={pending ? 'kw-chat-starting' : 'kw-chat-welcome'}>
+          {pending ? (
+            <div className="kw-chat-scroll">
+              <MessageList state={pending} onDecide={idle} onAnswer={unanswered} onRegenerate={noop} />
+            </div>
+          ) : (
+            <h1>{source.welcome ?? '有什么可以帮你？'}</h1>
+          )}
+          <div className="kw-composer-dock">
+            {/* 换一次带进来的 @ 就重新摆一次（同在新对话页时再点「去问」也算）。换执行位置不重新挂载输入框：打的字和附件都留着 */}
+            <Composer
+              key={location.key}
+              chooseModel
+              running={false}
+              initialMentions={preset?.mentions}
+              {...(preset?.text
+                ? { initialDraft: { text: preset.text, attachments: [], mentions: [] } }
+                : {})}
+              limits={source.limits}
+              disabled={blocker !== null || openingPlugin !== null}
+              placeholder={
+                blocker ??
+                (openingPlugin !== null ? `正在打开「${openingPlugin}」…` : presetLabel?.placeholder)
+              }
+              {...(presets.length > 0
+                ? {
+                    preset: {
+                      items: presets,
+                      ...(sessionPreset ? { value: sessionPreset } : {}),
+                      onChange: choosePreset,
+                    },
+                  }
+                : {})}
+              footnote={source.footnote}
+              below={below}
+              dropFiles={dropFiles}
+              pickFiles={pickFiles}
+              fileReferences={references}
+              {...(draft !== null ? { draftConversation: draft } : {})}
+              onSend={(text, _mode, attachments, mentions) => start(text, attachments, mentions)}
+              // 输入框里加了能在线编辑的附件就提前起编辑器，点开时不用等（来源给了的话）
+              onAttach={source.files?.prewarm}
+              commands={commands}
+              onOpenDraft={
+                draftsEditable && blocker === null ? (id, draft) => void openDraft(id, draft) : undefined
+              }
+              {...(pluginMenu ? { plugins: pluginMenu } : {})}
+            />
           </div>
-        ) : (
-          <h1>{source.welcome ?? '有什么可以帮你？'}</h1>
-        )}
-        <div className="kw-composer-dock">
-          {/* 换一次带进来的 @ 就重新摆一次（同在新对话页时再点「去问」也算）。换执行位置不重新挂载输入框：打的字和附件都留着 */}
-          <Composer
-            key={location.key}
-            chooseModel
-            running={false}
-            initialMentions={preset?.mentions}
-            limits={source.limits}
-            disabled={blocker !== null}
-            placeholder={blocker ?? undefined}
-            footnote={source.footnote}
-            below={below}
-            dropFiles={dropFiles}
-            onSend={(text, _mode, attachments, mentions) => start(text, attachments, mentions)}
-            // 输入框里加了能在线编辑的附件就提前起编辑器，点开时不用等（来源给了的话）
-            onAttach={source.files?.prewarm}
-            commands={commands}
-            onOpenDraft={
-              draftsEditable && blocker === null ? (id, draft) => void openDraft(id, draft) : undefined
-            }
-          />
+          {/* 扩展的建议问题这类：点了就照这句、带着它给的 @ 开一个新对话（服务端会话才有） */}
+          {(pending || !source.server ? [] : slotItems('chat.welcome')).map(({ Component }, index) => (
+            <Component
+              key={index}
+              answerMode={mode}
+              ask={(text, mentions) =>
+                void start(text, [], mentions).catch((error: unknown) =>
+                  toast.error(error instanceof Error ? error.message : '没能新建对话，请稍后重试'),
+                )
+              }
+            />
+          ))}
         </div>
-        {/* 扩展的建议问题这类：点了就照这句、带着它给的 @ 开一个新对话（服务端会话才有） */}
-        {(pending || !source.server ? [] : slotItems('chat.welcome')).map(({ Component }, index) => (
-          <Component
-            key={index}
-            answerMode={mode}
-            ask={(text, mentions) =>
-              void start(text, [], mentions).catch((error: unknown) =>
-                toast.error(error instanceof Error ? error.message : '没能新建对话，请稍后重试'),
-              )
-            }
-          />
-        ))}
+        {fileLinks.preview}
       </div>
+      {fileLinks.pane}
     </div>
   );
 }
@@ -261,9 +388,19 @@ function ExistingChat({ conversationId }: { readonly conversationId: string }) {
   const arrived = location.state as NavigationState | null;
   const firstMessage = arrived?.firstMessage;
   // 新对话页带来的草稿和要打开的附件只用一次：先记下，再从历史记录里拿掉，刷新页面不会把发过的附件又摆回输入框
-  const [carried] = useState(() => ({ draft: arrived?.draft, open: arrived?.openAttachment }));
+  const [carried] = useState(() => ({
+    draft: arrived?.draft,
+    open: arrived?.openAttachment,
+    plugin: arrived?.openPlugin,
+  }));
   useEffect(() => {
-    if (!arrived || (arrived.draft === undefined && arrived.openAttachment === undefined)) return;
+    if (
+      !arrived ||
+      (arrived.draft === undefined &&
+        arrived.openAttachment === undefined &&
+        arrived.openPlugin === undefined)
+    )
+      return;
     navigate(location.pathname, {
       replace: true,
       state: { firstMessage: arrived.firstMessage, source: arrived.source } satisfies NavigationState,
@@ -278,6 +415,7 @@ function ExistingChat({ conversationId }: { readonly conversationId: string }) {
     enabled: arrived?.source === undefined,
   });
   const sourceId = arrived?.source ?? known.data?.source;
+  const presetLabel = presetItem(arrived?.preset ?? known.data?.preset);
   // 文件这类按执行位置走的能力等确认了在哪执行再给：不然在别处执行的对话里，文件链接会先按业务服务点得开
   const sourceKnown = arrived?.source !== undefined || known.isFetched;
   const source = sourceKnown ? sourceOf(sourceId) : PENDING_SOURCE;
@@ -296,8 +434,10 @@ function ExistingChat({ conversationId }: { readonly conversationId: string }) {
       firstMessage={firstMessage}
       initialDraft={carried.draft}
       openOnArrival={carried.open}
+      pluginOnArrival={carried.plugin}
       answerMode={scope?.answerMode ?? undefined}
       {...(scope ? scopeParts(conversationId, scope) : {})}
+      {...(presetLabel ? { preset: presetLabel } : {})}
     />
   );
 }

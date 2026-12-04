@@ -187,6 +187,59 @@ async def test_internal_catalog_and_content(env, client):
     assert bad.status_code == 422
 
 
+async def test_internal_files_hand_over_what_the_skill_brings(env, client):
+    """附带文件（方案 tech-design-skill-resources §4.1）：目录里标出有没有附带文件、有没有脚本；/files 给 SKILL.md 以外的文件，
+    路径相对技能根目录（包里套了一层目录的去掉），带 SHA-256；放行同 /content。"""
+    import base64
+    import hashlib
+    import io
+    import zipfile
+
+    def package(name: str, files: dict[str, bytes], folder: str = "") -> bytes:
+        buffer = io.BytesIO()
+        with zipfile.ZipFile(buffer, "w") as archive:
+            archive.writestr(f"{folder}SKILL.md", f"---\nname: {name}\ndescription: 测试\n---\n\n照 scripts 做。\n")
+            for path, data in files.items():
+                archive.writestr(f"{folder}{path}", data)
+        return buffer.getvalue()
+
+    script = b"print('hello')\n"
+    template = bytes(range(256))
+    with_script = package("doc-outline", {"scripts/outline.py": script, "assets/t.docx": template}, folder="doc-outline/")
+    plain = package("plain-notes", {})
+    for archive in (with_script, plain):
+        created = await install(client, "dave", archive, base="/api/workspaces/ws1/me/skills")
+        assert created.status_code == 201, created.text
+    token = env.skills.delivery.issue_session_token("ws1", "sess-1", "dave")
+    auth = {"authorization": f"Bearer {token}"}
+    entries = {entry["name"]: entry for entry in
+               (await client.get("/internal/extensions/skills/catalog", headers=auth)).json()["skills"]}
+    assert (entries["doc-outline"]["resources"], entries["doc-outline"]["scripts"]) == (True, True)
+    assert (entries["plain-notes"]["resources"], entries["plain-notes"]["scripts"]) == (False, False)
+
+    listed = await client.get("/internal/extensions/skills/files",
+                              params={"name": "doc-outline", "digest": entries["doc-outline"]["digest"]}, headers=auth)
+    assert listed.status_code == 200, listed.text
+    files = {item["path"]: item for item in listed.json()["files"]}
+    assert sorted(files) == ["assets/t.docx", "scripts/outline.py"], "SKILL.md 不在里面，套的那层目录去掉了"
+    assert base64.b64decode(files["assets/t.docx"]["content"]) == template, "二进制原样"
+    assert files["scripts/outline.py"]["sha256"] == hashlib.sha256(script).hexdigest()
+    none = await client.get("/internal/extensions/skills/files",
+                            params={"name": "plain-notes", "digest": entries["plain-notes"]["digest"]}, headers=auth)
+    assert none.json() == {"files": []}
+
+    other = env.skills.delivery.issue_session_token("ws1", "sess-2", "carol")
+    hidden = await client.get("/internal/extensions/skills/files",
+                              params={"name": "doc-outline", "digest": entries["doc-outline"]["digest"]},
+                              headers={"authorization": f"Bearer {other}"})
+    assert hidden.status_code == 404, "别人的技能取不到"
+    wrong = await client.get("/internal/extensions/skills/files", params={"name": "doc-outline", "digest": "0" * 64},
+                             headers=auth)
+    assert wrong.status_code == 404, "摘要对不上取不到"
+    assert (await client.get("/internal/extensions/skills/files", params={"name": "doc-outline", "digest": "0" * 64})
+            ).status_code == 401
+
+
 async def test_platform_and_bundled_here_over_http(env, client):
     await env.access.create_workspace(workspace_id="default", name="默认空间", owner_user_id="alice")
     env.access.set_system_admin("root")

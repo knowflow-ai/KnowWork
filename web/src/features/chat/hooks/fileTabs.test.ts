@@ -63,4 +63,34 @@ describe('对话右边那栏的标签（照官方右侧栏：按对话记、收�
     }
     expect(parseFileTabs(null)).toEqual(NO_FILE_TABS);
   });
+
+  it('插件界面也是标签：和文件排在同一条上、按编号认，存下来刷新后照样恢复；形状不对的整份不认', () => {
+    const { result } = renderHook(() => useFileTabs('c3'));
+    act(() => result.current.open({ path: 'a.docx' }));
+    act(() => result.current.open({ plugin: 'pi_1', ui: 'desk' }));
+    act(() => result.current.open({ plugin: 'pi_1', ui: 'desk' }));
+    expect(result.current.tabs).toEqual({
+      items: [{ path: 'a.docx' }, { plugin: 'pi_1', ui: 'desk' }],
+      activeId: 'plugin:pi_1:desk',
+      expanded: true,
+    });
+    useFileTabsStore.setState({ byConversation: {} });
+    const reloaded = renderHook(() => useFileTabs('c3'));
+    expect(reloaded.result.current.tabs.activeId).toBe('plugin:pi_1:desk');
+    act(() => reloaded.result.current.close(['plugin:pi_1:desk']));
+    expect(reloaded.result.current.tabs).toMatchObject({ items: [{ path: 'a.docx' }], activeId: 'a.docx' });
+    for (const bad of [
+      JSON.stringify({ items: [{ plugin: 'pi_1' }] }),
+      JSON.stringify({ items: [{ plugin: '', ui: 'desk' }] }),
+      JSON.stringify({ items: [{ plugin: 'pi_1', ui: 'x'.repeat(201) }] }),
+      JSON.stringify({
+        items: [
+          { plugin: 'pi_1', ui: 'desk' },
+          { plugin: 'pi_1', ui: 'desk' },
+        ],
+      }),
+    ]) {
+      expect(parseFileTabs(bad)).toEqual(NO_FILE_TABS);
+    }
+  });
 });

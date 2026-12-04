@@ -2,7 +2,7 @@
 # 运行时宿主容器入口：
 # 1. 从 bootstrap 生成的只读文件读取宿主令牌（不进 compose 环境变量，不需要用户手填）；
 # 2. 按测试支撑同样的方式在 $DSH_HOME 下装配配置档：拷贝 profile 模板，KnowWork 插件以软链接入，扩展的镜像多挂的配置层
-#    （KNOWWORK_HOST_BUNDLES）排在后面；个人专属宿主另外装上传的插件（KNOWWORK_HOST_PLUGIN_DIR）；
+#    （KNOWWORK_HOST_BUNDLES）排在后面；试装用的一次性宿主另外装要试的插件（KNOWWORK_HOST_PLUGIN_DIR）；
 #    每次启动整体替换，镜像升级后配置档随之更新（会话数据在 $DSH_HOME 的其他目录，不受影响）；
 # 3. 叠加容器部署层补丁后以前台进程运行 dsh。
 set -eu
@@ -18,7 +18,7 @@ fail() {
   exit 1
 }
 
-# 个人专属宿主（业务服务按人建的容器）直接经环境变量给这一个容器现生成的令牌；共享宿主从 bootstrap 的文件读
+# 试装用的一次性宿主（worker 建的容器）直接经环境变量给这一个容器现生成的令牌；共享宿主从 bootstrap 的文件读
 if [ -z "${KNOWWORK_HOST_TOKEN:-}" ]; then
   [ -r "$TOKEN_FILE" ] || fail "无法读取宿主令牌文件（bootstrap 是否已运行？）"
   KNOWWORK_HOST_TOKEN="$(cat "$TOKEN_FILE")"
@@ -57,7 +57,7 @@ if [ -n "$extra" ]; then
     fs.writeFileSync(file, JSON.stringify(manifest, null, 2))
   ' "$staging/package.json" $extra
 fi
-# 上传的插件（只有个人专属宿主有）：业务服务在容器启动前把解开的插件拷进 KNOWWORK_HOST_PLUGIN_DIR，一个子目录一个。
+# 要试的插件（只有试装用的一次性宿主有）：worker 在容器启动前把解开的插件拷进 KNOWWORK_HOST_PLUGIN_DIR，一个子目录一个。
 # 按包里 package.json 的名字链接进配置档、加进插件包清单，排在最后；和已有的配置层同名的不装
 if [ -n "${KNOWWORK_HOST_PLUGIN_DIR:-}" ] && [ -d "$KNOWWORK_HOST_PLUGIN_DIR" ]; then
   node -e '
@@ -81,6 +81,11 @@ if [ -n "${KNOWWORK_HOST_PLUGIN_DIR:-}" ] && [ -d "$KNOWWORK_HOST_PLUGIN_DIR" ];
 fi
 rm -rf "$profile"
 mv "$staging" "$profile"
+
+# 启动前修会话日志（还没打开任何会话）：旧版宿主写进日志的自己的事件补上 ignorable，不然官方恢复这些会话时拒绝解读整份日志
+# （plugins/dsh-host/src/session-log-repair.mjs）。修不成只记一笔，宿主照常启动
+node "$APP_DIR/plugins/dsh-host/src/session-log-repair.mjs" "$DSH_HOME/sessions" >&2 \
+  || echo "knowwork-runtime-host: 会话日志没修成，照常启动" >&2
 
 cd "$APP_DIR"
 exec "$APP_DIR/node_modules/.bin/dsh" --profile "$PROFILE_NAME" --patch "$DEPLOY_PATCH" "$@"

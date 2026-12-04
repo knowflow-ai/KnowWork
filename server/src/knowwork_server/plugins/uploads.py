@@ -2,26 +2,30 @@
 
 一个人实际生效的上传插件 = 管理员定为默认启用且给了他的 + 管理员定为可选、给了他、他自己开着的
 + 他自己装并开着的（空间允许个人安装、包名不在禁用清单里）。同名时空间的优先；空间里已有同名插件时个人不能再装一份
-（防止绕过授权）。「适用于」决定它装到哪：云端对话（这个人的专属宿主）、本机对话（他电脑上的桌面端）。
+（防止绕过授权）。「适用于」决定它装到哪：云端对话（共享宿主，按会话装）、本机对话（他电脑上的桌面端）。
 
-压缩包存对象存储、按内容摘要寻址；上传时只做静态检查（archive.py），不执行包里的代码。开了专属宿主时另在 worker 里
-试装一遍（trial_job.py）：上传后先是「检查中」，通过了才可用。
+只有一个共享宿主（方案 tech-design-shared-host-plugins）：空间插件经空间管理员上架进共享宿主；个人插件只给本机对话用，
+在用户自己的电脑上跑，不进服务端。
+
+压缩包存对象存储、按内容摘要寻址；上传时只做静态检查（archive.py），不执行包里的代码。开了试装（KNOWWORK_PLUGIN_TRIAL）
+时，空间插件另在 worker 里试装一遍（trial_job.py）：上传后先是「检查中」，通过了才可用、才进共享宿主。
 """
 
 import asyncio
 import uuid
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from typing import Any, Protocol
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import and_, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..db.base import in_workspace
 from ..jobs import enqueue
-from .archive import MAX_ARCHIVE_BYTES, ArchiveInvalid, Component, InspectedArchive, inspect_archive
+from .archive import MAX_ARCHIVE_BYTES, ArchiveInvalid, InspectedArchive, inspect_archive
 from .catalog import CATALOG
+from .data_tables import tables_from_json
 from .models import (
     MODE_OFF,
     MODE_ON,
@@ -30,27 +34,46 @@ from .models import (
     SOURCE_UPLOAD,
     STATUS_CHECKING,
     STATUS_READY,
+    TARGET_CLOUD,
     TARGET_DEVICE,
     TARGETS,
+    PluginDatum,
     PluginInstallation,
+    PluginRecord,
+    PluginRecordChange,
     PluginSwitch,
     PluginWorkspaceSetting,
 )
+from .records import DataTarget
 from .service import WORKSPACE, Forbidden, Invalid
 from .trial_job import KIND as TRIAL_KIND
+from .trial_job import STAGED_FIELDS
+from .ui_manifest import PluginUi
 
 RESOURCE_TYPE = "plugin"
 EVERYONE = "role:editor"  # 「全体成员」：同技能、MCP 的「给谁用」
+# 插件的三档（资源授权的动作，高档含低档）：使用、编辑（改共享数据）、管理（审批）；含义在插件数据的权限规则里
+TIER_USE, TIER_EDIT, TIER_OWNER = "use", "edit", "owner"
+TIERS = (TIER_USE, TIER_EDIT, TIER_OWNER)
 SCOPE_WORKSPACE, SCOPE_PERSONAL = "workspace", "personal"
 MAX_BLOCKED = 200
 RESERVED_NAMES = frozenset(plugin.key for plugin in CATALOG)  # 预置插件的键，上传的插件不能用
 
 
+
+def _ui_json(ui: PluginUi) -> dict[str, Any]:
+    """存进清单的界面：编号、标题、位置、源码文件（app），声明了的话还有能连的地址（connectDomains）、能加载资源的地址
+    （resourceDomains）。列界面的接口原样交给页面，页面按地址给这个界面生成内容安全策略。"""
+    plain = {key: value for key, value in asdict(ui).items()
+             if key not in ("connect_domains", "resource_domains") and value != ""}
+    domains = {"connectDomains": list(ui.connect_domains), "resourceDomains": list(ui.resource_domains)}
+    return {**plain, **{key: value for key, value in domains.items() if value}}
+
 class Access(Protocol):
     def check(self, user_id: str, workspace_id: str, resource: str, action: str) -> bool: ...
 
-    async def set_users(self, actor_id: str, workspace_id: str, resource: str,
-                        subjects: Sequence[str]) -> tuple[str, ...]: ...
+    async def set_grants(self, actor_id: str, workspace_id: str, resource: str,
+                         grants: Mapping[str, str]) -> tuple[Any, ...]: ...
 
     async def list_grants(self, actor_id: str, workspace_id: str, *, subject: str | None = None,
                           resource: str | None = None) -> tuple[Any, ...]: ...
@@ -60,6 +83,27 @@ class Blobs(Protocol):
     async def put(self, data: bytes) -> str: ...
 
     async def get(self, digest: str, *, max_bytes: int) -> bytes: ...
+
+
+def _require_own_rows_only(inspected: InspectedArchive) -> None:
+    """空间插件进共享宿主，配置补丁只许插入加载本插件代码的行（照官方 Creator 的打包规则：插入的模块只能是本包或本包导出的）。
+    停用、改动别的条目会影响同一个宿主里所有人的对话；插入别的模块（本机跑命令的 dsh-bash-local、自带 MCP 连接的 dsh-mcp-client
+    这类）会让用这个插件的会话绕开会话沙箱和业务服务。宿主装的时候也只认本包的行（uploaded-plugins.mjs 的 rowsOf）。
+    个人插件只在本机跑（机器归他一人），不拦。"""
+    if inspected.other_patches:
+        raise Invalid("空间插件的配置补丁只能插入自己的条目，不能停用或改动别的条目（它会装进所有人共用的宿主）："
+                      + "、".join(inspected.other_patches[:5]))
+    if inspected.foreign_modules:
+        raise Invalid("空间插件的配置补丁只能加载本插件自己的代码（行的 name 是包名或「包名/子路径」），不能插入别的模块"
+                      "（它会装进所有人共用的宿主）：" + "、".join(inspected.foreign_modules[:5]))
+
+
+async def _drop_records(session: Any, workspace_id: str, which: Any) -> None:
+    """删一批记录和它们的改动记录（插件删了、成员移出时）。"""
+    chosen = select(PluginRecord.id).where(PluginRecord.workspace_id == workspace_id, which)
+    await session.execute(delete(PluginRecordChange).where(PluginRecordChange.workspace_id == workspace_id,
+                                                           PluginRecordChange.record_id.in_(chosen)))
+    await session.execute(delete(PluginRecord).where(PluginRecord.workspace_id == workspace_id, which))
 
 
 class NotFound(Exception):
@@ -91,12 +135,18 @@ class Installed:
     reason: str
     size: int
     narrowed: bool = False
-    subjects: tuple[str, ...] = ()  # 空间插件收窄后给了谁（只有管理员的列表里带）
+    # 空间插件给谁用、各是什么档：[{subject, action}]，action 是 use 使用 / edit 编辑 / owner 管理（只有管理员的列表里带）
+    grants: tuple[dict, ...] = ()
     blocked: bool = False
     submitted: bool = False  # 个人插件：本人已经提交给管理员、等管理员转成空间插件
     updated_by: str | None = None
     title: str = ""  # 作者写的标题（插件页卡片上显示它，没有显示包名）
     components: tuple[dict, ...] = ()  # 组件清单（archive.Component）；说明文档太长，单独取（detail）
+    ui: tuple[dict, ...] = ()  # 界面清单里的界面（ui_manifest.PluginUi）
+    app_only_tools: tuple[str, ...] = ()  # 只给界面调的工具
+    official_client: bool = False  # 包里带官方客户端界面：我们的页面不显示，工具和技能照常
+    # 待生效的新版本：{version, status, reason}（同名再传、原来那一版能用时，新包单独试装，通过了才换上）；没有为空
+    update: dict | None = None
 
 
 @dataclass(frozen=True)
@@ -119,11 +169,14 @@ class Mine:
     title: str = ""
     components: tuple[dict, ...] = ()
     tools: tuple[str, ...] = ()  # 试装时看到它新增的工具
+    ui: tuple[dict, ...] = ()
+    official_client: bool = False
+    update: dict | None = None  # 同 Installed.update
 
 
 @dataclass(frozen=True)
 class EffectiveUpload:
-    """宿主（专属宿主或桌面端）要装的一个插件。"""
+    """宿主（共享宿主或桌面端）要装的一个插件。"""
 
     id: str
     name: str
@@ -133,15 +186,31 @@ class EffectiveUpload:
 
 
 def _view(row: PluginInstallation, *, blocked: frozenset[str] = frozenset(),
-          subjects: tuple[str, ...] = ()) -> Installed:
+          grants: tuple[dict, ...] = ()) -> Installed:
     return Installed(id=row.id, name=row.plugin, version=row.version, description=row.description,
                      scope=SCOPE_PERSONAL if row.owner_user_id else SCOPE_WORKSPACE, owner=row.owner_user_id,
                      mode=row.mode, targets=tuple(row.targets), capabilities=tuple(row.capabilities),
                      tools=tuple(row.tool_names), status=row.status, reason=row.status_reason,
-                     size=row.archive_bytes, narrowed=row.narrowed, subjects=subjects,
+                     size=row.archive_bytes, narrowed=row.narrowed, grants=grants,
                      blocked=bool(row.owner_user_id) and row.plugin in blocked,
                      submitted=row.submitted_at is not None, updated_by=row.updated_by, title=row.title,
-                     components=tuple(row.components or ()))
+                     components=tuple(row.components or ()), ui=tuple(row.ui or ()),
+                     app_only_tools=tuple(row.app_only_tools or ()), official_client=row.official_client,
+                     update=_update_of(row))
+
+
+def _update_of(row: PluginInstallation) -> dict | None:
+    """待生效新版本给页面看的那几样：版本、试装状态、没通过的原因"""
+    pending = row.pending
+    if not pending:
+        return None
+    return {"version": str(pending.get("version") or ""), "status": str(pending.get("status") or ""),
+            "reason": str(pending.get("status_reason") or "")}
+
+
+def _shared(row: PluginInstallation) -> bool:
+    """进共享宿主的：空间插件，试装通过的就是现在这份包。"""
+    return not row.owner_user_id and bool(row.archive_digest) and row.trialed_digest == row.archive_digest
 
 
 def _targets(raw: Sequence[str] | None) -> list[str]:
@@ -153,13 +222,14 @@ def _targets(raw: Sequence[str] | None) -> list[str]:
 
 class UploadService:
     def __init__(self, sessionmaker: async_sessionmaker, access: Access, blobs: Blobs, *,
-                 cloud: bool = False) -> None:
+                 cloud: bool = False, ui_network: bool = False) -> None:
         self._sessions = sessionmaker
         self._access = access
         self._blobs = blobs
-        # 这个部署开没开个人专属宿主：没开时上传的插件在云端对话里没有地方跑，只在本机对话（桌面端）里生效；
-        # 开了才试装（服务端有地方跑没审过的代码）
+        # 这个部署开没开试装：开了空间插件才试装、才给云端对话用（试装通过的进共享宿主）；没开时空间插件只在本机对话
+        # （桌面端）里生效。个人插件不管开没开都只给本机对话用
         self.cloud = cloud
+        self.ui_network = ui_network
 
     # ---- 权限 ----
 
@@ -178,6 +248,35 @@ class UploadService:
         """空间插件给没给这个人：没收窄是全空间；收窄后看资源授权，管理员一直有。"""
         return (not row.narrowed or self._admin(user_id, workspace_id)
                 or self._access.check(user_id, workspace_id, f"{RESOURCE_TYPE}:{row.id}", "use"))
+
+    async def tier(self, workspace_id: str, user_id: str, row: PluginInstallation) -> str | None:
+        """这个人对这个插件是什么档（插件数据的权限规则用）：owner 管理 / edit 编辑 / use 使用；用不了是 None。
+        空间插件看资源授权（高档含低档），给了他用（没收窄）至少是使用。空间所有者按默认权限就是管理；空间管理员同所有者，
+        也是管理：和他在技能、工具、知识库上的默认权限一致，「给谁用」本来归他改，不给也挡不住他。
+        个人插件只有装它的人，是管理。"""
+        if row.owner_user_id:
+            return TIER_OWNER if row.owner_user_id == user_id else None
+        if not self._access.check(user_id, workspace_id, WORKSPACE, "use"):
+            return None
+        if self._admin(user_id, workspace_id):
+            return TIER_OWNER
+        resource = f"{RESOURCE_TYPE}:{row.id}"
+        for tier in (TIER_OWNER, TIER_EDIT):
+            if self._access.check(user_id, workspace_id, resource, tier):
+                return tier
+        return TIER_USE if self._granted(user_id, workspace_id, row) else None
+
+    async def data_target(self, workspace_id: str, user_id: str, plugin: str) -> DataTarget | None:
+        """插件数据表（records.py）用的那一份安装：这个人此刻生效的（云端、本机任一种对话）、包名是 plugin 的那一份，
+        同名的空间插件优先于个人插件；带它声明的表和这个人的档位（资源授权的管理档就是清单里的 manage）。"""
+        rows = [row for target in TARGETS for row in await self.effective_rows(workspace_id, user_id, target)
+                if row.plugin == plugin]
+        if not rows:
+            return None
+        row = next((item for item in rows if not item.owner_user_id), rows[0])
+        tier = await self.tier(workspace_id, user_id, row)
+        return DataTarget(installation_id=row.id, tables=tables_from_json(row.data_tables),
+                          tier="manage" if tier == TIER_OWNER else tier)
 
     # ---- 读库 ----
 
@@ -238,17 +337,23 @@ class UploadService:
         blocked = frozenset((await self.settings(workspace_id)).blocked)
         shared = []
         for row in (r for r in rows if not r.owner_user_id):
-            subjects: tuple[str, ...] = ()
-            if row.narrowed:
-                grants = await self._access.list_grants(actor, workspace_id, resource=f"{RESOURCE_TYPE}:{row.id}")
-                subjects = tuple(sorted(grant.subject for grant in grants if grant.action == "use"))
-            shared.append(_view(row, subjects=subjects))
+            shared.append(_view(row, grants=await self._grants_of(actor, workspace_id, row)))
         return tuple(shared), tuple(_view(row, blocked=blocked) for row in rows if row.owner_user_id)
 
+    async def _grants_of(self, actor: str, workspace_id: str, row: PluginInstallation) -> tuple[dict, ...]:
+        """空间插件上的全部显式授权（给谁用带档位，含资源授权页授的），按对象排；没收窄又没给全体成员单独授档时，
+        补一条「全体成员 使用」（没收窄本来就是全空间能用）。"""
+        found = {grant.subject: grant.action
+                 for grant in await self._access.list_grants(actor, workspace_id, resource=f"{RESOURCE_TYPE}:{row.id}")}
+        if not row.narrowed:
+            found.setdefault(EVERYONE, TIER_USE)
+        return tuple({"subject": subject, "action": found[subject]} for subject in sorted(found))
+
     async def update(self, actor: str, workspace_id: str, plugin_id: str, *, mode: str | None = None,
-                     targets: Sequence[str] | None = None, subjects: Sequence[str] | None = None) -> Installed:
-        """改空间插件的档、适用于、给谁用。给谁用：选了全体成员就是不收窄，否则收窄到选中的对象。
-        授权与标记分两步写，顺序保证中途失败也不会放大：收窄时先写授权再立标记，放开时先撤标记再清授权。"""
+                     targets: Sequence[str] | None = None, grants: Mapping[str, str] | None = None) -> Installed:
+        """改空间插件的档、适用于、给谁用。给谁用带档位（对象 → 使用、编辑或管理），整体替换这个插件上的授权：选了
+        全体成员就是不收窄，否则收窄到选中的对象。授权与标记分两步写，顺序保证中途失败也不会放大：收窄时先写授权再立
+        标记，放开时先撤标记再写授权。"""
         self._require_admin(actor, workspace_id)
         row = await self._row(workspace_id, plugin_id)
         if row.owner_user_id:
@@ -260,18 +365,19 @@ class UploadService:
             changes["mode"] = mode
         if targets is not None:
             changes["targets"] = _targets(targets)
+        if grants is not None and any(tier not in TIERS for tier in grants.values()):
+            raise Invalid("档位只能是使用、编辑或管理")
         resource = f"{RESOURCE_TYPE}:{row.id}"
-        if subjects is not None and EVERYONE not in subjects:
-            await self._access.set_users(actor, workspace_id, resource, subjects)
+        if grants is not None and EVERYONE not in grants:
+            await self._access.set_grants(actor, workspace_id, resource, grants)
             changes["narrowed"] = True
-        elif subjects is not None:
+        elif grants is not None:
             changes["narrowed"] = False
         await self._write(workspace_id, plugin_id, changes)
-        if subjects is not None and EVERYONE in subjects:
-            await self._access.set_users(actor, workspace_id, resource, ())
+        if grants is not None and EVERYONE in grants:
+            await self._access.set_grants(actor, workspace_id, resource, grants)
         fresh = await self._row(workspace_id, plugin_id)
-        kept = tuple(sorted(subjects)) if subjects is not None and fresh.narrowed else ()
-        return _view(fresh, subjects=kept)
+        return _view(fresh, grants=await self._grants_of(actor, workspace_id, fresh))
 
     async def _write(self, workspace_id: str, plugin_id: str, changes: dict[str, Any]) -> None:
         with in_workspace(workspace_id):
@@ -285,7 +391,9 @@ class UploadService:
     # ---- 上传与删除（管理员传空间插件，成员传个人插件）----
 
     async def install(self, actor: str, workspace_id: str, scope: str, data: bytes,
-                      targets: Sequence[str] | None = None) -> Installed:
+                      targets: Sequence[str] | None = None, *, keep_targets: bool = False) -> Installed:
+        """keep_targets：同名升级时适用于取原来的加上这次的（宿主替他装：本机造的插件拿到云端对话里再改，两边都还能用）；
+        他自己在插件页上传时照他这次选的。"""
         personal = scope == SCOPE_PERSONAL
         settings = await self.settings(workspace_id)
         if personal:
@@ -295,10 +403,12 @@ class UploadService:
         else:
             self._require_admin(actor, workspace_id)
         wanted = _targets(targets)
-        if personal and not settings.allow_personal_device:
-            wanted = [target for target in wanted if target != TARGET_DEVICE]
-            if not wanted:
+        if personal:  # 个人插件只给本机对话用（网页端没有个人插件），给了云端的不算
+            if not settings.allow_personal_device:
                 raise Invalid("这个空间没有开放给本机对话安装个人插件")
+            if targets is not None and TARGET_DEVICE not in wanted:
+                raise Invalid("个人插件只给桌面端的本机对话用；要在云端对话里用，请提交给空间管理员转成空间插件")
+            wanted = [TARGET_DEVICE]
         try:
             inspected = await asyncio.to_thread(inspect_archive, data)
         except ArchiveInvalid as error:
@@ -306,45 +416,108 @@ class UploadService:
         if inspected.name in RESERVED_NAMES:
             # 预置插件的键和上传插件的包名在同一张登记表、同一份个人开关里：撞名会覆盖预置那一行、开关串在一起
             raise Invalid(f"插件包名 {inspected.name} 和预置插件重名，请在 package.json 里换一个名字")
+        if not personal:
+            _require_own_rows_only(inspected)
         if personal:
             if inspected.name in settings.blocked:
                 raise Invalid(f"空间管理员禁用了 {inspected.name}，不能安装")
             if any(row.plugin == inspected.name for row in await self._rows(workspace_id, "")):
                 raise Invalid(f"空间里已经有 {inspected.name}，不能自己再装一份；要用请联系空间管理员授权")
+        await self._require_unique_tools(workspace_id, actor if personal else "", inspected)
+        if keep_targets and not personal:
+            live = [row for row in await self._rows(workspace_id, "") if row.plugin == inspected.name]
+            had = set(live[0].targets) if live else set()
+            wanted = [target for target in TARGETS if target in wanted or target in had]
         await self._blobs.put(data)
         return await self._save(actor, workspace_id, actor if personal else "", inspected, wanted)
 
+    async def _require_unique_tools(self, workspace_id: str, owner: str, inspected: InspectedArchive) -> None:
+        """工具名在一个人用的插件里不能重复：宿主里工具名是全局的，后加载的同名工具登记失败、整个插件跑不起来（报
+        「tool ... is already registered」）。装的时候就拦，说清和哪个插件的哪几个重名，智能体照着换前缀。
+        个人插件（owner 是他）和他自己别的个人插件、没关掉的空间插件比；空间插件（owner 为空）和别的空间插件比（关着的也比，
+        管理员随时会开）。同名的是升级，不算和自己撞。预置插件是官方的，工具名这里不知道，装上以后宿主报没跑起来时兜住。"""
+        tools = set(inspected.ui_manifest.tools)
+        if not tools:
+            return
+        for row in await self._rows(workspace_id, *(("", owner) if owner else ("",))):
+            if row.plugin == inspected.name or (owner and not row.owner_user_id and row.mode == MODE_OFF):
+                continue
+            clash = sorted(tools & set(row.declared_tools or ()))
+            if clash:
+                where = "你装的" if row.owner_user_id else "空间里的"
+                raise Invalid(f"工具名 {'、'.join(clash)} 和{where}插件「{row.title or row.plugin}」（{row.plugin}）重名："
+                              "工具名在所有插件里不能重复，请换一个这个插件独有的前缀")
+
     async def _save(self, actor: str, workspace_id: str, owner: str, inspected: InspectedArchive,
-                    targets: list[str], *, checked: PluginInstallation | None = None) -> Installed:
-        """同一个属主下同名的再传一次是升级：换版本与压缩包，档位、给谁用、个人开关不动。
-        开了专属宿主时记成检查中、同一事务里排试装；checked 是同一份包已经试装过的那一行（转成空间插件时），结果照搬。"""
+                    targets: list[str], *, checked: PluginInstallation | None = None, mode: str | None = None) -> Installed:
+        """同一个属主下同名的再传一次是升级：换版本与压缩包，档位、给谁用、个人开关不动。mode 是新装时的档（不给按默认：
+        个人插件可选、空间插件关闭），升级时不用。
+        空间插件在开了试装时记成检查中、同一事务里排试装（个人插件只给本机用，不试装）；checked 是同一份包已经试装通过的
+        那一行（转成空间插件时），结果照搬。
+        原来那一版能用时不直接换：新包放进 pending 单独试装，原来那一版照常生效，通过了才换上（trial_job.py），
+        没通过留着原来的、pending 里写明原因。原来那一版本来就不能用（检查中、没通过）的直接换。"""
         if checked is not None and checked.status != STATUS_CHECKING:
+            # 同一份包试装过就照搬结果（含试装通过的是哪份包：转成空间插件后直接能进共享宿主）
             trial = {"tool_names": list(checked.tool_names), "status": checked.status,
-                     "status_reason": checked.status_reason}
+                     "status_reason": checked.status_reason,
+                     "trialed_digest": checked.trialed_digest if checked.trialed_digest == inspected.digest else None}
         else:
-            trial = {"tool_names": [], "status": STATUS_CHECKING if self.cloud else STATUS_READY, "status_reason": ""}
+            trial = {"tool_names": [], "status": STATUS_CHECKING if self.cloud and not owner else STATUS_READY,
+                     "status_reason": ""}
         values = {"version": inspected.version, "description": inspected.description, "title": inspected.title,
                   "detail": inspected.detail, "components": [asdict(item) for item in inspected.components],
                   "archive_digest": inspected.digest, "archive_bytes": inspected.size, "targets": targets,
                   "capabilities": list(inspected.capabilities), **trial, "updated_by": actor,
+                  "ui": [_ui_json(item) for item in inspected.ui_manifest.ui],
+                  "declared_tools": list(inspected.ui_manifest.tools),
+                  "app_only_tools": list(inspected.ui_manifest.app_only_tools),
+                  "official_client": inspected.ui_manifest.official_client,
+                  "data_tables": inspected.data_tables,
                   "updated_at": func.now()}
         with in_workspace(workspace_id):
             async with self._sessions.begin() as session:
-                plugin_id = await session.scalar(
-                    insert(PluginInstallation)
-                    .values(id=f"pi_{uuid.uuid4().hex}", workspace_id=workspace_id, owner_user_id=owner,
-                            plugin=inspected.name, source=SOURCE_UPLOAD,
-                            mode=MODE_OPTIONAL if owner else MODE_OFF, narrowed=False, **values)
-                    .on_conflict_do_update(constraint="uq_plugin_installation", set_=values)
-                    .returning(PluginInstallation.id))
-                if trial["status"] == STATUS_CHECKING:
-                    await enqueue(session, TRIAL_KIND, workspace_id=workspace_id, subject_id=plugin_id,
-                                  payload={"digest": inspected.digest})
-                if owner:  # 自己装的默认开着；升级时不动他原来的开关
-                    await session.execute(
-                        insert(PluginSwitch).values(workspace_id=workspace_id, user_id=owner, plugin=inspected.name,
-                                                    enabled=True).on_conflict_do_nothing())
+                live = await session.scalar(select(PluginInstallation).where(
+                    PluginInstallation.workspace_id == workspace_id, PluginInstallation.owner_user_id == owner,
+                    PluginInstallation.plugin == inspected.name))
+                if live is not None and checked is None and self.cloud and not owner and live.status == STATUS_READY:
+                    await self._stage(session, live, values, actor)
+                    plugin_id = live.id
+                else:
+                    plugin_id = await self._replace(session, workspace_id, owner, inspected, values, trial, mode)
         return _view(await self._row(workspace_id, plugin_id))
+
+    @staticmethod
+    async def _stage(session, live: PluginInstallation, values: dict[str, Any], actor: str) -> None:
+        """原来那一版能用：新包放进 pending 排试装（同一份包再传一次什么都不用变）。"""
+        digest = values["archive_digest"]
+        if live.archive_digest == digest:
+            return
+        live.pending = {**{key: values[key] for key in STAGED_FIELDS}, "status": STATUS_CHECKING, "status_reason": ""}
+        live.updated_by = actor
+        await enqueue(session, TRIAL_KIND, workspace_id=live.workspace_id, subject_id=live.id,
+                      payload={"digest": digest, "pending": True})
+
+    @staticmethod
+    async def _replace(session, workspace_id: str, owner: str, inspected: InspectedArchive, values: dict[str, Any],
+                       trial: dict[str, Any], mode: str | None = None) -> str:
+        """新装，或原来那一版本来就不能用：直接写这一版（有待生效的一并清掉），要试装的同一事务里排上。
+        mode 只在新装时用；原来就有这一行的（升级）档位不动。"""
+        values = {**values, "pending": None}
+        plugin_id = await session.scalar(
+            insert(PluginInstallation)
+            .values(id=f"pi_{uuid.uuid4().hex}", workspace_id=workspace_id, owner_user_id=owner,
+                    plugin=inspected.name, source=SOURCE_UPLOAD,
+                    mode=mode or (MODE_OPTIONAL if owner else MODE_OFF), narrowed=False, **values)
+            .on_conflict_do_update(constraint="uq_plugin_installation", set_=values)
+            .returning(PluginInstallation.id))
+        if trial["status"] == STATUS_CHECKING:
+            await enqueue(session, TRIAL_KIND, workspace_id=workspace_id, subject_id=plugin_id,
+                          payload={"digest": inspected.digest})
+        if owner:  # 自己装的默认开着；升级时不动他原来的开关
+            await session.execute(
+                insert(PluginSwitch).values(workspace_id=workspace_id, user_id=owner, plugin=inspected.name,
+                                            enabled=True).on_conflict_do_nothing())
+        return plugin_id
 
     async def remove(self, actor: str, workspace_id: str, plugin_id: str) -> Installed:
         """管理员删空间插件。压缩包留在对象存储里（按摘要共用，回收以后做）。"""
@@ -352,8 +525,8 @@ class UploadService:
         row = await self._row(workspace_id, plugin_id)
         if row.owner_user_id:
             raise Invalid("个人插件由本人管理；不想让它生效请把包名加进禁用清单")
-        if row.narrowed:
-            await self._access.set_users(actor, workspace_id, f"{RESOURCE_TYPE}:{row.id}", ())
+        # 给谁用、各档的授权都清掉（没收窄时也可能单独授过编辑、管理）
+        await self._access.set_grants(actor, workspace_id, f"{RESOURCE_TYPE}:{row.id}", {})
         return await self._delete(workspace_id, row)
 
     async def remove_own(self, actor: str, workspace_id: str, plugin_id: str) -> Installed:
@@ -379,7 +552,44 @@ class UploadService:
                         PluginInstallation.workspace_id == workspace_id, PluginInstallation.plugin == row.plugin,
                         PluginInstallation.owner_user_id != "")
                     await session.execute(switches.where(PluginSwitch.user_id.not_in(owners)))
+                await self._drop_data(session, workspace_id, row)
         return _view(row)
+
+    @staticmethod
+    async def _drop_data(session: Any, workspace_id: str, row: PluginInstallation) -> None:
+        """插件删了，它留下的数据（plugins/data.py，按包名存）跟着删：只删再没有同名插件的人的。空间里还有同名插件时谁的都留着；
+        删空间插件时，自己另装了同名个人插件的人的留着（那份个人插件还在用）。"""
+        # 共享表的记录归这一份安装：谁的都删
+        await _drop_records(session, workspace_id, PluginRecord.installation_id == row.id)
+        left = set((await session.scalars(select(PluginInstallation.owner_user_id).where(
+            PluginInstallation.workspace_id == workspace_id, PluginInstallation.plugin == row.plugin))).all())
+        if "" in left:
+            return
+        data = delete(PluginDatum).where(PluginDatum.workspace_id == workspace_id, PluginDatum.plugin == row.plugin)
+        # 按人的表的记录同键值数据：按包名存、跟着人走，删法一样
+        person = and_(PluginRecord.plugin == row.plugin, PluginRecord.installation_id.is_(None))
+        if row.owner_user_id:
+            data = data.where(PluginDatum.user_id == row.owner_user_id)
+            person = and_(person, PluginRecord.owner_user_id == row.owner_user_id)
+        elif left:
+            data = data.where(PluginDatum.user_id.not_in(left))
+            person = and_(person, PluginRecord.owner_user_id.not_in(left))
+        await session.execute(data)
+        await _drop_records(session, workspace_id, person)
+
+    @staticmethod
+    async def forget_member(session: Any, workspace_id: str, user_id: str) -> None:
+        """成员被移出空间（在移出的同一个事务里调用，app.py 登记）：删掉他在这个空间的个人插件、插件开关和插件数据
+        （键值、按人的表、他个人插件那一份的共享表）。已经转成空间插件的那份归空间，不受影响；他在空间插件的共享表里
+        建的记录留着（创建人显示为已离开的成员）。"""
+        own = select(PluginInstallation.id).where(PluginInstallation.workspace_id == workspace_id,
+                                                  PluginInstallation.owner_user_id == user_id)
+        await _drop_records(session, workspace_id, or_(
+            and_(PluginRecord.installation_id.is_(None), PluginRecord.owner_user_id == user_id),
+            PluginRecord.installation_id.in_(own)))
+        for table, owner in ((PluginDatum, PluginDatum.user_id), (PluginSwitch, PluginSwitch.user_id),
+                             (PluginInstallation, PluginInstallation.owner_user_id)):
+            await session.execute(delete(table).where(table.workspace_id == workspace_id, owner == user_id))
 
     # ---- 成员 ----
 
@@ -409,7 +619,8 @@ class UploadService:
                     enabled=locked or switches.get(row.plugin, False), locked=locked,
                     blocked=bool(row.owner_user_id) and (row.plugin in settings.blocked or not settings.allow_personal),
                     submitted=row.submitted_at is not None, title=row.title,
-                    components=tuple(row.components or ()), tools=tuple(row.tool_names))
+                    components=tuple(row.components or ()), tools=tuple(row.tool_names), ui=tuple(row.ui or ()),
+                    official_client=row.official_client, update=_update_of(row))
 
     async def detail(self, actor: str, workspace_id: str, plugin_id: str, *, as_admin: bool) -> str:
         """说明文档（上传时从包里读的 Markdown）。管理员（插件管理页）看空间里的任何一个；成员看「我的插件」里有的。"""
@@ -453,19 +664,26 @@ class UploadService:
         return self._mine(fresh, await self._switches(workspace_id, actor), await self.settings(workspace_id))
 
     async def adopt(self, actor: str, workspace_id: str, plugin_id: str) -> Installed:
-        """管理员把成员的个人插件转成空间插件（同一份压缩包）：转完默认关闭，由管理员再定档和给谁用。
-        原来那份个人插件留着，但同名时空间的优先，它不再单独生效。"""
+        """管理员把成员的个人插件转成空间插件（同一份压缩包；管理员自己在桌面端造的也一样，不用先提交）：新转的默认启用
+        （提交上来、管理员转过来就是给大家用的，不用再定一次档）、给全体成员、云端和本机都适用，试装通过就生效，管理员可以再改。
+        空间里已经有同名的就是升级：换成这份包，档位、给谁用不动；开了试装时新包
+        先单独试装，通过了才换上，原来那一版照常（同重新上传）。原来那份个人插件留着，但同名时空间的优先，它不再单独生效。"""
         self._require_admin(actor, workspace_id)
         row = await self._row(workspace_id, plugin_id)
         if not row.owner_user_id or not row.archive_digest:
             raise Invalid("只能把成员安装的个人插件转成空间插件")
-        if any(item.plugin == row.plugin for item in await self._rows(workspace_id, "")):
-            raise Invalid(f"空间里已经有 {row.plugin}；要换版本请在空间插件里重新上传")
-        inspected = InspectedArchive(name=row.plugin, version=row.version, description=row.description,
-                                     digest=row.archive_digest, size=row.archive_bytes,
-                                     capabilities=tuple(row.capabilities), title=row.title, detail=row.detail,
-                                     components=tuple(Component(**item) for item in row.components or ()))
-        adopted = await self._save(actor, workspace_id, "", inspected, list(row.targets), checked=row)
+        existing = next((item for item in await self._rows(workspace_id, "") if item.plugin == row.plugin), None)
+        # 按包重新检查一遍：空间插件的规矩比个人插件严（补丁只许插入本插件的行），界面清单也从包里读，跟着过去
+        data = await self._blobs.get(row.archive_digest, max_bytes=MAX_ARCHIVE_BYTES)
+        try:
+            inspected = await asyncio.to_thread(inspect_archive, data)
+        except ArchiveInvalid as error:
+            raise Invalid(str(error)) from error
+        _require_own_rows_only(inspected)
+        await self._require_unique_tools(workspace_id, "", inspected)
+        trialed = row if row.trialed_digest and row.trialed_digest == row.archive_digest else None
+        targets = list(existing.targets) if existing is not None else list(TARGETS)
+        adopted = await self._save(actor, workspace_id, "", inspected, targets, checked=trialed, mode=MODE_ON)
         await self._write(workspace_id, plugin_id, {"submitted_at": None})
         return adopted
 
@@ -474,6 +692,12 @@ class UploadService:
     async def effective(self, workspace_id: str, user_id: str, target: str) -> tuple[EffectiveUpload, ...]:
         """这个人此刻在 target（cloud 云端对话、device 本机对话）上生效的上传插件，按包名排序。
         空间里一个上传的插件都没有时只查一次库。"""
+        return tuple(EffectiveUpload(id=row.id, name=row.plugin, version=row.version, digest=row.archive_digest or "",
+                                     size=row.archive_bytes)
+                     for row in await self.effective_rows(workspace_id, user_id, target))
+
+    async def effective_rows(self, workspace_id: str, user_id: str, target: str) -> tuple[PluginInstallation, ...]:
+        """同 effective，给要看登记表其余字段（界面清单等，plugins/ui_service.py）的调用方，按包名排序。"""
         rows, settings = await self._visible(workspace_id, user_id)
         rows = [row for row in rows if row.status == STATUS_READY and target in row.targets and row.archive_digest]
         if not rows:
@@ -488,9 +712,20 @@ class UploadService:
             else:
                 on = row.mode == MODE_ON or switches.get(row.plugin, False)
             if on:
-                chosen.append(EffectiveUpload(id=row.id, name=row.plugin, version=row.version,
-                                              digest=row.archive_digest or "", size=row.archive_bytes))
-        return tuple(sorted(chosen, key=lambda item: item.name))
+                chosen.append(row)
+        return tuple(sorted(chosen, key=lambda item: item.plugin))
+
+    async def cloud_rows(self, workspace_id: str, user_id: str) -> tuple[PluginInstallation, ...]:
+        """这个人的云端对话里实际装着的上传插件：进共享宿主的空间插件（试装通过的那份包）。插件界面按它列、按它核对。"""
+        rows = await self.effective_rows(workspace_id, user_id, TARGET_CLOUD)
+        return tuple(row for row in rows if _shared(row))
+
+    async def shared_for(self, workspace_id: str, user_id: str) -> tuple[EffectiveUpload, ...]:
+        """这个人的云端对话要在共享宿主里装的上传插件（方案 tech-design-shared-host-plugins §3.1）：对他生效、适用于云端的
+        空间插件，而且试装通过的就是现在这份包。个人插件不进共享宿主（网页端没有个人插件，本机的在桌面端）。"""
+        return tuple(EffectiveUpload(id=row.id, name=row.plugin, version=row.version, digest=row.archive_digest or "",
+                                     size=row.archive_bytes)
+                     for row in await self.effective_rows(workspace_id, user_id, TARGET_CLOUD) if _shared(row))
 
     async def effective_for(self, actor: str, workspace_id: str, target: str) -> tuple[EffectiveUpload, ...]:
         """接口用：先核对是成员。"""
@@ -498,8 +733,16 @@ class UploadService:
         return await self.effective(workspace_id, actor, target)
 
     async def blob(self, digest: str) -> bytes:
-        """按摘要取压缩包（专属宿主装插件用；调用方已经按 effective 算过这个人该有哪些）。"""
+        """按摘要取压缩包（共享宿主按合同里的摘要来取、试装时取；调用方已经算过该给哪份）。"""
         return await self._blobs.get(digest, max_bytes=MAX_ARCHIVE_BYTES)
+
+    async def own_archive(self, actor: str, workspace_id: str, plugin_id: str) -> tuple[Installed, bytes]:
+        """本人装的个人插件的压缩包（创造模式改已有插件用）：关着的也能取；空间插件、别人的当作没有。"""
+        self._require_member(actor, workspace_id)
+        row = await self._row(workspace_id, plugin_id)
+        if row.owner_user_id != actor or not row.archive_digest:
+            raise NotFound()
+        return _view(row), await self._blobs.get(row.archive_digest, max_bytes=MAX_ARCHIVE_BYTES)
 
     async def archive(self, actor: str, workspace_id: str, plugin_id: str) -> tuple[Installed, str, bytes]:
         """下载压缩包：管理员，或这个插件对他生效（任一种对话）的人。桌面端同步用。返回（插件, 摘要, 内容）。"""

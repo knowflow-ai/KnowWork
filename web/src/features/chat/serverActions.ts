@@ -11,6 +11,7 @@ import {
   runCommand,
   sendMessage,
 } from '../../api/conversations';
+import { callPluginTool } from '../../api/pluginUis';
 import type { ConversationActions } from './sources';
 
 export const SERVER_ACTIONS: ConversationActions = {
@@ -31,4 +32,7 @@ export const SERVER_ACTIONS: ConversationActions = {
   commands: (conversationId) => listCommands(conversationId),
   runCommand: (conversationId, line) => runCommand(conversationId, line),
   goalArmed: (conversationId) => getGoalArmed(conversationId),
+  // 插件界面的操作：业务服务按插件清单核对后送到共享宿主上的这段对话
+  pluginTool: (conversationId, call) => callPluginTool(conversationId, call),
+  // 回答下方操作卡片上的操作：业务服务交给这段对话所在的宿主
 };

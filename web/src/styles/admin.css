@@ -592,6 +592,30 @@
   margin-bottom: 16px;
 }
 
+/* 带档位的「给谁用」（TieredUsersDialog）：选中的对象一行一个，右边定档 */
+.kw-tiered-users {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kw-tiered-users-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kw-tiered-users-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 插件详情抽屉（PluginDetail）：标题下的包名、一句话说明、说明文档、组件清单 */
 .kw-plugin-detail-sub {
   margin: 0 0 4px;
@@ -662,13 +686,4 @@
   margin: 0;
   color: var(--red-500);
   font-size: var(--font-text-sm-size);
-}
-
-/* 「我的插件」上面那行：说明在左、上传按钮在右 */
-.kw-my-plugins-bar {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  margin-bottom: 8px;
 }

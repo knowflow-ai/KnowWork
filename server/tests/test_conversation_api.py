@@ -98,6 +98,21 @@ async def test_warm_is_best_effort_and_only_for_the_owner(sessionmaker, conversa
     await pump.close()
 
 
+async def test_a_conversation_can_be_created_with_a_session_preset(sessionmaker):
+    """新建时可以带会话预设（例如造插件的创造模式）：记在对话上、带进开会话的合同，详情里能看到；名字不合规的拒绝。"""
+    kernel = FakeKernel()
+    client, pump = api(kernel, sessionmaker)
+    async with client:
+        created = await client.post(CONV, json={"preset": "knowwork-create-plugin"}, headers=AUTH)
+        plain = await client.post(CONV, json={}, headers=AUTH)
+        bad = await client.post(CONV, json={"preset": "Create Plugin"}, headers=AUTH)
+        detail = await client.get(f"{CONV}/{created.json()['id']}", headers=AUTH)
+    assert (created.status_code, plain.status_code, bad.status_code) == (201, 201, 422)
+    assert created.json()["preset"] == "knowwork-create-plugin" and detail.json()["preset"] == "knowwork-create-plugin"
+    assert [spec.preset for spec in kernel.opened] == ["knowwork-create-plugin", None]
+    await pump.close()
+
+
 @pytest.mark.parametrize(("error", "status"), [
     (SessionBusy("session_busy", "x", 409), 409),
     (KernelError("internal", "x", 500), 502),

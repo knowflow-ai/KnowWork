@@ -1,73 +1,69 @@
 /**
- * 「我的技能」：自己上传的个人技能，只有自己能用，上传即生效。状态写明对话里有没有生效、没生效为什么；
- * 好用的可以提交到空间，空间管理员审核通过后复制成空间技能。
+ * 「我的技能」：自己上传的个人技能，只有自己能用，上传即生效。卡片（插件页同一套 ui/CapabilityCard）：
+ * 右上角启用开关，名字点开详情；底部写对话里有没有生效、提交到空间到了哪一步；没生效的原因单独一块。
+ * 好用的可以提交到空间，空间管理员审核通过后复制成空间技能。上沿和卡片上留了扩展的位置（插槽 skills.actions、
+ * skills.item.actions，例如扩展的「创建技能」「修改」：进创造模式让智能体当面写）。
  */
-import { useMemo, useRef, useState } from 'react';
+import { Fragment, useMemo, useRef, useState } from 'react';
+import { Bolt, FileUpload } from '@openai/apps-sdk-ui/components/Icon';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { FileUpload } from '@openai/apps-sdk-ui/components/Icon';
+import { Switch } from '@openai/apps-sdk-ui/components/Switch';
 import type { Skill } from '../../api/skills';
 import { readableError } from '../../api/http';
 import { formatDateTime } from '../../utils/format';
+import { slotItems } from '../../slots/registry';
+import { CapabilityCard, CapabilityGrid } from '../../ui/CapabilityCard';
+import { Empty } from '../../ui/Empty';
 import { SearchInput } from '../../ui/SearchInput';
 import { Skeleton } from '../../ui/Skeleton';
-import { Table, type Column } from '../../ui/Table';
 import { Toolbar } from '../admin/AdminPage';
 import { ZipPicker, type ZipPickerHandle } from '../admin/skills/ZipPicker';
-import { filterByKeyword, mySkillState, submissionState, type StateText } from './model';
+import { filterByKeyword, mySkillState, submissionState } from './model';
 import { MySkillActions } from './MySkillActions';
 import { MySkillDetail } from './MySkillDetail';
 import { useMySkillActions, useMySkills } from './queries';
 
-function State({ state }: { readonly state: StateText | undefined }) {
-  if (!state) return <span className="kw-secondary-text">-</span>;
+function SkillCard({ skill, onDetail }: { readonly skill: Skill; readonly onDetail: () => void }) {
+  const { toggle } = useMySkillActions();
+  const state = mySkillState(skill);
+  const submission = submissionState(skill);
   return (
-    <span className="kw-labeled" title={state.note}>
-      <span>{state.text}</span>
-      {state.note ? <span className="kw-secondary-text">{state.note}</span> : null}
-    </span>
+    <CapabilityCard
+      title={skill.name}
+      mark={<Bolt />}
+      meta={[
+        skill.publishedVersion ?? undefined,
+        skill.updatedAt ? `${formatDateTime(skill.updatedAt)} 更新` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      description={skill.description}
+      corner={
+        <Switch
+          aria-label={`${skill.enabled ? '停用' : '启用'}「${skill.name}」`}
+          checked={skill.enabled}
+          disabled={toggle.pending}
+          onCheckedChange={(enabled) => void toggle.run({ skill, enabled })}
+        />
+      }
+      note={state.note}
+      status={[
+        state.text,
+        submission ? `空间：${submission.text}${submission.note ? `（${submission.note}）` : ''}` : undefined,
+      ]
+        .filter(Boolean)
+        .join(' · ')}
+      onOpen={onDetail}
+      actions={
+        <>
+          {slotItems('skills.item.actions').map(({ Component }, index) => (
+            <Component key={index} skill={{ id: skill.id, name: skill.name }} />
+          ))}
+          <MySkillActions skill={skill} />
+        </>
+      }
+    />
   );
-}
-
-function columns(onDetail: (id: string) => void): readonly Column<Skill>[] {
-  return [
-    { key: 'name', title: '名称', width: 180, ellipsis: true, render: (skill) => skill.name },
-    { key: 'description', title: '说明', ellipsis: true, render: (skill) => skill.description },
-    {
-      key: 'state',
-      title: '状态',
-      width: 200,
-      ellipsis: true,
-      render: (skill) => <State state={mySkillState(skill)} />,
-    },
-    {
-      key: 'version',
-      title: '版本',
-      width: 120,
-      ellipsis: true,
-      render: (skill) => <span className="kw-num">{skill.publishedVersion ?? '-'}</span>,
-    },
-    {
-      key: 'submission',
-      title: '提交到空间',
-      width: 200,
-      ellipsis: true,
-      render: (skill) => <State state={submissionState(skill)} />,
-    },
-    {
-      key: 'updated',
-      title: '更新时间',
-      width: 170,
-      render: (skill) => (
-        <span className="kw-num">{skill.updatedAt ? formatDateTime(skill.updatedAt) : '-'}</span>
-      ),
-    },
-    {
-      key: 'actions',
-      title: '操作',
-      width: 180,
-      render: (skill) => <MySkillActions skill={skill} onDetail={() => onDetail(skill.id)} />,
-    },
-  ];
 }
 
 export function MySkillsTab() {
@@ -77,38 +73,49 @@ export function MySkillsTab() {
   const { install } = useMySkillActions();
   const picker = useRef<ZipPickerHandle>(null);
   const rows = useMemo(() => filterByKeyword(skills.data ?? [], keyword), [skills.data, keyword]);
-  const tableColumns = useMemo(() => columns(setDetailId), []);
+  const extensions = slotItems('skills.actions');
   return (
     <>
       <Toolbar
         left={<SearchInput placeholder="搜索技能名称或说明" value={keyword} onChange={setKeyword} />}
         right={
           <>
-            <Button color="primary" loading={install.pending} onClick={() => picker.current?.open()}>
+            {/* 有扩展的按钮（例如「创建技能」）时它是主按钮，上传退成次要的（同插件页） */}
+            <Button
+              color={extensions.length > 0 ? 'secondary' : 'primary'}
+              variant={extensions.length > 0 ? 'outline' : 'solid'}
+              loading={install.pending}
+              onClick={() => picker.current?.open()}
+            >
               <FileUpload />
               上传技能包
             </Button>
             <ZipPicker ref={picker} onPick={(file) => void install.run(file)} />
+            {extensions.map((item, index) => (
+              <Fragment key={index}>{item.children}</Fragment>
+            ))}
           </>
         }
       />
       {skills.isPending ? (
         <Skeleton rows={6} />
-      ) : (
-        <Table<Skill>
-          rowKey={(skill) => skill.id}
-          columns={tableColumns}
-          rows={rows}
-          minWidth={1100}
-          loading={skills.isFetching}
-          empty={
-            skills.isError
-              ? readableError(skills.error, '技能列表没有加载出来')
-              : keyword
-                ? '没有找到匹配的技能'
-                : '还没有自己的技能。上传一个包含 SKILL.md 的 ZIP 技能包，只有你自己能用；好用的话可以提交到空间'
+      ) : skills.isError ? (
+        <p className="kw-secondary-text">{readableError(skills.error, '技能列表没有加载出来')}</p>
+      ) : rows.length === 0 ? (
+        <Empty
+          title={keyword ? '没有找到匹配的技能' : '还没有自己的技能'}
+          description={
+            keyword
+              ? undefined
+              : '上传一个包含 SKILL.md 的 ZIP 技能包，只有你自己能用；好用的话可以提交到空间。'
           }
         />
+      ) : (
+        <CapabilityGrid>
+          {rows.map((skill) => (
+            <SkillCard key={skill.id} skill={skill} onDetail={() => setDetailId(skill.id)} />
+          ))}
+        </CapabilityGrid>
       )}
       <MySkillDetail
         listed={skills.data?.find((skill) => skill.id === detailId)}

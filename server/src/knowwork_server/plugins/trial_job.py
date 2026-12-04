@@ -1,19 +1,23 @@
-"""试装上传的插件（通用任务框架上的 plugin.trial）。
+"""试装上传的空间插件（通用任务框架上的 plugin.trial）。
 
-开了个人专属宿主（KNOWWORK_PLUGIN_HOSTS 不是 off）时，上传或升级的插件先记成「检查中」，同一事务里排这条任务；worker 起
-一次性的宿主真的加载一遍（hosts/trial.py），结果写回登记表：通过的记下新增的工具、变成可用，没通过的变成「没通过」并写明
-原因。检查中、没通过的都不生效（UploadService.effective 只取可用的）。
+开了试装（KNOWWORK_PLUGIN_TRIAL 不是 off）时，上传或升级的空间插件先记成「检查中」，同一事务里排这条任务；worker 起
+一次性的宿主真的加载一遍（hosts/trial.py），结果写回登记表：通过的记下新增的工具和试装通过的是哪份包、变成可用，
+没通过的变成「没通过」并写明原因。检查中、没通过的都不生效（UploadService.effective 只取可用的），只有试装通过的那份包
+进共享宿主（UploadService.shared_for）。
 
-没开专属宿主时服务端没有地方跑没审过的代码，不排任务，插件直接可用、只在桌面端的本机对话里生效（页面上写明没在服务端试装）。
+没开试装时服务端不运行包里的代码，不排任务，空间插件直接可用、只在桌面端的本机对话里生效（页面上写明没在服务端试装）。
+个人插件只给本机对话用，不试装。
 
 载荷里带着压缩包摘要：执行时登记表那一行已经换了包（又传了一次）或删了，这条任务就作废，结果不写。
+载荷带 pending 的是待生效新版本（同名再传、原来那一版能用时，uploads.py 的 _save）：试的是 pending 里那份包，原来那一版
+一直照常生效；通过了把 pending 的字段换上、清空，没通过只在 pending 里写明原因。
 试装环境本身起不来按服务问题重试；重试用完就记成「没通过」，原因写明是没能试装、可以重新上传再试。
 """
 
 import logging
 from typing import Protocol
 
-from sqlalchemy import update
+from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..access.rls import set_workspace
@@ -23,6 +27,10 @@ from ..hosts.trial import TrialResult, TrialUnavailable
 from ..jobs import Claim, Done, JobContext, JobError, JobFailure, JobKind, JobRunner
 from .archive import MAX_ARCHIVE_BYTES
 from .models import STATUS_CHECKING, STATUS_FAILED, STATUS_READY, PluginInstallation
+
+# 待生效新版本记下、换上时照搬的字段：和登记表上同名的列一一对应（试装结果另算）。上传服务放进 pending 时用同一份
+STAGED_FIELDS = ("version", "description", "title", "detail", "components", "archive_digest", "archive_bytes",
+                 "targets", "capabilities", "ui", "declared_tools", "app_only_tools", "official_client", "data_tables")
 
 log = logging.getLogger(__name__)
 
@@ -45,6 +53,26 @@ async def _settle(session: AsyncSession, workspace_id: str, plugin_id: str, dige
         PluginInstallation.archive_digest == digest, PluginInstallation.status == STATUS_CHECKING).values(**values))
 
 
+async def _settle_pending(session: AsyncSession, workspace_id: str, plugin_id: str, digest: str, ok: bool,
+                          reason: str, tools: tuple[str, ...]) -> None:
+    """待生效新版本的结果：只认 pending 里还在检查这份包的那一行。通过了把 pending 的字段换上、清空；没通过只在 pending
+    里写明原因，原来那一版不动。"""
+    await set_workspace(session, workspace_id)
+    row = await session.get(PluginInstallation, plugin_id, with_for_update=True)
+    pending = row.pending if row is not None and row.workspace_id == workspace_id else None
+    if not pending or pending.get("archive_digest") != digest or pending.get("status") != STATUS_CHECKING:
+        return
+    if ok:
+        for key in STAGED_FIELDS:
+            if key in pending:
+                setattr(row, key, pending[key])
+        row.status, row.status_reason, row.tool_names, row.pending = STATUS_READY, "", list(tools), None
+        row.trialed_digest = digest
+        row.updated_at = func.now()
+    else:
+        row.pending = {**pending, "status": STATUS_FAILED, "status_reason": reason[:480]}
+
+
 class TrialJob:
     def __init__(self, sessionmaker: async_sessionmaker, blobs: Blobs, trial: Trial) -> None:
         self._sessions = sessionmaker
@@ -56,12 +84,20 @@ class TrialJob:
 
     async def handle(self, ctx: JobContext) -> Done | None:
         digest = str(ctx.payload.get("digest") or "")
+        staged = bool(ctx.payload.get("pending"))
         with in_workspace(ctx.workspace_id):
             async with self._sessions() as session:
                 row = await session.get(PluginInstallation, ctx.subject_id)
-        if row is None or row.archive_digest != digest or row.status != STATUS_CHECKING:
+        if row is None:
             return None
-        modules = tuple(dict.fromkeys(str(item.get("module") or "") for item in row.components or ()
+        # 试哪一份：待生效新版本试 pending 里那份，否则试登记表上这一行
+        source = (row.pending or {}) if staged else {
+            "archive_digest": row.archive_digest, "status": row.status,
+            "declared_tools": row.declared_tools, "components": row.components}
+        if source.get("archive_digest") != digest or source.get("status") != STATUS_CHECKING:
+            return None
+        declared = tuple(source.get("declared_tools") or ())
+        modules = tuple(dict.fromkeys(str(item.get("module") or "") for item in source.get("components") or ()
                                       if isinstance(item, dict) and item.get("module")))
         blobs = self._blobs
 
@@ -75,16 +111,28 @@ class TrialJob:
             except TrialUnavailable as error:
                 raise JobError("trial_unavailable", "试装用的宿主起不来，稍后自动重试", detail=str(error)) from error
             stage.record(ok=result.ok, tools=len(result.tools))
+        # 界面清单里声明的工具必须真的登记了：界面只能调清单里的，清单写错了界面上的按钮全是坏的
+        missing = [tool for tool in declared if tool not in result.tools]
+        if result.ok and missing:
+            result = TrialResult(False, f"界面清单（package.json 的 knowwork.tools）里的 {'、'.join(missing[:5])} 装上后"
+                                        "没有登记，核对插件代码里登记的工具名", result.tools)
         values = {"status": STATUS_READY if result.ok else STATUS_FAILED, "status_reason": result.reason,
-                  "tool_names": list(result.tools)}
+                  "tool_names": list(result.tools), **({"trialed_digest": digest} if result.ok else {})}
         workspace_id, plugin_id = ctx.workspace_id, ctx.subject_id
 
         async def apply(session: AsyncSession) -> None:
-            await _settle(session, workspace_id, plugin_id, digest, values)
+            if staged:
+                await _settle_pending(session, workspace_id, plugin_id, digest, result.ok, result.reason, result.tools)
+            else:
+                await _settle(session, workspace_id, plugin_id, digest, values)
 
         return Done(apply=apply, note=None if result.ok else "plugin_rejected")
 
     async def give_up(self, session: AsyncSession, claim: Claim, failure: JobFailure) -> None:
         reason = f"没能试装（{failure.message}），可以重新上传再试；一直这样请联系系统管理员"
-        await _settle(session, claim.workspace_id, claim.subject_id, str(claim.payload.get("digest") or ""),
-                      {"status": STATUS_FAILED, "status_reason": reason[:480]})
+        digest = str(claim.payload.get("digest") or "")
+        if claim.payload.get("pending"):
+            await _settle_pending(session, claim.workspace_id, claim.subject_id, digest, False, reason, ())
+        else:
+            await _settle(session, claim.workspace_id, claim.subject_id, digest,
+                          {"status": STATUS_FAILED, "status_reason": reason[:480]})

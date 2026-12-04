@@ -112,10 +112,18 @@ export async function startHost(mock, env = {}, options = {}) {
  */
 // 宿主插件写进会话日志的事实（state.mjs 的 recordFact）：和业务服务事件泵同一条规则还原成原来的帧（server pump.py 的 HOST_FACTS），
 // 测试看到的和业务服务一样
+// 宿主写的是官方插件记录（plugin:knowwork/<原类型>，带 ignorable，state.mjs 的 RECORD_PREFIX）：先去掉前缀还原成原来的类型
 const HOST_FACTS = new Set(['approval/auto', 'skill/loaded', 'skill-gate/passed', 'skill-gate/failed', 'skill-gate/nudged'])
+const RECORD_PREFIX = 'plugin:knowwork/'
 export function asFact(frame) {
-  if (frame.kind === 'session/event' && HOST_FACTS.has(frame.data?.type)) return { ...frame, kind: frame.data.type, data: frame.data.data }
-  return frame
+  if (frame.kind !== 'session/event') return frame
+  let data = frame.data
+  if (typeof data?.type === 'string' && data.type.startsWith(RECORD_PREFIX)) {
+    const { ignorable: _ignorable, ...rest } = data
+    data = { ...rest, type: data.type.slice(RECORD_PREFIX.length) }
+  }
+  if (HOST_FACTS.has(data?.type)) return { ...frame, kind: data.type, data: data.data }
+  return data === frame.data ? frame : { ...frame, data }
 }
 
 /**

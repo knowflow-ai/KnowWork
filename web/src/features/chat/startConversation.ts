@@ -15,6 +15,7 @@ import {
   type TurnRequest,
 } from '../../api/conversations';
 import type { Mention } from '../../api/mentions';
+import { currentChatModel, NEW_CHAT } from '../../stores/chatModel';
 import { currentReplyLanguage } from '../../stores/replyLanguage';
 import { truncate } from '../../utils/format';
 import type { FirstMessage } from './hooks/useConversation';
@@ -32,6 +33,8 @@ interface Start {
   readonly command?: string;
   /** 只建对话、不发第一句，标题用 text（输入框里的附件直接进编辑器） */
   readonly blank?: boolean;
+  /** 会话预设（例如造插件的创造模式）：建对话时带上 */
+  readonly preset?: string;
 }
 
 /** 新对话页发出的第一句（云端和别的来源用同一个）：回答语言取聊天页选的。 */
@@ -44,6 +47,8 @@ export function firstTurn({
   return turnRequest(text, 'followup', {
     language: currentReplyLanguage(),
     answerMode,
+    // 新对话页上选的模型：第一句就用它（选择挪到新对话上是在建好以后，那时第一句已经发出去了）
+    model: currentChatModel(NEW_CHAT),
     attachments: attachments.map((item) => item.id),
     mentions,
   });
@@ -58,11 +63,12 @@ export async function startConversation({
   onCreated,
   command,
   blank,
+  preset,
 }: Start): Promise<{ readonly id: string; readonly firstMessage?: FirstMessage }> {
   // @ 与要挂的东西一起带给建会话：第一条就 @、就按专家来时不用先开再重开宿主会话。
   // 标题先用第一句话的前 30 个字占位，官方起的标题到了会换掉（对话标题以官方为准，业务服务从会话日志同步）
   const title = truncate(command ?? text, 30);
-  const id = (await createConversation(title, { answerMode, mentions }, scope)).id;
+  const id = (await createConversation(title, { answerMode, mentions }, scope, preset)).id;
   await onCreated?.(id);
   if (blank) return { id };
   // 直接执行命令：对话建好（宿主上开着）就执行，结果随事件进对话；没有第一句

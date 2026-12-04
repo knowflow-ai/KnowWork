@@ -1,11 +1,13 @@
 /**
  * 文件面板的右键菜单（照 DSH 官方：文件行是 open-in-app 的「在侧边栏打开 / 在 Finder 中显示 / 使用默认应用打开」加
- * file-actions 的「另存为…」，文件夹行和根路径是「在 Finder 中显示 / 复制文件夹路径」，文案用官方的）。没有浮窗，官方的
- * 「在浮窗中打开」不做。来源给不出的操作不列；做不成的弹一句原因。
+ * file-actions 的「另存为…」，最后是 reference 的「添加到对话」（把文件写成 @ 引用插进这段对话输入框的光标处，不发）；
+ * 文件夹行和根路径是「在 Finder 中显示 / 复制文件夹路径」，文案用官方的）。没有浮窗，官方的「在浮窗中打开」不做。
+ * 来源给不出的操作不列；做不成的弹一句原因。
  */
 import { readableError } from '../../../api/http';
 import type { ContextMenuItem } from '../../../ui/ContextMenu';
 import { toast } from '../../../ui/toastStore';
+import { useComposerInbox } from '../editRequest';
 import type { ConversationFiles } from '../sources';
 
 const MAC = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform);
@@ -36,7 +38,7 @@ export function fileMenus(
   root: string | null,
   onOpen: (path: string) => void,
 ): FileMenus {
-  const { open, save, revealFolder } = files;
+  const { open, save, revealFolder, mention } = files;
   return {
     file: (path) => [
       { label: '在侧边栏打开', onSelect: () => onOpen(path) },
@@ -58,6 +60,18 @@ export function fileMenus(
               label: '另存为…',
               onSelect: () =>
                 attempt(() => save(conversationId, path), '无法保存文件，请检查源文件和目标位置后重试'),
+            },
+          ]
+        : []),
+      ...(mention
+        ? [
+            {
+              label: '添加到对话',
+              onSelect: () =>
+                attempt(async () => {
+                  const text = await mention(conversationId, path);
+                  useComposerInbox.getState().insert(conversationId, text);
+                }, '无法添加文件，请返回对话后重试'),
             },
           ]
         : []),

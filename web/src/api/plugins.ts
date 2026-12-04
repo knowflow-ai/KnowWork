@@ -5,8 +5,9 @@
  */
 import { parseCommands, type ConversationCommand } from './conversations';
 import { request } from './http';
+import { parsePluginUi, type PluginUi } from './pluginUis';
 import { bool, isRecord, listOf as parseList, str, strings } from './parse';
-import { workspacePath } from './workspace';
+import { workspacePath, type Action } from './workspace';
 
 export type PluginMode = 'off' | 'on' | 'optional';
 
@@ -45,6 +46,9 @@ export interface WorkspacePlugin {
   /** 插件详情里的说明文档（Markdown） */
   readonly detail: string;
   readonly components: readonly PluginComponent[];
+  /** 「给谁用」收窄了没有；给了谁（和空间插件同一套资源授权，预置插件只有使用一档；没收窄时含「全体成员 使用」） */
+  readonly narrowed: boolean;
+  readonly grants: readonly { readonly subject: string; readonly action: Action }[];
 }
 
 /** 成员看到的一行：locked 是管理员定了全员启用，自己不能关 */
@@ -81,6 +85,8 @@ function workspacePluginOf(r: Record<string, unknown>): WorkspacePlugin | undefi
     mode: modeOf(r.mode),
     detail: str(r.detail) ?? '',
     components: componentsOf(r.components),
+    narrowed: bool(r.narrowed),
+    grants: parseList(r.grants, grantOf),
   };
 }
 
@@ -104,9 +110,20 @@ export async function listWorkspacePlugins(): Promise<readonly WorkspacePlugin[]
 }
 
 export async function setPluginMode(key: string, mode: PluginMode): Promise<void> {
+  await updateBuiltinPlugin(key, { mode });
+}
+
+/** 改预置插件的档、给谁用（没给的项不动；给谁用整体替换，只有使用一档） */
+export async function updateBuiltinPlugin(
+  key: string,
+  changes: {
+    readonly mode?: PluginMode;
+    readonly grants?: readonly { readonly subject: string; readonly action: Action }[];
+  },
+): Promise<void> {
   await request<unknown>(workspacePath(`/plugins/${encodeURIComponent(key)}`), {
     method: 'PUT',
-    body: { mode },
+    body: changes,
   });
 }
 
@@ -144,11 +161,15 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   network: '联网',
   env: '读环境变量',
   'llm-stream': '监听模型调用',
+  'agent-tools': '调对话里的工具（知识库、MCP）',
+  subagents: '派子智能体',
+  // 界面在清单里声明了能连、能加载资源的外部地址（宿主代码的「联网」是上面那项）
+  'ui-network': '界面联网',
 };
 
 export const PLUGIN_ARCHIVE_MAX_BYTES = 100 * 1024 * 1024;
 
-/** 上传的插件的试装状态（开了云端插件运行环境才试装；没开时一律 ready） */
+/** 上传的插件的试装状态（开了试装、又是空间插件才试装；个人插件、没开试装时一律 ready） */
 export type UploadStatus = 'checking' | 'ready' | 'failed';
 
 const statusOf = (value: unknown): UploadStatus =>
@@ -174,13 +195,19 @@ export interface UploadedPlugin {
   readonly reason: string;
   /** 试装时看到它新增的工具 */
   readonly tools: readonly string[];
-  /** 空间插件「给谁用」收窄了没有，收窄后给了谁 */
+  /** 空间插件「给谁用」收窄了没有；给了谁、各是什么档（使用、编辑、管理；没收窄时含「全体成员 使用」） */
   readonly narrowed: boolean;
-  readonly subjects: readonly string[];
+  readonly grants: readonly { readonly subject: string; readonly action: Action }[];
   /** 包名在禁用清单里 */
   readonly blocked: boolean;
   /** 个人插件：本人已经提交给管理员 */
   readonly submitted: boolean;
+  /** 界面清单（package.json 的 knowwork.ui）：界面放在哪、对话卡片绑哪些工具 */
+  readonly ui: readonly PluginUi[];
+  /** 只给界面调的工具（智能体看不到） */
+  readonly appOnlyTools: readonly string[];
+  /** 包里带了官方客户端的界面：我们的页面不显示，工具和技能照常 */
+  readonly officialClient: boolean;
 }
 
 export interface PluginSettings {
@@ -193,8 +220,10 @@ export interface WorkspaceUploads {
   readonly plugins: readonly UploadedPlugin[];
   readonly memberPlugins: readonly UploadedPlugin[];
   readonly settings: PluginSettings;
-  /** 这个部署开没开个人专属宿主：没开时上传的插件只在本机对话（桌面端）里生效 */
+  /** 这个部署开没开试装：开了空间插件试装通过才给云端对话用（进共享宿主），没开只在本机对话（桌面端）里生效 */
   readonly cloudAvailable: boolean;
+  /** 部署开没开插件界面联网：没开时界面在清单里声明的地址不生效 */
+  readonly uiNetwork: boolean;
 }
 
 /** 「我的插件」里上传的一行 */
@@ -216,13 +245,36 @@ export interface MyUpload {
   readonly blocked: boolean;
   /** 自己装的：已经提交给管理员 */
   readonly submitted: boolean;
+  /** 界面清单（package.json 的 knowwork.ui）：界面放在哪、对话卡片绑哪些工具 */
+  readonly ui: readonly PluginUi[];
+  /** 只给界面调的工具（智能体看不到） */
+  readonly appOnlyTools: readonly string[];
+  /** 包里带了官方客户端的界面：我们的页面不显示，工具和技能照常 */
+  readonly officialClient: boolean;
+  /** 待生效的新版本（同名再传、原来那一版能用时单独试装，通过了才换上）；没有为 undefined */
+  readonly update?: PluginUpdate;
 }
+
+/** 待生效的新版本：版本、试装状态、没通过的原因 */
+export interface PluginUpdate {
+  readonly version: string;
+  readonly status: UploadStatus;
+  readonly reason: string;
+}
+
+const updateOf = (value: unknown): PluginUpdate | undefined =>
+  isRecord(value)
+    ? { version: str(value.version) ?? '', status: statusOf(value.status), reason: str(value.reason) ?? '' }
+    : undefined;
 
 export interface MyUploads {
   readonly plugins: readonly MyUpload[];
   readonly canInstall: boolean;
   readonly canInstallDevice: boolean;
+  /** 部署开没开试装：开了，管理员给我的空间插件能在云端对话里用（个人插件只给本机） */
   readonly cloudAvailable: boolean;
+  /** 部署开没开插件界面联网 */
+  readonly uiNetwork: boolean;
 }
 
 const targetsOf = (value: unknown): readonly PluginTarget[] =>
@@ -249,9 +301,12 @@ function uploadedOf(value: unknown): UploadedPlugin | undefined {
     reason: str(value.reason) ?? '',
     tools: strings(value.tools),
     narrowed: bool(value.narrowed),
-    subjects: strings(value.subjects),
+    grants: parseList(value.grants, grantOf),
     blocked: bool(value.blocked),
     submitted: bool(value.submitted),
+    ui: parseList(value.ui, parsePluginUi),
+    appOnlyTools: strings(value.app_only_tools),
+    officialClient: bool(value.official_client),
   };
 }
 
@@ -277,6 +332,10 @@ function myUploadOf(value: unknown): MyUpload | undefined {
     locked: bool(value.locked),
     blocked: bool(value.blocked),
     submitted: bool(value.submitted),
+    ui: parseList(value.ui, parsePluginUi),
+    appOnlyTools: strings(value.app_only_tools),
+    officialClient: bool(value.official_client),
+    ...(updateOf(value.update) ? { update: updateOf(value.update) } : {}),
   };
 }
 
@@ -299,6 +358,7 @@ export async function listWorkspaceUploads(): Promise<WorkspaceUploads> {
     memberPlugins: parseList(r.member_plugins, uploadedOf),
     settings: settingsOf(r.settings),
     cloudAvailable: bool(r.cloud_available),
+    uiNetwork: bool(r.ui_network),
   };
 }
 
@@ -310,12 +370,23 @@ export async function uploadWorkspacePlugin(archive: Blob, targets: readonly Plu
   });
 }
 
+const TIER_VALUES: readonly Action[] = ['use', 'edit', 'owner'];
+
+/** 空间插件上的一条授权（给谁、什么档）；档认不出的不要 */
+function grantOf(value: unknown): { readonly subject: string; readonly action: Action } | undefined {
+  if (!isRecord(value)) return undefined;
+  const subject = str(value.subject);
+  const action = TIER_VALUES.find((tier) => tier === value.action);
+  return subject && action ? { subject, action } : undefined;
+}
+
 export async function updateWorkspacePlugin(
   id: string,
   changes: {
     readonly mode?: PluginMode;
     readonly targets?: readonly PluginTarget[];
-    readonly subjects?: readonly string[];
+    /** 给谁用（带档位），整体替换 */
+    readonly grants?: readonly { readonly subject: string; readonly action: Action }[];
   },
 ): Promise<void> {
   await request<unknown>(workspacePath(`/plugins/uploads/${encodeURIComponent(id)}`), {
@@ -347,6 +418,7 @@ export async function listMyUploads(): Promise<MyUploads> {
     canInstall: bool(r.can_install, true),
     canInstallDevice: bool(r.can_install_device, true),
     cloudAvailable: bool(r.cloud_available),
+    uiNetwork: bool(r.ui_network),
   };
 }
 
@@ -388,7 +460,7 @@ export async function fetchUploadDetail(id: string, admin: boolean): Promise<str
   return (isRecord(body) && str(body.detail)) || '';
 }
 
-/** 管理员把成员的个人插件转成空间插件（同一份压缩包，转完默认关闭） */
+/** 管理员把成员的个人插件转成空间插件（同一份压缩包，转完默认启用、给全体成员） */
 export async function adoptMemberPlugin(id: string): Promise<void> {
   await request<unknown>(workspacePath(`/plugins/uploads/${encodeURIComponent(id)}/adopt`), {
     method: 'POST',

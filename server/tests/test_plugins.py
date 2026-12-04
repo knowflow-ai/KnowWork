@@ -9,11 +9,12 @@ from fastapi import FastAPI, Header
 
 from knowwork_server.access.service import AccessService
 from knowwork_server.auth.principal import Principal
-from knowwork_server.kernel.contract import SessionSpec
+from knowwork_server.kernel.contract import SessionSpec, UploadRef
 from knowwork_server.kernel.wire import session_body
 from knowwork_server.plugins import CatalogPlugin, PluginService, build_me_router, build_router
 from knowwork_server.plugins.catalog import CatalogCommand
 from knowwork_server.profile.compiler import ProfileFacts, compile_profile
+from knowwork_server.profile.snapshot import ProfileUpload
 
 pytestmark = pytest.mark.anyio
 CATALOG = (CatalogPlugin("goal", "长任务目标", "记目标", commands=(CatalogCommand("goal", "记目标", definition_id="g"),)),
@@ -28,6 +29,7 @@ async def env(sessionmaker):
     await access.create_workspace(workspace_id=ws, name="插件", owner_user_id="boss")
     await access.add_member("boss", ws, "alice", "editor")
     await access.add_member("boss", ws, "bob", "editor")
+    access.add_resource_types(frozenset({"plugin"}))  # build_plugins 里登记的资源类型（plugin:<键或编号>）
     service = PluginService(sessionmaker, access, catalog=CATALOG)
 
     async def principal(x_user: str = Header()) -> Principal:
@@ -83,6 +85,45 @@ async def test_permissions_and_validation(env):
     assert (await http.put(f"{base}/plugins/goal", json={"mode": "maybe"}, headers={"x-user": "boss"})).status_code == 422
 
 
+async def test_who_can_use_a_builtin_plugin(env):
+    """预置插件也接进资源授权（plugin:<键>），和空间插件同一套「给谁用」：收窄后没给的人不生效、插件页看不到、自己开不了；
+    管理员一直有；资源授权页授的同一张表。预置插件只有「使用」一档（官方插件不用插件数据，编辑、管理没有意义）。"""
+    ws, http, service, _, access = env
+    admin, alice, bob = {"x-user": "boss"}, {"x-user": "alice"}, {"x-user": "bob"}
+    base = f"/api/workspaces/{ws}"
+    await http.put(f"{base}/plugins/goal", json={"mode": "on"}, headers=admin)
+    await http.put(f"{base}/plugins/plan", json={"mode": "optional"}, headers=admin)
+    listed = {p["key"]: p for p in (await http.get(f"{base}/plugins", headers=admin)).json()["plugins"]}
+    assert (listed["goal"]["narrowed"], listed["goal"]["grants"]) == (False, [{"subject": "role:editor", "action": "use"}])
+
+    only_alice = {"grants": [{"subject": "user:alice", "action": "use"}]}
+    narrowed = await http.put(f"{base}/plugins/goal", json=only_alice, headers=admin)
+    assert narrowed.status_code == 200, narrowed.text
+    assert (narrowed.json()["mode"], narrowed.json()["narrowed"], narrowed.json()["grants"]) == \
+        ("on", True, only_alice["grants"]), "改给谁用不动档"
+    assert (await service.effective(ws, "alice"), await service.effective(ws, "bob")) == (("goal",), ())
+    assert await service.effective(ws, "boss") == ("goal",), "管理员一直有"
+    assert [p["key"] for p in (await http.get(f"{base}/me/plugins", headers=bob)).json()["plugins"]] == ["plan"]
+
+    await http.put(f"{base}/plugins/plan", json=only_alice, headers=admin)
+    refused = await http.put(f"{base}/me/plugins/plan", json={"enabled": True}, headers=bob)
+    assert refused.status_code == 422, "没给他的可选插件自己开不了"
+
+    await access.grant("boss", ws, "user:bob", "plugin:goal", "use")  # 资源授权页授的同一张表
+    assert await service.effective(ws, "bob") == ("goal",)
+
+    tiered = await http.put(f"{base}/plugins/goal", json={"grants": [{"subject": "user:bob", "action": "edit"}]},
+                            headers=admin)
+    assert tiered.status_code == 422 and "使用" in tiered.json()["detail"]
+    assert (await http.put(f"{base}/plugins/goal", json=only_alice, headers=alice)).status_code == 403
+    assert (await http.put(f"{base}/plugins/goal", json={}, headers=admin)).status_code == 422, "什么都没给"
+
+    widened = await http.put(f"{base}/plugins/goal", json={"grants": [{"subject": "role:editor", "action": "use"}]},
+                             headers=admin)
+    assert widened.json()["narrowed"] is False
+    assert await service.effective(ws, "bob") == ("goal",)
+
+
 async def test_workspaces_do_not_see_each_other(env):
     ws, http, service, _, access = env
     other = "ws_" + uuid.uuid4().hex[:10]
@@ -117,6 +158,27 @@ def test_builtin_components_copy_the_official_chinese_meta():
             assert (component.title, component.description) == (meta["title"], meta["description"]), component.module
 
 
+def test_the_skills_version_follows_the_skill_list_only():
+    """技能清单的版本（开会话合同的 skills_version）：装了、换了技能就变；只是这一轮选了哪个技能、插件变了不变。"""
+    from types import SimpleNamespace
+
+    from knowwork_server.profile.snapshot import TurnSelection
+
+    def skill(name, version="1"):
+        return SimpleNamespace(name=name, version=version, digest=("d" * 63) + version[-1], description="x", scope="personal")
+
+    def compiled(skills, **extra):
+        return compile_profile(ProfileFacts(workspace_id="w", user_id="u", role="editor", member=True, skills=skills, **extra))
+
+    base = compiled((skill("weekly"),))
+    assert base.skills_version == compiled((skill("weekly"),)).skills_version
+    assert base.skills_version != compiled((skill("weekly"), skill("doc-outline"))).skills_version, "装了新技能"
+    assert base.skills_version != compiled((skill("weekly", "2"),)).skills_version, "换了新版本"
+    assert base.skills_version == compiled((skill("weekly"),), plugins=("goal",)).skills_version, "插件变了不算"
+    assert base.skills_version == compiled((skill("weekly"),), selection=TurnSelection(skills=("weekly",))).skills_version, \
+        "这一轮选了哪个技能不算"
+
+
 def test_plugins_enter_the_profile_and_the_session_contract():
     plain = compile_profile(ProfileFacts(workspace_id="w", user_id="u", role="editor", member=True))
     with_plugins = compile_profile(ProfileFacts(workspace_id="w", user_id="u", role="editor", member=True,
@@ -131,6 +193,29 @@ def test_plugins_enter_the_profile_and_the_session_contract():
     assert session_body(SessionSpec(session_id="c1", plugins=("goal",)))["plugins"] == ["goal"]
     with pytest.raises(ValueError):
         SessionSpec(session_id="c1", plugins=("Bad Key",))
+
+
+def test_shared_host_uploads_enter_the_profile_and_the_session_contract():
+    """进共享宿主的空间插件（包名 + 试装通过的那份包的摘要）进运行配置的宿主部分与开会话合同：换了版本（摘要变了）宿主
+    会话要按新合同重开，下一句就用上新版本。没有时快照里不带这一项，版本号不变。"""
+    digest = "a" * 64
+    plain = compile_profile(ProfileFacts(workspace_id="w", user_id="u", role="editor", member=True))
+    one = compile_profile(ProfileFacts(workspace_id="w", user_id="u", role="editor", member=True,
+                                       uploads=(ProfileUpload(name="kw-desk", digest=digest),)))
+    upgraded = compile_profile(ProfileFacts(workspace_id="w", user_id="u", role="editor", member=True,
+                                            uploads=(ProfileUpload(name="kw-desk", digest="b" * 64),)))
+    assert "uploads" not in plain.payload() and "uploads" not in plain.host_payload()
+    assert one.host_payload()["uploads"] == [{"name": "kw-desk", "digest": digest}]
+    assert len({plain.host_version, one.host_version, upgraded.host_version}) == 3
+
+    spec = SessionSpec(session_id="c1", uploads=(UploadRef(name="@kw/desk", digest=digest),))
+    assert session_body(spec)["uploads"] == [{"name": "@kw/desk", "digest": digest}]
+    assert "uploads" not in session_body(SessionSpec(session_id="c1"))
+    assert "skillsVersion" not in session_body(SessionSpec(session_id="c1"))
+    assert session_body(SessionSpec(session_id="c1", skills_version="c" * 64))["skillsVersion"] == "c" * 64
+    for bad in ({"name": "Bad Name", "digest": digest}, {"name": "kw-desk", "digest": "z" * 64}):
+        with pytest.raises(ValueError):
+            UploadRef(**bad)
 
 
 async def test_host_gives_plugin_tools_only_to_sessions_that_enable_it():

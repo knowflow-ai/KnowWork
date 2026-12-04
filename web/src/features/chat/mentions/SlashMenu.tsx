@@ -80,7 +80,7 @@ export function SlashMenu({
   unopened = [],
 }: {
   readonly menu: Menu;
-  /** 管理员设为「可选」、你还没打开的插件名：提示去「我的插件」打开（打开后新开的对话里才有它的命令与工具） */
+  /** 管理员设为「可选」、你还没打开的插件名：提示去插件页打开（打开后新开的对话里才有它的命令与工具） */
   readonly unopened?: readonly string[];
 }) {
   if (!menu.open) return null;
@@ -110,7 +110,7 @@ export function SlashMenu({
           <div className="kw-mention-empty">
             可选的插件「{unopened.join('」「')}」你还没打开，到
             <Link className="kw-link" to={MY_PLUGINS} onMouseDown={keep}>
-              我的插件
+              插件页
             </Link>
             里打开后，新开的对话就有它的命令
           </div>

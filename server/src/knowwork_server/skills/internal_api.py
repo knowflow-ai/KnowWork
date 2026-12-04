@@ -2,7 +2,9 @@
 
 - `GET /internal/extensions/skills/catalog`：本会话可用技能清单（已发布版本）与每个技能的
   allowed-tools、completion-tools、unlocks；bundledOff 是本空间停用了的内置技能，宿主不给这个会话注册它们；
-- `GET /internal/extensions/skills/content?name=&digest=`：一个技能的 SKILL.md 正文。
+- `GET /internal/extensions/skills/content?name=&digest=`：一个技能的 SKILL.md 正文；
+- `GET /internal/extensions/skills/files?name=&digest=`：一个技能 SKILL.md 以外的附带文件（脚本、参考资料、模板），宿主加载时
+  落到执行环境（方案 tech-design-skill-resources）。目录里每个技能另带 resources（有附带文件）、scripts（带脚本）两个标记。
 
 都要 `Authorization: Bearer <受众 skills 的短期令牌>`；清单与内容都按此刻的授权重新编译。
 错误统一为 `{"error": {"code", "message"}}`，message 不含内部细节。
@@ -128,6 +130,21 @@ def build_internal_router(delivery: SkillDelivery, *, path_prefix: str = PREFIX,
         except SkillError as error:
             return _error(error.status, error.code, error.message)
         return loaded.to_json()
+
+    @router.get(f"{path_prefix}/files")
+    async def files(name: str = Query(pattern=NAME_PATTERN, max_length=64),
+                    digest: str = Query(pattern=DIGEST_PATTERN),
+                    authorization: str | None = Header(default=None)):
+        """技能的附带文件（SKILL.md 以外）：宿主加载技能时落到执行环境，资源目录报那里（方案 tech-design-skill-resources）。
+        放行同 /content；路径相对技能根目录，内容 base64，带发布时记下的 SHA-256 给宿主核对。"""
+        try:
+            claims = delivery.verify(authorization)
+            found = await delivery.catalog.files(claims.workspace_id, claims.user_id, name, digest)
+        except _Unauthorized:
+            return _error(401, "unauthorized", "令牌无效")
+        except SkillError as error:
+            return _error(error.status, error.code, error.message)
+        return {"files": [item.to_json() for item in found]}
 
     if device_environment is not None:
         @router.post(f"{path_prefix}/env")

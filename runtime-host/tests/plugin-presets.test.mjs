@@ -5,7 +5,8 @@
  * - 宿主重启后恢复：按合同重新装，工具和历史都在；恢复时清单变了就按新的装；
  * - 官方子 Agent 接到父会话的预设；
  * - 不认识的插件键：开会话失败并说明是哪个；
- * - 会话策略的 deny 收不掉预设里的工具（所以可用性只由清单决定），全局工具照样收得掉。
+ * - 会话策略的 deny 收不掉预设里的工具（所以可用性只由清单决定），全局工具照样收得掉；
+ * - 环境层登记的会话预设（合同里的 preset，例如造插件的创造模式）：带了的会话才有它的工具，不认识的开不了。
  */
 
 import { test } from 'node:test'
@@ -138,6 +139,30 @@ test('不认识的插件键开不了会话；deny 收不掉预设里的工具、
     const seen = names(chat(gateway).at(-1))
     assert.ok(seen.includes('kw_preset_probe'), '预设里的工具不受 deny 影响：可用性只由清单决定')
     assert.ok(!seen.includes('kw_echo'), '全局工具照样被 deny 收掉')
+  } finally {
+    await host.stop()
+    await gateway.close()
+    await tools.close()
+  }
+})
+
+test('会话预设：环境层登记的预设，合同里带了 preset 的会话才有它的工具；不认识的预设开不了会话', async () => {
+  const gateway = await startOpenAiStub({ script: [{ text: '好的' }] })
+  const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [bizTool('kw_biz_lookup')] } })
+  const host = await boot(gateway, tools)
+  try {
+    for (const [id, extra] of [['m-mode', { preset: 'kw-test-mode' }], ['m-plain', {}], ['m-both', { preset: 'kw-test-mode', plugins: ['goal'] }]]) {
+      const opened = await open(host, id, extra)
+      assert.ok(opened.status < 300, `${JSON.stringify(opened.body)}\n${host.stderr().slice(-800)}`)
+      assert.equal(endOf(await turn(host, id, `我是 ${id}。`))?.reason?.kind, 'completed')
+    }
+    const seen = id => names(chat(gateway).find(r => JSON.stringify(r.body.messages).includes(`我是 ${id}。`)))
+    assert.ok(seen('m-mode').includes('kw_preset_probe') && seen('m-mode').includes('kw_biz_lookup'))
+    assert.ok(!seen('m-plain').includes('kw_preset_probe'))
+    assert.ok(seen('m-both').includes('kw_preset_probe') && seen('m-both').includes('create_goal'))
+    const unknown = await open(host, 'm-unknown', { preset: 'kw-no-such-mode' })
+    assert.equal(unknown.status, 400)
+    assert.equal(unknown.body.error?.code ?? unknown.body.code, 'plugin_unknown')
   } finally {
     await host.stop()
     await gateway.close()

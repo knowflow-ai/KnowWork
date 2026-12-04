@@ -70,6 +70,15 @@
   config:
     resourceRoot: /opt/knowwork
 
+# 业务服务的技能（公共、空间、个人）：附带文件（脚本、参考资料、模板）加载时经文件服务写进这段对话的会话工作区
+# （.knowwork-skill-files/，命令和读文件都在会话容器里，宿主不碰本机文件）；带脚本的在正文末尾说明直接用沙箱里的 python3、node
+# （方案 tech-design-skill-resources）
+- id: knowwork-skill-provider
+  config:
+    files:
+      kind: session
+    scriptEnvironment: sandbox
+
 - insert:
     # 官方会话检查点：模型请求前、工具执行前、每步边界先落盘。崩溃后从存储恢复，
     # 中断的工具调用以未知结果恢复、不自动重试。官方最小配置不含它，崩溃会丢整段会话。

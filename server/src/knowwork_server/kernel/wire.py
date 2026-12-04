@@ -24,6 +24,9 @@ def session_body(spec: SessionSpec) -> dict:
         **({"owner": {"workspaceId": spec.owner.workspace_id, "userId": spec.owner.user_id}}
            if spec.owner is not None else {}),
         **({"plugins": list(spec.plugins)} if spec.plugins else {}),
+        **({"preset": spec.preset} if spec.preset is not None else {}),
+        **({"uploads": [{"name": item.name, "digest": item.digest} for item in spec.uploads]} if spec.uploads else {}),
+        **({"skillsVersion": spec.skills_version} if spec.skills_version is not None else {}),
     }
 
 

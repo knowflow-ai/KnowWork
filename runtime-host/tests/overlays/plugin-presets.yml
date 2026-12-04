@@ -6,3 +6,7 @@
       probe:
         rows:
           - name: '@knowwork/dsh-host/test-preset-tool'
+# 环境层登记的会话预设（合同里的 preset，例如造插件的创造模式）：测试插件登记 kw-test-mode
+- insert:
+    - id: knowwork-test-session-preset
+      name: '@knowwork/dsh-host/test-session-preset'

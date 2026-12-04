@@ -571,6 +571,22 @@
   text-decoration: underline;
 }
 
+/* 长得像链接的按钮（回答下方那行的「打开」）：去掉按钮自己的底色、边框和内边距 */
+.kw-link-button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+
+/* 还不能点的（本机对话里刚装好、本机还没换上的插件）：说明色、不带下划线 */
+.kw-link-button:disabled {
+  color: var(--color-text-tertiary);
+  text-decoration: none;
+  cursor: default;
+}
+
 /* 回答下方工具的说明（如「已记住：…… · 管理记忆」）：说明色小字，一行一条 */
 .kw-answer-notices {
   display: flex;
@@ -1835,4 +1851,63 @@ a.kw-source-item:hover {
 .kw-jump-latest button {
   background: var(--color-surface);
   box-shadow: var(--kw-shadow-floating);
+}
+
+/* 插件界面（features/plugin-ui）：沙箱 iframe 本身不画边，铺满右侧标签那一栏，全屏时铺满整个窗口 */
+.kw-plugin-frame {
+  display: block;
+  width: 100%;
+  border: 0;
+  background: transparent;
+}
+
+.kw-plugin-frame-panel {
+  height: 100%;
+}
+
+.kw-plugin-panel {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+}
+
+.kw-plugin-panel > .kw-plugin-frame {
+  flex: 1;
+  min-height: 0;
+}
+
+/* 插件界面全屏：同一个面板原地铺满窗口（不挪 iframe，挪了会重新加载），顶上一行插件名和退出按钮（照 ChatGPT 应用的全屏）。
+ * 靠 position: fixed 铺满，上层元素不能带 transform、filter、contain，否则只铺满那一层 */
+.kw-plugin-panel.is-fullscreen {
+  position: fixed;
+  inset: 0;
+  z-index: var(--kw-z-dialog);
+  background: var(--color-surface);
+}
+
+.kw-plugin-fullscreen-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  height: 48px;
+  flex-shrink: 0;
+  padding: 0 12px 0 20px;
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.kw-plugin-fullscreen-title {
+  margin: 0;
+  font-size: var(--font-text-sm-size);
+  font-weight: var(--font-weight-semibold);
+}
+
+.kw-plugin-menu-item {
+  display: flex;
+  flex-direction: column;
+}
+
+.kw-plugin-menu-hint {
+  color: var(--color-text-tertiary);
+  font-size: var(--font-text-xs-size);
 }

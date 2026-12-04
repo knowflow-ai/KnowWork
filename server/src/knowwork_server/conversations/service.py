@@ -20,7 +20,7 @@ import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Protocol, TypeVar
+from typing import Any, Protocol, TypeVar
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -36,6 +36,8 @@ from ..kernel.contract import (
     ModelUnknown,
     PendingApproval,
     PendingQuestion,
+    PluginsUnavailable,
+    PluginToolResult,
     QuestionAnswer,
     SessionBusy,
     SessionNotFound,
@@ -44,6 +46,7 @@ from ..kernel.contract import (
     SessionSpec,
     TurnAttachment,
     TurnInput,
+    UploadRef,
 )
 from ..profile.snapshot import NO_SELECTION, RuntimeProfile, TurnSelection
 from .answer_modes import AnswerModes, ModeContext
@@ -216,7 +219,11 @@ class ConversationService:
         return SessionSpec(session_id=conversation.id, policy=self.policy_for(profile), resume=resume,
                            tools_token=token, skills_token=skills_token,
                            owner=SessionOwner(workspace_id=conversation.workspace_id, user_id=conversation.user_id),
-                           plugins=profile.plugins if profile is not None else ())
+                           plugins=profile.plugins if profile is not None else (),
+                           uploads=tuple(UploadRef(name=item.name, digest=item.digest)
+                                         for item in (profile.uploads if profile is not None else ())),
+                           preset=conversation.preset or None,
+                           skills_version=profile.skills_version if profile is not None else None)
 
     def _opened(self, conversation: Conversation) -> None:
         for credentials in (self._tool_credentials, self._skill_credentials):
@@ -226,16 +233,18 @@ class ConversationService:
     async def create(self, *, workspace_id: str, user_id: str, title: str = "",
                      selection: TurnSelection = NO_SELECTION, background: bool = False,
                      channel_id: str | None = None, source: str = "", conversation_id: str | None = None,
-                     answer_mode: str | None = None, scope: ScopeClaim | None = None) -> Conversation:
+                     answer_mode: str | None = None, scope: ScopeClaim | None = None,
+                     preset: str = "") -> Conversation:
         """channel_id、source：从 IM 渠道来的会话记下渠道与平台（channels/service.py），「最近」里打来源标记。
         conversation_id：扩展建后台对话时可以指定，拿自己的记录对上对话；已有同 id 的抛 ConversationExists。
         answer_mode：第一轮的回答方式。不进下拉的（只在扩展页面里用，例如扩展页面右栏里的对话）开的对话不进「最近」和搜索，
         同后台对话：聊天页的下拉里没有这种方式，在那里打开接着发会换成别的方式答；链接照样能打开。
-        scope：要挂的东西（例如专家，scopes.py）：建出对话后、编译运行配置前挂上，挂不上抛 ScopeRejected、对话收回。"""
+        scope：要挂的东西（例如专家，scopes.py）：建出对话后、编译运行配置前挂上，挂不上抛 ScopeRejected、对话收回。
+        preset：会话预设（例如造插件的创造模式）：之后不改，开会话时带进合同，宿主不认识就开不了、对话收回。"""
         hidden = background or (answer_mode is not None and not self._answer_modes.listed(answer_mode))
         conversation = Conversation(id=conversation_id or f"c_{uuid.uuid4().hex}", workspace_id=workspace_id,
                                     user_id=user_id, title=title, background=hidden, channel_id=channel_id,
-                                    source=source)
+                                    source=source, preset=preset)
         async with self._sessionmaker() as session:
             if conversation_id is not None and await session.get(Conversation, conversation_id) is not None:
                 raise ConversationExists(conversation_id)
@@ -260,11 +269,14 @@ class ConversationService:
         return conversation
 
     async def create_on_device(self, *, workspace_id: str, user_id: str, title: str = "",
-                               scope: ScopeClaim | None = None) -> Conversation:
+                               scope: ScopeClaim | None = None, preset: str = "", blank: bool = False) -> Conversation:
         """建一条在用户设备上执行的对话（device.py）：只有这一行，不开宿主会话、不起事件泵、不续令牌。
-        scope 同 create：建出来就挂上，挂不上抛 ScopeRejected、对话收回。"""
+        scope 同 create：建出来就挂上，挂不上抛 ScopeRejected、对话收回。preset 同 create：之后不改，随合同交给设备，
+        设备上的宿主不认识就开不了，由设备收回对话。blank：空白对话（照 DSH 官方新会话先备着的空白会话），开始之前
+        （start_on_device）不进「最近」和搜索，同后台会话用 background 这一列。"""
         conversation = Conversation(id=f"c_{uuid.uuid4().hex}", workspace_id=workspace_id, user_id=user_id,
-                                    title=" ".join(title.split())[:200], source=DEVICE_SOURCE)
+                                    title=" ".join(title.split())[:200], source=DEVICE_SOURCE, preset=preset,
+                                    background=blank)
         async with self._sessionmaker() as session:
             session.add(conversation)
             await session.commit()
@@ -277,6 +289,16 @@ class ConversationService:
                 await self._forget(conversation.id)
                 raise
         return conversation
+
+    async def start_on_device(self, conversation: Conversation, title: str) -> Conversation:
+        """设备上的空白对话开始了（发第一句、执行命令、打开插件之前）：进「最近」和搜索，还没有标题的写上 title。
+        已经开始过的照样返回、不改标题（重复调不出错）。"""
+        if conversation.background or not conversation.title:
+            clean = " ".join(title.split())[:200]
+            await self._touch(conversation.id, background=False,
+                              **({"title": clean} if clean and not conversation.title else {}))
+        return await self.get(conversation_id=conversation.id, workspace_id=conversation.workspace_id,
+                              user_id=conversation.user_id)
 
     def _host(self, conversation: Conversation) -> AgentKernel:
         """要在我们宿主上做的事都经这里拿内核（发消息、停止、审批、回答、激活、释放）。在设备上执行的对话（device.py）抛
@@ -309,6 +331,28 @@ class ConversationService:
         if conversation is None:
             raise ConversationNotFound(conversation_id)
         return conversation
+
+    async def call_plugin_tool(self, conversation: Conversation, plugin: str, tool: str,
+                               arguments: dict[str, Any]) -> PluginToolResult:
+        """界面调插件的操作（调用方已核对插件对他生效、工具在清单里）：交这段对话所在的宿主执行，不进对话记录。
+        在设备上执行的对话抛 RunsOnDevice（页面经桌面端交本机宿主）。
+
+        共享宿主上按对话执行：会话被空闲释放了就按这个人此刻的配置恢复打开再调（同发消息前）；这段会话里还没有这个插件
+        （对话开着时才上架、启用的，下一句发出时按新合同重开就有了）说清楚。"""
+        host = self._host(conversation)
+        for reopened in (False, True):
+            try:
+                return await host.call_plugin_tool(conversation.id, plugin, tool, arguments)
+            except SessionNotFound:
+                if reopened:
+                    raise
+                await self._ensure_open(conversation)
+            except PluginsUnavailable as error:
+                if error.code != "tool_unavailable":
+                    raise
+                raise PluginsUnavailable("plugin_unavailable", "这个插件是这段对话开着时才启用的，发一句话后这段对话里就能用；"
+                                         "也可以在新对话里打开", 409) from error
+        raise AssertionError("unreachable")
 
     async def find(self, *, conversation_id: str, workspace_id: str) -> Conversation:
         """不限所属用户地取会话（管理端查看运行记录用，调用方自己判权限）。"""
@@ -387,7 +431,9 @@ class ConversationService:
         规矩：业务服务已经收到过回合的，设备上找不到会话记录时报错，不悄悄新开、丢掉前面的上下文。"""
         return SessionSpec(session_id=conversation.id, policy=self.policy_for(profile),
                            resume=await self._has_turns(conversation.id),
-                           owner=SessionOwner(workspace_id=conversation.workspace_id, user_id=conversation.user_id))
+                           owner=SessionOwner(workspace_id=conversation.workspace_id, user_id=conversation.user_id),
+                           preset=conversation.preset or None,
+                           skills_version=profile.skills_version if profile is not None else None)
 
     async def _rebind(self, conversation: Conversation, profile: RuntimeProfile | None) -> None:
         """配置版本和绑定的不同才改绑定（设备上的对话没有宿主会话要重开：开会话的合同每轮随这一轮交回，设备按它对齐）。"""

@@ -7,9 +7,13 @@ import { useMemo } from 'react';
 import { useQueries, useQuery } from '@tanstack/react-query';
 import { listKnowledgeBases } from '../../../api/knowledge';
 import { listServers } from '../../../api/mcp';
+import { listWorkspacePlugins, listWorkspaceUploads } from '../../../api/plugins';
 import { listSkills } from '../../../api/skills';
 import { RESOURCE_TYPES } from '../../../api/workspace';
 import { slotItems, type GrantTreeNode } from '../../../slots/registry';
+import { currentWorkspaceId } from '../../../stores/workspace';
+import { pluginTitle } from '../../plugin-ui/surface';
+import { builtinKey, uploadsKey } from '../plugins/queries';
 import { KEYS, useDepartments, useGroups, useMembers, useOrgDepartments } from '../queries';
 import { SOURCE_TEXT } from '../skills/here';
 import { SKILL_KEYS, useUpperSkills } from '../skills/queries';
@@ -58,6 +62,9 @@ export function useDirectory(): Directory {
   // 企业技能、内置技能在本空间收窄给谁用时，授权挂在它们自己的资源上
   const upper = useUpperSkills();
   const enterpriseMcp = useEnterpriseHere();
+  // 插件：预置插件记的是键（plugin:goal），空间插件记的是插件编号；按名字列出来选，已有授权也显示名字（和插件管理页同一组查询）
+  const builtins = useQuery({ queryKey: builtinKey(currentWorkspaceId()), queryFn: listWorkspacePlugins });
+  const plugins = useQuery({ queryKey: uploadsKey(currentWorkspaceId()), queryFn: listWorkspaceUploads });
   // 扩展给的知识源层级树（插槽 grants.knowledge，例如目录 → 知识库）：各取一次
   const extras = slotItems('grants.knowledge');
   const trees = useQueries({
@@ -84,6 +91,8 @@ export function useDirectory(): Directory {
       for (const b of s.bases) resources[`knowledge_base:${b.id}`] = `${s.sourceName} · ${b.name}`;
     }
     for (const s of skills.data ?? []) resources[`skill:${s.id}`] = s.name;
+    for (const p of builtins.data ?? []) resources[`plugin:${p.key}`] = `${p.name}（预置）`;
+    for (const p of plugins.data?.plugins ?? []) resources[`plugin:${p.id}`] = pluginTitle(p, p.ui[0]?.title);
     for (const s of upper.data ?? []) resources[s.resource] = `${s.name}（${SOURCE_TEXT[s.source]}）`;
     for (const s of enterpriseMcp.data ?? []) resources[s.resource] = `${s.title}（企业，全部工具）`;
     // MCP 工具：按服务授权（前缀通配，覆盖它以后新增的工具）排在前面，再列单个工具
@@ -130,6 +139,8 @@ export function useDirectory(): Directory {
     knowledge.isSuccess,
     mcpServers.data,
     skills.data,
+    builtins.data,
+    plugins.data,
     upper.data,
     enterpriseMcp.data,
     extras,

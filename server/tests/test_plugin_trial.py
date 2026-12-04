@@ -1,6 +1,7 @@
-"""试装上传的插件：开了专属宿主时上传先是「检查中」，worker 起一次性宿主试装，结果写回（通过的记下新增的工具，没通过的写
-原因，都不生效直到通过）；试装判定的规则；真起宿主进程试一个好插件、一个激活就报错的、一个导入不了的。"""
+"""试装空间插件：开了试装时上传先是「检查中」，worker 起一次性宿主试装，结果写回（通过的记下新增的工具，没通过的写
+原因，都不生效直到通过）；个人插件只给本机用，不试装；试装判定的规则；真起宿主进程试一个好插件、一个激活就报错的、一个导入不了的。"""
 
+import gzip
 import io
 import json
 import tarfile
@@ -17,7 +18,7 @@ from knowwork_server.hosts import HostPlugin, ProcessLauncher
 from knowwork_server.hosts.trial import PluginTrial, TrialResult, TrialUnavailable, judge
 from knowwork_server.jobs import Claim, JobFailure, JobRunner
 from knowwork_server.kernel.host_client import PluginEntry, PluginInventory
-from knowwork_server.plugins import build_my_uploads_router, build_plugins
+from knowwork_server.plugins import build_my_uploads_router, build_plugins, build_uploads_router
 from knowwork_server.plugins.models import PluginInstallation
 from knowwork_server.plugins.trial_job import TrialJob
 from knowwork_server.skills.blobstore import LocalBlobStore
@@ -27,7 +28,8 @@ from .support import NODE_BIN, RUNTIME_HOST
 pytestmark = pytest.mark.anyio
 
 
-def archive(name: str = "kw-demo-trial", *, apply: str | None = None, imports: str = "") -> bytes:
+def archive(name: str = "kw-demo-trial", *, apply: str | None = None, imports: str = "",
+            knowwork: dict | None = None) -> bytes:
     """一个插件包：配置补丁插一行自己，apply 里登记一个工具（或者给的别的代码）。官方包写成 peerDependencies。"""
     body = apply if apply is not None else """  ctx.tools.register(defineTool({
     name: 'demo_trial_echo',
@@ -36,11 +38,14 @@ def archive(name: str = "kw-demo-trial", *, apply: str | None = None, imports: s
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute(args) { return 'echo: ' + args.text },
   }))"""
+    ui = {"ui/panel.jsx": "export default function App() { return null; }\n"} if knowwork and knowwork.get("ui") else {}
     files = {
+        **ui,
         "package.json": json.dumps({"name": name, "version": "1.0.0", "type": "module", "main": "index.mjs",
                                     "description": "试装用的插件",
                                     "peerDependencies": {"@deepseek-ai/dsh-tools": "*"},
-                                    "dsh": {"bundle": {"patch": "./cordis.patch.yml"}}}),
+                                    "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+                                    **({"knowwork": knowwork} if knowwork is not None else {})}),
         "cordis.patch.yml": f"- insert:\n    - id: trial-probe\n      name: '{name}'\n",
         "index.mjs": f"""import {{ defineTool }} from '@deepseek-ai/dsh-tools'
 {imports}
@@ -51,8 +56,9 @@ export function apply(ctx) {{
 }}
 """,
     }
+    # gzip 头里默认写当前时间（秒），两次调用跨过一秒字节就不同、摘要跟着变；固定成 0，同样的内容打出同样的包
     buffer = io.BytesIO()
-    with tarfile.open(fileobj=buffer, mode="w:gz") as tar:
+    with gzip.GzipFile(fileobj=buffer, mode="wb", mtime=0) as packed, tarfile.open(fileobj=packed, mode="w") as tar:
         for path, content in files.items():
             data = content.encode()
             info = tarfile.TarInfo(f"package/{path}")
@@ -113,6 +119,7 @@ async def env(sessionmaker, tmp_path):
 
     app = FastAPI()
     app.include_router(build_my_uploads_router(plugins.uploads, principal))
+    app.include_router(build_uploads_router(plugins.uploads, principal))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kw") as http:
         yield ws, http, plugins.uploads, blobs, sessionmaker
 
@@ -130,10 +137,15 @@ async def uploads_row(sessionmaker, ws: str, plugin_id: str) -> PluginInstallati
 
 
 async def upload(http, ws, data: bytes) -> dict:
-    response = await http.post(f"/api/workspaces/{ws}/me/plugins/uploads", content=data,
-                               headers={"x-user": "alice", "content-type": "application/gzip"})
+    """空间插件：管理员上传、全员启用（要试装的是进共享宿主的空间插件；个人插件只给本机用，不试装）。"""
+    response = await http.post(f"/api/workspaces/{ws}/plugins/uploads", content=data,
+                               headers={"x-user": "boss", "content-type": "application/gzip"})
     assert response.status_code == 201, response.text
-    return response.json()
+    plugin = response.json()
+    switched = await http.put(f"/api/workspaces/{ws}/plugins/uploads/{plugin['id']}", json={"mode": "on"},
+                              headers={"x-user": "boss"})
+    assert switched.status_code == 200, switched.text
+    return plugin
 
 
 async def test_uploads_are_checked_before_they_take_effect(env):
@@ -149,6 +161,23 @@ async def test_uploads_are_checked_before_they_take_effect(env):
     mine = (await http.get(f"/api/workspaces/{ws}/me/plugins/uploads", headers={"x-user": "alice"})).json()
     assert mine["plugins"][0]["status"] == "ready" and mine["plugins"][0]["tools"] == ["demo_trial_echo"]
     assert [item.name for item in await uploads.effective(ws, "alice", "cloud")] == ["kw-demo-trial"]
+
+
+async def test_tools_declared_for_the_ui_must_really_be_registered(env):
+    ws, http, _uploads, blobs, sessionmaker = env
+    panel = {"id": "panel", "title": "面板", "placement": "panel", "app": "ui/panel.jsx"}
+    uploaded = await upload(http, ws, archive(knowwork={"tools": ["demo_trial_echo", "demo_trial_missing"],
+                                                        "ui": [panel]}))
+    assert uploaded["ui"] == [panel]
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
+    mine = (await http.get(f"/api/workspaces/{ws}/me/plugins/uploads", headers={"x-user": "alice"})).json()["plugins"][0]
+    assert mine["status"] == "failed" and "demo_trial_missing" in mine["reason"], mine
+    assert mine["ui"] == [panel] and mine["official_client"] is False
+
+    await upload(http, ws, archive(knowwork={"tools": ["demo_trial_echo"], "ui": [panel]}))
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
+    mine = (await http.get(f"/api/workspaces/{ws}/me/plugins/uploads", headers={"x-user": "alice"})).json()["plugins"][0]
+    assert mine["status"] == "ready", "清单里的工具都登记了就通过"
 
 
 async def test_a_rejected_plugin_stays_off_with_the_reason(env):
@@ -171,6 +200,44 @@ async def test_a_result_for_a_replaced_archive_is_dropped(env):
     assert mine["plugins"][0]["id"] == second["id"] and mine["plugins"][0]["status"] == "ready"
 
 
+async def test_upgrading_a_working_plugin_keeps_the_old_version_until_the_new_one_passes(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    first = await upload(http, ws, archive())
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
+    old_digest = (await uploads_row(sessionmaker, ws, first["id"])).archive_digest
+
+    second = await upload(http, ws, archive(apply="  // 第二版\n"))
+    assert second["id"] == first["id"] and second["status"] == "ready", "原来那一版照常可用"
+    assert second["update"] == {"version": "1.0.0", "status": "checking", "reason": ""}
+    assert [item.digest for item in await uploads.effective(ws, "alice", "cloud")] == [old_digest], "生效的还是原来那份"
+
+    trial = FakeTrial(TrialResult(True, "", ("demo_trial_new",)))
+    await runner_with(sessionmaker, blobs, trial).run_once(ws)
+    assert trial.calls[0][3] == len(archive(apply="  // 第二版\n")), "试的是新包"
+    row = await uploads_row(sessionmaker, ws, first["id"])
+    assert row.pending is None and row.status == "ready" and row.tool_names == ["demo_trial_new"]
+    assert row.archive_digest != old_digest, "通过了换上新包"
+    mine = (await http.get(f"/api/workspaces/{ws}/me/plugins/uploads", headers={"x-user": "alice"})).json()
+    assert mine["plugins"][0]["update"] is None
+
+
+async def test_a_failed_upgrade_leaves_the_working_version_and_says_why(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    first = await upload(http, ws, archive())
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
+    old_digest = (await uploads_row(sessionmaker, ws, first["id"])).archive_digest
+    await upload(http, ws, archive(apply="  // 改坏了\n"))
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(False, "激活失败：boom"))).run_once(ws)
+    mine = (await http.get(f"/api/workspaces/{ws}/me/plugins/uploads", headers={"x-user": "alice"})).json()["plugins"][0]
+    assert (mine["status"], mine["tools"]) == ("ready", ["demo_trial_echo"]), "原来那一版照常可用"
+    assert mine["update"] == {"version": "1.0.0", "status": "failed", "reason": "激活失败：boom"}
+    assert [item.digest for item in await uploads.effective(ws, "alice", "cloud")] == [old_digest]
+
+    # 同一份好包再传一次：什么都不变，也不排试装
+    again = await upload(http, ws, archive())
+    assert again["update"]["status"] == "failed" and (await uploads_row(sessionmaker, ws, first["id"])).archive_digest == old_digest
+
+
 async def test_an_unavailable_trial_retries_then_gives_up_with_a_reason(env):
     ws, http, _, blobs, sessionmaker = env
     await upload(http, ws, archive())
@@ -191,14 +258,49 @@ async def test_an_unavailable_trial_retries_then_gives_up_with_a_reason(env):
     assert mine["plugins"][0]["status"] == "failed" and "没能试装" in mine["plugins"][0]["reason"]
 
 
-async def test_without_dedicated_hosts_nothing_is_queued(sessionmaker, tmp_path):
+async def test_only_trialed_workspace_plugins_go_to_the_shared_host(env):
+    """进共享宿主的只有试装通过的那份包的空间插件（方案 tech-design-shared-host-plugins §3.1、§3.3）：个人插件、检查中的、
+    没试装过的（以前没开试装时传的）、只给本机用的都不进；升级时新包没通过前，进的还是原来试装过的那份。"""
+    ws, http, uploads, blobs, sessionmaker = env
+    shared = await uploads.install("boss", ws, "workspace", archive("kw-shared-desk"), ["cloud", "device"])
+    await uploads.update("boss", ws, shared.id, mode="on")
+    personal = (await http.post(f"/api/workspaces/{ws}/me/plugins/uploads", content=archive(),
+                                headers={"x-user": "alice", "content-type": "application/gzip"})).json()
+    assert (personal["scope"], personal["status"], personal["targets"]) == ("personal", "ready", ["device"]), \
+        "个人插件只给本机用，不试装"
+    assert await uploads.shared_for(ws, "alice") == (), "检查中的不进"
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
+    row = await uploads_row(sessionmaker, ws, shared.id)
+    assert row.trialed_digest == row.archive_digest, "记下试装通过的是哪份包"
+    assert [(item.name, item.digest) for item in await uploads.shared_for(ws, "alice")] == [
+        ("kw-shared-desk", row.archive_digest)], "个人插件不进共享宿主"
+
+    # 升级：新包还在检查时，进的还是原来那份
+    old = row.archive_digest
+    await uploads.install("boss", ws, "workspace", archive("kw-shared-desk", apply="  // 第二版\n"), ["cloud"])
+    assert [item.digest for item in await uploads.shared_for(ws, "alice")] == [old]
+    await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
+    row = await uploads_row(sessionmaker, ws, shared.id)
+    assert row.archive_digest != old and row.trialed_digest == row.archive_digest
+    assert [item.digest for item in await uploads.shared_for(ws, "alice")] == [row.archive_digest]
+
+    # 没试装过的（直接写成可用，同以前没开试装时传的）不进
+    with in_workspace(ws):
+        async with sessionmaker.begin() as session:
+            stored = await session.get(PluginInstallation, shared.id)
+            stored.trialed_digest = None
+    assert await uploads.shared_for(ws, "alice") == ()
+
+
+async def test_without_trial_nothing_is_queued(sessionmaker, tmp_path):
     ws = "ws_" + uuid.uuid4().hex[:10]
     access = AccessService(sessionmaker)
     assert await access.reload()
     await access.create_workspace(workspace_id=ws, name="插件", owner_user_id="boss")
     uploads = build_plugins(sessionmaker, access, LocalBlobStore(tmp_path)).uploads
     installed = await uploads.install("boss", ws, "personal", archive(), ["device"])
-    assert installed.status == "ready", "服务端没地方跑没审过的代码，不试装，直接给桌面端用"
+    assert installed.status == "ready", "个人插件只给本机用、没开试装也一样：不试装，直接给桌面端用"
     runner = runner_with(sessionmaker, LocalBlobStore(tmp_path), FakeTrial(TrialResult(True)))
     assert await runner.run_once(ws) is None
 

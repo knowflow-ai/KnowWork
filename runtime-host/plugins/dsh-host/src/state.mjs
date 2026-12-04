@@ -10,6 +10,7 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
+import { appendPluginRecord } from '@deepseek-ai/dsh-session'
 
 /** 本宿主进程的实例号，宿主重启后变化。业务服务只用它判断要不要补发令牌，不当续读的游标（游标是官方会话日志的序号）。 */
 export const EPOCH = randomUUID()
@@ -96,7 +97,8 @@ export function mergeByTime(lists) {
  * @property {string | undefined} toolNotes 随工具清单来的一段说明（例如「这些服务用户还没连接」），写进系统提示
  * @property {{ token: string } | undefined} skillAccess 技能提供方回调业务服务用的短期令牌（受众 skills）
  * @property {readonly object[] | undefined} skillCatalog 本会话可用技能清单（已发布版本）
- * @property {Promise<readonly object[]> | undefined} skillCatalogPromise 清单拉取（只拉一次）
+ * @property {Promise<readonly object[]> | undefined} skillCatalogPromise 清单拉取（拉一次；清单变了 staleCatalog 清掉、下次重拉）
+ * @property {string | undefined} skillsVersion 开会话合同里技能清单的版本：本机宿主对齐合同时看它变了就重拉清单
  * @property {Set<string>} loadedSkills 本会话（含子 Agent）加载过的技能：执行命令时报给业务服务，由它加上这些技能的环境变量。
  *   只在内存里，宿主重启后会话恢复时为空，技能再加载一次才带上
  * @property {Readonly<Record<string, string>>} skillEnv 本机执行时加进命令的技能环境变量：只有用户电脑上的本机宿主取
@@ -140,6 +142,7 @@ export function createSession(sessionId, policy) {
     skillAccess: undefined,
     skillCatalog: undefined,
     skillCatalogPromise: undefined,
+    skillsVersion: undefined,
     loadedSkills: new Set(),
     skillEnv: Object.freeze({}),
     language: undefined,
@@ -267,15 +270,30 @@ export function publish(sessionId, kind, data) {
 export const publishLive = publish
 
 /**
- * 宿主插件要留下、业务服务要逐条落库的事实（自动批准、技能加载、技能门）：照官方插件的做法写进根会话的会话日志
- * （同敏感词的 content-safety/blocked、官方 dsh-llm-retry 的 llm/retry：持久、带官方序号、不进模型看到的历史），
- * 和官方事件走同一条续读的路，业务服务按事件类型还原（conversations/pump.py 的 HOST_FACTS）。
- * 根会话没有活的 Agent 时（不应发生）退回只推给当前订阅方。
+ * 我们写进官方会话日志的记录用这个前缀：官方插件记录的写法（dsh-session 0.2.3-alpha.2 的 appendPluginRecord，类型名
+ * 「plugin:」加小写分段），写进去带 ignorable，读日志的一方不认识也照样恢复。业务服务去掉前缀还原成原来的类型
+ * （conversations/pump.py 的 _host_fact）。
+ *
+ * 12-04 查出：原来直接 session.append('skill/loaded', …)，官方当时收下、但不标 ignorable；之后从日志恢复会话时官方遇到
+ * 不认识又没标可忽略的类型，整份日志拒绝解读（unknown to this harness and not marked ignorable），云端宿主重启、会话空闲释放、
+ * 配置变了重开，以及本机执行环境重启以后，这些对话都接不着聊。旧日志由 session-log-repair.mjs 在宿主启动前补标记。
+ */
+export const RECORD_PREFIX = 'plugin:knowwork/'
+
+/** 写一条我们的记录（官方插件记录）；type 是原来的类型名，如 skill/loaded */
+export function appendRecord(session, type, data) {
+  return appendPluginRecord(session, `${RECORD_PREFIX}${type}`, data)
+}
+
+/**
+ * 宿主插件要留下、业务服务要逐条落库的事实（自动批准、技能加载、技能门）：写进根会话的会话日志（官方插件记录，同敏感词的
+ * content-safety/blocked：持久、带官方序号、不进模型看到的历史），和官方事件走同一条续读的路，业务服务按事件类型还原
+ * （conversations/pump.py 的 HOST_FACTS）。根会话没有活的 Agent 时（不应发生）退回只推给当前订阅方。
  */
 export function recordFact(state, type, data) {
   const session = state.agent?.session
   if (session !== undefined) {
-    session.append(type, data)
+    appendRecord(session, type, data)
     return
   }
   publish(state.id, type, data)

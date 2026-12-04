@@ -124,7 +124,16 @@ class ProfileKnowledgeSource(_Frozen):
 
 
 HOST_FIELDS = ("schema_version", "workspace_id", "user_id", "role", "member", "tools", "denied_tools", "skills",
-               "plugins")
+               "plugins", "uploads")
+# 没有时快照里不带的项：加这些字段之前存下的快照版本号不变（版本号是内容的摘要）
+OPTIONAL_EMPTY = ("plugins", "uploads")
+
+
+class ProfileUpload(_Frozen):
+    """共享宿主里要装的一个空间插件：包名与试装通过的那份包的摘要（同内核合同的 UploadRef）。"""
+
+    name: str
+    digest: str
 
 
 class RuntimeProfile(_Frozen):
@@ -146,12 +155,15 @@ class RuntimeProfile(_Frozen):
     pins: tuple[PinnedScope, ...] = ()
     # 这个人这段对话启用的预置插件键（plugins/catalog.py），排好序。宿主按它装官方 Agent 预设
     plugins: tuple[str, ...] = ()
+    # 要在共享宿主里装的空间插件（按包名排好序）：换了版本摘要就变，宿主会话按新合同重开
+    uploads: tuple[ProfileUpload, ...] = ()
 
     def payload(self) -> dict[str, Any]:
-        """没有插件时不带 plugins 这一项：加这个字段之前存下的快照版本号不变（版本号是内容的摘要）。"""
+        """没有插件时不带 plugins、uploads 这两项：加这些字段之前存下的快照版本号不变（版本号是内容的摘要）。"""
         payload = self.model_dump(mode="json")
-        if not payload["plugins"]:
-            del payload["plugins"]
+        for key in OPTIONAL_EMPTY:
+            if not payload[key]:
+                del payload[key]
         return payload
 
     @property
@@ -163,8 +175,9 @@ class RuntimeProfile(_Frozen):
         它变了才要重开宿主会话。本轮选择（选的知识库、@ 的文件与标签、撤掉的条件、技能的选中）不在这里：
         它们只在业务服务执行工具时从绑定读出来生效，知识库目录每轮随消息下发，宿主用不到。"""
         payload = self.model_dump(mode="json", include=set(HOST_FIELDS))
-        if not payload["plugins"]:
-            del payload["plugins"]  # 同 payload()：没有插件的对话宿主版本不变，不会因为升级全部重开一遍
+        for key in OPTIONAL_EMPTY:  # 同 payload()：没有插件的对话宿主版本不变，不会因为升级全部重开一遍
+            if not payload[key]:
+                del payload[key]
         payload["skills"] = [{key: value for key, value in skill.items() if key != "selected"}
                              for skill in payload["skills"]]
         return payload
@@ -173,6 +186,12 @@ class RuntimeProfile(_Frozen):
     def host_version(self) -> str:
         """宿主相关部分的版本：变了才释放并重开宿主会话，「本会话内不再询问」的审批授权也按它记。"""
         return content_version(self.host_payload())
+
+    @property
+    def skills_version(self) -> str:
+        """技能清单的版本（宿主部分里的技能那一项）：随开会话的合同交给宿主（kernel.v1 SessionSpec.skills_version）。云端技能变了
+        靠上面的重开会话换清单；设备上的对话没有宿主会话要重开，本机宿主每一轮对齐合同时看它变了就重取清单（新装的技能下一句起能用）。"""
+        return content_version({"skills": self.host_payload()["skills"]})
 
     def policy(self) -> SessionPolicy:
         """宿主侧策略：被拒的工具名。业务工具与全局工具都可以出现在这里（宿主按类分别收窄）。"""

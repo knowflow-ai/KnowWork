@@ -1,5 +1,5 @@
 /**
- * 路由表：使用端（对话、技能、个人设置）与管理后台（/admin）是两套外壳。
+ * 路由表：使用端（对话、技能、插件、个人设置）与管理后台（/admin）是两套外壳。
  * 管理后台只给空间 owner/admin（AdminLayout 里的 RequireAdmin），服务端仍逐个接口判定。
  */
 import { lazy, Suspense, type ReactNode } from 'react';
@@ -19,6 +19,7 @@ const OAuthConsentPage = lazy(() => import('../features/auth/OAuthConsentPage'))
 const EmbedPage = lazy(() => import('../features/embed/EmbedPage'));
 const SettingsPage = lazy(() => import('../features/settings/SettingsPage'));
 const MySkillsPage = lazy(() => import('../features/skills/SkillsPage'));
+const MyPluginsPage = lazy(() => import('../features/plugins/PluginsPage'));
 const SkillsPage = lazy(() => import('../features/admin/skills/SkillsPage'));
 const ChannelsPage = lazy(() => import('../features/admin/channels/ChannelsPage'));
 const MembersPage = lazy(() => import('../features/admin/members/MembersPage'));
@@ -88,6 +89,7 @@ export const buildRoutes = (): RouteObject[] => [
       { path: 'chat/:conversationId', element: page(<ChatPage />) },
       { path: 'settings', element: page(<SettingsPage />) },
       { path: 'skills', element: page(<MySkillsPage />) },
+      { path: 'plugins', element: page(<MyPluginsPage />) },
       ...slotItems('app.routes'),
       { path: '*', element: <Navigate to="/chat" replace /> },
     ],

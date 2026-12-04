@@ -14,6 +14,7 @@ from knowwork_server.conversations.service import ConversationService
 from knowwork_server.conversations.writer import BatchWriter
 from knowwork_server.kernel.contract import (
     KernelError,
+    PluginsUnavailable,
     QuestionAnswer,
     QuestionAnswerItem,
     SessionBusy,
@@ -178,6 +179,25 @@ async def test_answer_resumes_lost_session_then_answers(sessionmaker, conversati
     assert [s.resume for s in kernel.opened] == [True]
     assert order == [("rotate", 1)]
     assert [a[1] for a in kernel.answered] == ["call_1"]
+    await pump.close()
+
+
+async def test_plugin_ui_call_reopens_a_released_session_then_calls(sessionmaker, conversation_id):
+    """界面调插件的操作按对话执行（共享宿主里空间插件按会话装）：会话被空闲释放了，先按此刻的配置恢复打开再调；
+    这段会话里还没有这个插件（对话开着时才启用的）说清楚下一句起能用。"""
+    kernel = FakeKernel()
+    kernel.plugin_tool_effects = [SessionNotFound("session_not_found", "x", 404)]
+    service, pump = build(kernel, sessionmaker)
+    conversation = await service.get(conversation_id=conversation_id, workspace_id="default", user_id="dev-user")
+    result = await service.call_plugin_tool(conversation, "kw-desk", "desk_add", {"a": 1})
+    assert result.content == ({"type": "text", "text": "ok"},)
+    assert [s.resume for s in kernel.opened] == [True]
+    assert kernel.plugin_calls == [(conversation_id, "kw-desk", "desk_add", {"a": 1})]
+
+    kernel.plugin_tool_effects = [PluginsUnavailable("tool_unavailable", "这段对话里没有 desk_add", 404)]
+    with pytest.raises(PluginsUnavailable) as raised:
+        await service.call_plugin_tool(conversation, "kw-desk", "desk_add", {})
+    assert raised.value.code == "plugin_unavailable" and "发一句话后" in str(raised.value)
     await pump.close()
 
 

@@ -403,3 +403,5 @@ async def test_send_carries_extension_mentions_with_kind_and_label():
         {"type": "extension", "id": "p1", "name": "销售库", "kind": "data_source", "label": "数据源"},
         {"type": "skill", "id": "weekly-report", "name": "周报"}], "内置的不多带字段"
     await kernel.aclose()
+
+

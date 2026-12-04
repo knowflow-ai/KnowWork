@@ -235,6 +235,8 @@ export const RESOURCE_TYPES = [
   { value: 'skill', label: '技能' },
   { value: 'tool', label: '工具' },
   { value: 'knowledge_base', label: '知识库' },
+  // 空间插件（plugin:<插件编号>）：「使用」在插件的「给谁用」里定，这里授编辑（改共享数据）、管理（审批）
+  { value: 'plugin', label: '插件' },
 ] as const;
 
 /** org：组织架构的部门（目录同步来，全系统一份）；dept：本空间手工建的部门。 */

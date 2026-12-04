@@ -38,6 +38,7 @@ const ACTION_LABELS: Readonly<Record<string, string>> = {
   'plugin.upload_personal': '上传个人插件',
   'plugin.delete_personal': '删除个人插件',
   'plugin.submit': '提交个人插件给管理员',
+  'skill.install_personal': '上传个人技能',
 };
 
 export function actionLabel(action: string): string {

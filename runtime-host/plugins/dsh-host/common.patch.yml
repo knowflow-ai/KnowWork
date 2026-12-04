@@ -71,6 +71,13 @@
       name: '@knowwork/dsh-host/question-broker'
       config:
         timeoutMs: !!js Number(process.env.KNOWWORK_QUESTION_TIMEOUT_MS ?? 1800000)
+    # 上传插件用的两样（方案 tech-design-user-plugins）。插件数据（ctx.pluginData）存在业务服务，按「空间 + 人 + 插件」分开；
+    # 令牌从哪来随执行环境：共享宿主按这次调用所在会话的工具令牌（按调用人存），本机宿主按插件从主进程换（它的环境层接）
+    - id: knowwork-plugin-data
+      name: '@knowwork/dsh-host/plugin-data'
+    # 插件清单里只给界面的工具（确认、批准这类用户本人的操作）：模型调不动、配置档里的对模型藏起来，界面调用照常执行
+    - id: knowwork-plugin-app-only
+      name: '@knowwork/dsh-host/plugin-app-only'
 
 # 产品决定的停用（两种宿主的官方组合里都有这几项，理由和在哪执行无关，只写在这里一次）：
 # 模型一律经业务服务的模型网关（OpenAI 兼容），宿主不直连任何模型厂商

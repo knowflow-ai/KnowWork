@@ -1,7 +1,7 @@
 /**
  * 能力接入 → 插件，三页：
- * - 预置：随版本提供的插件，管理员给每个定档。关闭：谁都没有；全员启用：空间里的对话都带上，成员不能关；
- *   可选：成员在个人设置的「我的插件」里自己决定开不开；
+ * - 预置：随版本提供的插件，管理员给每个定档。关闭：谁都没有；全员启用：给了的人的对话都带上，成员不能关；
+ *   可选：给了的人在插件页（主菜单「插件」）里自己决定开不开。给谁用和空间插件同一套（资源授权的 plugin:<键>，只有使用一档）；
  * - 空间插件：管理员上传的插件包，定启用方式、给谁用、适用于（WorkspacePlugins）；
  * - 成员安装的：成员自己装的个人插件，和管控开关、禁用清单（MemberPlugins）。
  * 改完以后新开的对话和下一次恢复的对话生效。
@@ -18,6 +18,7 @@ import {
   listWorkspaceUploads,
   PLUGIN_MODES,
   setPluginMode,
+  updateBuiltinPlugin,
   type PluginMode,
   type WorkspacePlugin,
   type WorkspaceUploads,
@@ -29,15 +30,25 @@ import { Skeleton } from '../../../ui/Skeleton';
 import { toast } from '../../../ui/toastStore';
 import { Tabs } from '../../../ui/Tabs';
 import { AdminPage } from '../AdminPage';
+import { TieredUsersDialog, type TieredGrant } from '../grants/TieredUsersDialog';
+import { EVERYONE, usersText } from '../grants/users';
+import { useAction } from '../useAction';
 import { MemberPlugins } from './MemberPlugins';
 import { PluginDetail } from './PluginDetail';
 import { builtinDetailView } from './detailView';
 import { anyChecking, CHECKING_REFRESH_MS } from './labels';
-import { builtinKey, uploadsKey } from './queries';
+import { builtinKey, pendingOf, uploadsKey } from './queries';
 import { WorkspacePlugins } from './WorkspacePlugins';
 
 const keyOf = builtinKey;
-export const MY_PLUGINS = '/settings?tab=plugins';
+/** 预置插件只有使用一档（官方插件不用插件数据，编辑、管理在它上面没有意义） */
+const BUILTIN_TIERS = { use: '使用' } as const;
+
+/** 给了谁：没收窄是全体成员 */
+const audienceOf = (plugin: WorkspacePlugin) =>
+  plugin.narrowed ? plugin.grants.map((grant) => grant.subject) : [EVERYONE];
+/** 成员自己开关插件的地方：主菜单的插件页（原来是个人设置的「我的插件」） */
+export const MY_PLUGINS = '/plugins';
 
 function PluginRow({ plugin }: { readonly plugin: WorkspacePlugin }) {
   const client = useQueryClient();
@@ -53,13 +64,19 @@ function PluginRow({ plugin }: { readonly plugin: WorkspacePlugin }) {
     onError: (error) => toast.error(readableError(error, '没能保存，请稍后重试')),
   });
   const [viewing, setViewing] = useState(false);
+  const [sharing, setSharing] = useState(false);
+  const share = useAction((grants: readonly TieredGrant[]) => updateBuiltinPlugin(plugin.key, { grants }), {
+    invalidate: [key],
+    success: '已保存，新开的对话生效',
+    failure: '没能保存，请稍后重试',
+  });
   const mode = change.isPending && change.variables ? change.variables : plugin.mode;
   const description =
     mode === 'optional' ? (
       <>
         {plugin.description}。成员（包括你自己）要在
         <Link className="kw-link" to={MY_PLUGINS}>
-          个人设置的「我的插件」
+          插件页
         </Link>
         里打开，新开的对话才有
       </>
@@ -72,8 +89,17 @@ function PluginRow({ plugin }: { readonly plugin: WorkspacePlugin }) {
         <Button color="secondary" variant="ghost" size="sm" onClick={() => setViewing(true)}>
           详情
         </Button>
-        <SegmentedControl
+        <Button
+          color="secondary"
+          variant="ghost"
+          size="sm"
           aria-label={`${plugin.name}给谁用`}
+          onClick={() => setSharing(true)}
+        >
+          给谁用：{usersText(audienceOf(plugin))}
+        </Button>
+        <SegmentedControl
+          aria-label={`${plugin.name}的启用方式`}
           size="sm"
           value={mode}
           onChange={(mode) => change.mutate(mode as PluginMode)}
@@ -93,8 +119,19 @@ function PluginRow({ plugin }: { readonly plugin: WorkspacePlugin }) {
               label: '启用方式',
               value: PLUGIN_MODES.find((item) => item.value === mode)?.label ?? mode,
             },
+            { key: 'users', label: '给谁用', value: usersText(audienceOf(plugin)) },
           ])}
           onClose={() => setViewing(false)}
+        />
+      ) : null}
+      {sharing ? (
+        <TieredUsersDialog
+          title={`「${plugin.name}」给谁用`}
+          initial={plugin.narrowed ? plugin.grants : [{ subject: EVERYONE, action: 'use' }]}
+          tiers={BUILTIN_TIERS}
+          pending={share.pending}
+          onSave={(grants) => share.run(grants)}
+          onClose={() => setSharing(false)}
         />
       ) : null}
     </SettingRow>
@@ -109,7 +146,7 @@ function Builtin() {
   return (
     <>
       <p className="kw-detail-note">
-        随版本提供、我们审过的插件。全员启用的每段对话都带上；可选的由成员在个人设置里自己开关。
+        随版本提供、我们审过的插件。全员启用的，给了的人每段对话都带上；可选的，给了的人在插件页里自己开关。给谁用默认是全体成员。
       </p>
       <SettingList>
         {plugins.data.map((plugin) => (
@@ -146,6 +183,7 @@ export default function PluginsPage() {
   // 等试装结果的定时刷新不显示表格的加载状态，不然每两秒闪一下
   const polling = anyChecking(uploads.data?.plugins) || anyChecking(uploads.data?.memberPlugins);
   const members = uploads.data?.memberPlugins ?? [];
+  const pending = pendingOf(members);
   const uploaded = (children: (data: WorkspaceUploads) => ReactNode) => {
     if (uploads.isPending) return <Skeleton rows={4} />;
     if (uploads.isError) return <LoadProblem error={uploads.error} />;
@@ -161,18 +199,24 @@ export default function PluginsPage() {
           plugins={data.plugins}
           loading={uploads.isFetching && !polling}
           cloudAvailable={data.cloudAvailable}
+          uiNetwork={data.uiNetwork}
         />
       )),
     },
     {
       key: 'members',
-      label: members.length > 0 ? `成员安装的（${members.length}）` : '成员安装的',
+      label:
+        pending > 0
+          ? `成员安装的（${pending} 个待处理）`
+          : members.length > 0
+            ? `成员安装的（${members.length}）`
+            : '成员安装的',
       children: uploaded((data) => (
         <MemberPlugins
           plugins={data.memberPlugins}
           settings={data.settings}
           loading={uploads.isFetching && !polling}
-          cloudAvailable={data.cloudAvailable}
+          uiNetwork={data.uiNetwork}
         />
       )),
     },

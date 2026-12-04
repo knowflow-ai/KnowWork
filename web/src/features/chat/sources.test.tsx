@@ -17,6 +17,8 @@ vi.mock('../preview/PdfView', () => ({
 afterEach(() => vi.unstubAllGlobals());
 
 const started = vi.fn(async (text: string) => ({ id: 'x1', firstMessage: { text } }));
+// 新对话交给来源的整份输入（看带没带会话预设）
+const startedWith = vi.fn();
 const sent = vi.fn(async () => undefined);
 const stopped = vi.fn(async () => undefined);
 const decided = vi.fn(async () => undefined);
@@ -52,6 +54,10 @@ const copyFile = vi.fn<NonNullable<ConversationFiles['workingCopy']>>(async (_id
   'path' in source ? (source.path.split('/').pop() ?? source.path) : null,
 );
 let blocked = false;
+// 新对话页要不要备空白对话（来源的 useDraft）：默认不备，备的用例打开
+let drafts = false;
+// useDraft 每次被调时的 active（只有选中、能发的那个来源为真）
+const draftAsked = vi.fn();
 // 能不能在这里继续：null 能，字符串是不能的原因，ApiError 是问不到（例如本机执行环境没起来）
 let here: string | null | Error = null;
 
@@ -74,8 +80,15 @@ const OTHER: ConversationSource = {
       <Folder /> 选好的文件夹
     </span>
   ),
-  start: ({ text }) => started(text),
+  start: (input) => {
+    startedWith(input);
+    return started(input.text);
+  },
   useBlocker: () => (blocked ? '先选好再说' : null),
+  useDraft: (active) => {
+    draftAsked(active);
+    return drafts && active ? 'd1' : null;
+  },
   actions: {
     check: async () => {
       if (here instanceof Error) throw here;
@@ -175,6 +188,38 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
     await userEvent.type(screen.getByRole('textbox', { name: '消息' }), '{Enter}');
     await waitFor(() => expect(started).toHaveBeenCalledWith('整理一下'));
     expect(await screen.findByText('会话页')).toBeInTheDocument();
+  });
+
+  it('来源备空白对话（照官方新会话先有会话）：选中、能发时才备；新对话页右上角有「文件」，开始时带上它', async () => {
+    drafts = true;
+    // 宽窗口：文件面板在右边一栏（窄窗口是盖住对话的抽屉）
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('min-width'),
+      addEventListener: () => undefined,
+      removeEventListener: () => undefined,
+    }));
+    try {
+      server();
+      renderWithApp(<ChatPage />, {
+        route: '/chat',
+        path: '/chat',
+        extraRoutes: { '/chat/:conversationId': <div>会话页</div> },
+      });
+      await screen.findByRole('textbox', { name: '消息' });
+      expect(draftAsked).toHaveBeenLastCalledWith(false);
+      expect(screen.queryByRole('button', { name: '文件' })).not.toBeInTheDocument();
+      await chooseElsewhere();
+      await userEvent.click(await screen.findByRole('button', { name: '文件' }));
+      const files = await screen.findByRole('region', { name: '文件' });
+      expect(await within(files).findByRole('button', { name: 'notes.md' })).toBeInTheDocument();
+      expect(listFiles).toHaveBeenCalledWith('d1', '');
+      await userEvent.type(screen.getByRole('textbox', { name: '消息' }), '整理一下{Enter}');
+      await waitFor(() =>
+        expect(startedWith).toHaveBeenLastCalledWith(expect.objectContaining({ draft: 'd1' })),
+      );
+    } finally {
+      drafts = false;
+    }
   });
 
   it('别处用不了的输入能力：按钮照常摆着、置灰，回答方式固定为智能体', async () => {
@@ -545,5 +590,37 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       expect(within(sheet).getByRole('button', { name: /下载/ })).toBeInTheDocument();
       expect(within(sheet).queryByRole('button', { name: '打开' })).not.toBeInTheDocument();
     });
+  });
+});
+
+describe('会话预设按在哪执行判断（例如创造模式：云端看能不能装给云端，本机看能不能装给本机）', () => {
+  it('扩展的 available 收「在不在业务服务上执行」；换到别处能用就选上，建对话时把预设交给那个来源', async () => {
+    const asked: boolean[] = [];
+    register('chat.presets', {
+      key: 'kw-elsewhere-mode',
+      label: '别处的模式',
+      placeholder: '想在别处做个什么',
+      available: async (server: boolean) => {
+        asked.push(server);
+        return !server;
+      },
+    });
+    server();
+    renderWithApp(<ChatPage />, {
+      route: '/chat',
+      path: '/chat',
+      state: { text: '帮我做一个插件：', preset: 'kw-elsewhere-mode' },
+      extraRoutes: { '/chat/:conversationId': <div>会话页</div> },
+    });
+    const box = await screen.findByRole('textbox', { name: '消息' });
+    await waitFor(() => expect(asked).toContain(true));
+    expect(box).not.toHaveAttribute('placeholder', '想在别处做个什么');
+    await chooseElsewhere();
+    await waitFor(() => expect(asked).toContain(false));
+    // 选上了：占位换成它的（这个替身来源把回答方式固定成智能体，下拉显示的是固定的那个）
+    await waitFor(() => expect(box).toHaveAttribute('placeholder', '想在别处做个什么'));
+    await userEvent.type(box, '{Enter}');
+    await waitFor(() => expect(startedWith).toHaveBeenCalled());
+    expect(startedWith.mock.calls.at(-1)?.[0]).toMatchObject({ preset: 'kw-elsewhere-mode' });
   });
 });

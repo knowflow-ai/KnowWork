@@ -325,6 +325,41 @@ describe('Composer', () => {
     expect(screen.getByText('回答可能有误，重要结论请点开出处核对')).toBeInTheDocument();
   });
 
+  it('文件面板「添加到对话」交来的：插在光标处、保留前后的字、不发', async () => {
+    const onSend = vi.fn(async () => undefined);
+    renderWithApp(<Composer running={false} onSend={onSend} conversationId="c_1" />);
+    const input = screen.getByRole<HTMLTextAreaElement>('textbox');
+    await userEvent.type(input, '对比一下和');
+    input.setSelectionRange(2, 2);
+    act(() => useComposerInbox.getState().insert('c_1', '@a.csv'));
+    await waitFor(() => expect(input).toHaveValue('对比 @a.csv 一下和'));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(useComposerInbox.getState().request).toBeNull();
+  });
+
+  it('来源给了 pickFiles（本机对话）：「+」是选本机文件，选中的写成 @路径插进来，不当附件', async () => {
+    const pickFiles = vi.fn(async () => ({
+      mentions: ['@数据/a.csv', '@"/home/li/桌面/b c.pdf"'],
+      skipped: [],
+    }));
+    renderWithApp(
+      <Composer
+        running={false}
+        onSend={vi.fn(async () => undefined)}
+        conversationId="c_1"
+        limits={{ attachments: { tip: '本机对话直接用这台电脑上的文件', blocked: '本机对话不能带附件' } }}
+        pickFiles={pickFiles}
+      />,
+    );
+    const plus = screen.getByRole('button', { name: '添加文件' });
+    expect(plus).toBeEnabled();
+    await userEvent.click(plus);
+    await waitFor(() =>
+      expect(screen.getByRole('textbox')).toHaveValue('@数据/a.csv @"/home/li/桌面/b c.pdf" '),
+    );
+    expect(pickFiles).toHaveBeenCalledTimes(1);
+  });
+
   it('编辑器交来的一句：输入框空着就直接发；有草稿就接在后面等用户发；别的对话的不认', async () => {
     const onSend = vi.fn(async () => undefined);
     renderWithApp(<Composer running={false} onSend={onSend} conversationId="c_1" />);

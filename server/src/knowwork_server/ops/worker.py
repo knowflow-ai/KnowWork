@@ -33,6 +33,7 @@ from ..extensions.expiry import EXIT_LICENSE_ENDED, stop_when_license_ends
 from ..hosts.assembly import build_launcher
 from ..hosts.trial import PluginTrial
 from ..identity.directory_accounts import DirectoryAccounts
+from ..identity.lookup import identity_lookup
 from ..jobs import JobRunner, listen
 from ..jobs.gate import build_gate
 from ..jobs.heartbeat import Heartbeat
@@ -123,14 +124,15 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
     # 回合结束后判断知识库答上了没有，每个空间一小时一批（入队在 api 进程的 knowledge.search_log）
     AnswerChecker(scoped, models).register(runner)
     attachments.digest_job(models).register(runner)  # 长附件的导读：要调模型，模型客户端建好以后再接
-    if settings.plugin_hosts != "off":
-        # 开了个人专属宿主：上传的插件在这里试装（同一套启动器起一次性的宿主），api 进程上传时排任务
+    if settings.plugin_trial != "off":
+        # 开了试装：空间插件在这里试装（起一次性的宿主），api 进程上传时排任务
         launcher = build_launcher(settings, docker_engine=sandbox.engine if sandbox else None)
         TrialJob(scoped, plugin_store(settings), PluginTrial(launcher)).register(runner)
     context = WorkerContext(settings=settings, engine=engine, sessionmaker=scoped, runner=runner, stores=stores,
                             sandbox=session_sandbox, models=models, gate=gate, mineru=attachments.mineru,
                             stores_for=lambda namespace: namespaced_stores(settings, namespace),
                             access=AccessService(plain, mirror=False), accounts=DirectoryAccounts(plain),
+                            identities=identity_lookup(plain),
                             turns=BackgroundTurns(settings.internal_url,
                                                   background_signer(settings.master_key.get_secret_value()), http))
     extensions = _setup_extensions(extensions or installed_extensions(), context)

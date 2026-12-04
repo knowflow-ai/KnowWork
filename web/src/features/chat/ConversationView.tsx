@@ -2,6 +2,9 @@
  * 一个会话的视图：消息列表、运行详情与底部输入框。对话页（ChatPage）和嵌在别的页面里的会话（EmbeddedChat）共用；
  * 给了 answerMode 就按它发消息、不显示回答方式下拉。
  */
+import type { PluginTarget } from './hooks/fileTabs';
+import { rememberPluginConversation } from '../plugins/recent';
+import type { ChatPresetItem } from '../../slots/registry';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -25,7 +28,9 @@ import { MessageList } from './components/MessageList';
 import { selectFileNames, selectLastUserMessage, selectRunState } from './events/selectors';
 import { useConversation, type FirstMessage, type TurnExtras } from './hooks/useConversation';
 import { useDiscardedBack } from './hooks/useDiscardedBack';
-import { useFileLinks } from './hooks/useFileLinks';
+import { useFileLinks, type PaneViews } from './hooks/useFileLinks';
+import { PluginSurfaceContext, usePluginSurface } from '../plugin-ui/surface';
+import { pluginPaneView } from '../plugin-ui/paneView';
 import { useFollowLatest } from './hooks/useFollowLatest';
 import { useDraftsEditable } from './hooks/useDraftsEditable';
 import { PlaceLabel } from './components/PlaceSelect';
@@ -51,6 +56,8 @@ interface Props {
   /** 刚发出的第一条（新建会话的那一页带过来），回显之前先摆上 */
   readonly firstMessage?: FirstMessage;
   readonly answerMode?: AnswerMode;
+  /** 这段对话的会话预设（例如创造模式）：回答方式下拉里固定显示它，不能换 */
+  readonly preset?: ChatPresetItem;
   /** 输入框的占位文字；正在跑时照样提示「补充要求或下一条消息」 */
   readonly placeholder?: string;
   /** 输入框下面那行小字（见 Composer） */
@@ -76,6 +83,8 @@ interface Props {
   readonly initialDraft?: ComposerDraft;
   /** 进来就在编辑器里打开的附件（输入框里还没发出去的，暂存时给的 id） */
   readonly openOnArrival?: string;
+  /** 进来就在右边打开的插件界面（插件页的「打开」为它建好对话带过来） */
+  readonly pluginOnArrival?: PluginTarget;
 }
 
 /**
@@ -108,6 +117,7 @@ export function ConversationView({
   conversationId,
   firstMessage,
   answerMode,
+  preset,
   placeholder,
   footnote,
   onTurnEnd,
@@ -120,6 +130,7 @@ export function ConversationView({
   source = SERVER_SOURCE,
   initialDraft,
   openOnArrival,
+  pluginOnArrival,
 }: Props) {
   const server = source.server;
   const feedback = useFeedback(conversationId);
@@ -137,6 +148,11 @@ export function ConversationView({
     () => (sourceDrop ? (files: readonly File[]) => sourceDrop(files, conversationId) : undefined),
     [sourceDrop, conversationId],
   );
+  const sourcePick = source.pickFiles;
+  const pickFiles = useMemo(
+    () => (sourcePick ? () => sourcePick(conversationId) : undefined),
+    [sourcePick, conversationId],
+  );
   const continuing = useQuery({
     queryKey: ['conversations', conversationId, 'continue', source.id],
     queryFn: () => actions.check(conversationId),
@@ -148,30 +164,13 @@ export function ConversationView({
     : (continuing.data ?? null);
   // 回答里的文件链接：在业务服务上执行的直接读服务端；别处执行的，确认了这里能继续（别的电脑上看本机会话不行）才能点开
   const here = server || (continuing.isSuccess && continuing.data === null);
-  const fileLinks = useFileLinks(conversationId, here ? source.files : undefined);
-  // 输入框里还没发出去的附件：这里开着在线编辑才点得开，点了建副本、在编辑器里打开，不用先发一句话
-  const draftsEditable = useDraftsEditable(here ? source.files : undefined);
-  const openAttachment = fileLinks.opener?.openAttachment;
-  const onOpenDraft = useMemo(
-    () =>
-      draftsEditable && openAttachment
-        ? (attachmentId: string) => openAttachment({ attachmentId })
-        : undefined,
-    [draftsEditable, openAttachment],
-  );
-  // 新对话页为输入框里的附件建好对话带过来的：进来就打开，只打开一次
-  const arrivalOpened = useRef(false);
-  useEffect(() => {
-    if (openOnArrival === undefined || !openAttachment || arrivalOpened.current) return;
-    arrivalOpened.current = true;
-    openAttachment({ attachmentId: openOnArrival });
-  }, [openOnArrival, openAttachment]);
   // 消息区跟着最新的；往上翻了就不自动滚、给「回到最新」
   const { ref: scrollRef, atLatest, onScroll: onMessagesScroll, toLatest } = useFollowLatest();
+  // 带会话预设的对话（例如创造模式）按智能体答，不看全局选的回答方式
   const { state, connection, connectionMessage, send, cancel, decide, answer, runCommand } = useConversation(
     conversationId,
     firstMessage,
-    answerMode,
+    answerMode ?? (preset ? 'agent' : undefined),
     actions,
   );
   // / 命令：执行的一方能列能执行、这里能继续这段对话时才给输入框（来源给的，云端问业务服务、本机问桌面端）
@@ -287,6 +286,61 @@ export function ConversationView({
     },
     [answer],
   );
+  // 插件界面（features/plugin-ui）：这段对话能用哪些、调操作交给来源、对话里本插件的工具做完了右侧的界面刷新；
+  // 界面以用户的名义发的话照普通消息发，这里不能继续这段对话时不给
+  const pluginSend = useMemo(
+    () => (blocked === null ? (text: string) => onSend(text, 'followup', [], []) : undefined),
+    [blocked, onSend],
+  );
+  const pluginSurface = usePluginSurface(conversationId, actions, state, pluginSend, here);
+  const paneViews = useMemo<PaneViews>(
+    () => ({
+      view: (target) => pluginPaneView(pluginSurface, target),
+    }),
+    [pluginSurface],
+  );
+  const fileLinks = useFileLinks(conversationId, here ? source.files : undefined, paneViews);
+  // 插件界面在哪打开：回答下方那行的「打开」、输入框「+」里的插件都走这里（宽屏右侧标签，窄屏抽屉）
+  const openPlugin = fileLinks.openPlugin;
+  const surface = useMemo(
+    () =>
+      pluginSurface && openPlugin
+        ? {
+            ...pluginSurface,
+            open: (target: PluginTarget) => {
+              // 记下这个插件最近在这段对话里打开过：插件页的「打开」先回到这里
+              rememberPluginConversation(target.plugin, conversationId);
+              openPlugin(target);
+            },
+          }
+        : pluginSurface,
+    [pluginSurface, openPlugin, conversationId],
+  );
+  // 输入框里还没发出去的附件：这里开着在线编辑才点得开，点了建副本、在编辑器里打开，不用先发一句话
+  const draftsEditable = useDraftsEditable(here ? source.files : undefined);
+  const openAttachment = fileLinks.opener?.openAttachment;
+  const onOpenDraft = useMemo(
+    () =>
+      draftsEditable && openAttachment
+        ? (attachmentId: string) => openAttachment({ attachmentId })
+        : undefined,
+    [draftsEditable, openAttachment],
+  );
+  // 新对话页为输入框里的附件建好对话带过来的：进来就打开，只打开一次
+  const arrivalOpened = useRef(false);
+  useEffect(() => {
+    if (openOnArrival === undefined || !openAttachment || arrivalOpened.current) return;
+    arrivalOpened.current = true;
+    openAttachment({ attachmentId: openOnArrival });
+  }, [openOnArrival, openAttachment]);
+  // 插件页「打开」建好对话带过来的：插件界面清单到了、这个插件在里面就打开，只打开一次
+  const pluginOpened = useRef(false);
+  useEffect(() => {
+    if (!pluginOnArrival || pluginOpened.current || !surface?.open) return;
+    if (!surface.plugins.some((plugin) => plugin.id === pluginOnArrival.plugin)) return;
+    pluginOpened.current = true;
+    surface.open(pluginOnArrival);
+  }, [pluginOnArrival, surface]);
 
   const empty = connection === 'connected' && !running && selectLastUserMessage(state) === undefined;
   const ask = (text: string) => void onSend(text, 'followup', [], []);
@@ -308,21 +362,23 @@ export function ConversationView({
         <div className="kw-chat-scroll" ref={scrollRef} onScroll={onMessagesScroll}>
           <ConnectionNotice state={connection} message={connectionMessage} />
           {opening ? intro(ask) : null}
-          <FileLinks opener={fileLinks.opener}>
-            <MessageList
-              state={state}
-              onDecide={onDecide}
-              rememberable={actions.remembersApprovals === true}
-              onAnswer={onAnswer}
-              // 这里不能继续这段对话（在别的电脑上执行）：只能看，不给重新回答
-              onRegenerate={blocked === null ? onRegenerate : undefined}
-              onDropConditions={blocked === null ? onDropConditions : undefined}
-              onInspect={canInspect ? onInspect : undefined}
-              feedback={feedback}
-              onAsk={ask}
-              follow={atLatest}
-            />
-          </FileLinks>
+          <PluginSurfaceContext.Provider value={surface}>
+            <FileLinks opener={fileLinks.opener}>
+              <MessageList
+                state={state}
+                onDecide={onDecide}
+                rememberable={actions.remembersApprovals === true}
+                onAnswer={onAnswer}
+                // 这里不能继续这段对话（在别的电脑上执行）：只能看，不给重新回答
+                onRegenerate={blocked === null ? onRegenerate : undefined}
+                onDropConditions={blocked === null ? onDropConditions : undefined}
+                onInspect={canInspect ? onInspect : undefined}
+                feedback={feedback}
+                onAsk={ask}
+                follow={atLatest}
+              />
+            </FileLinks>
+          </PluginSurfaceContext.Provider>
         </div>
         {fileLinks.preview}
         {inspecting !== undefined ? (
@@ -354,6 +410,8 @@ export function ConversationView({
             disabled={connection === 'failed' || blocked !== null}
             answerMode={answerMode}
             limits={source.limits}
+            {...(preset ? { preset: { items: [preset], value: preset.key } } : {})}
+            {...(surface ? { plugins: surface } : {})}
             below={
               server ? undefined : (
                 <div className="kw-place-row">
@@ -370,6 +428,7 @@ export function ConversationView({
             mentionScope={scoped ? { conversationId } : undefined}
             fileReferences={references}
             dropFiles={blocked === null ? dropFiles : undefined}
+            pickFiles={blocked === null ? pickFiles : undefined}
             commands={commands}
             onAttach={onAttach}
             chooseModel={chooseModel}

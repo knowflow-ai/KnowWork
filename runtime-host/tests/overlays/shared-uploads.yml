@@ -1,0 +1,5 @@
+# 只在测试时叠加：共享宿主运行中装的空间插件，没人用的立刻收（实际部署默认 30 分钟），每 300 毫秒看一次
+- id: knowwork-http-host
+  config:
+    uploadsIdleMs: 0
+    uploadsSweepMs: 300

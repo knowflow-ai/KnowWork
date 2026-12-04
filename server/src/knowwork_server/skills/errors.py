@@ -36,6 +36,13 @@ class SkillForbidden(SkillError):
         super().__init__("forbidden", message)
 
 
+class SkillFilesTooLarge(SkillError):
+    status = 413
+
+    def __init__(self, message: str = "技能的附带文件太大，加载时不能交给执行环境") -> None:
+        super().__init__("files_too_large", message)
+
+
 class SkillConflict(SkillError):
     status = 409
 

@@ -1,10 +1,10 @@
 /**
- * 我的技能的行操作：详情 · 启用/停用，更多里是上传新版本、提交到空间、撤回提交、删除。
+ * 我的技能卡片右下角的操作：能提交时露出「提交到空间」，「…」里是上传新版本、撤回提交、删除（详情点名字、启用停用是右上角开关）。
  * 提交时可以附一句话给审核的管理员。
  */
 import { useRef, useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { ChevronDown } from '@openai/apps-sdk-ui/components/Icon';
+import { DotsHorizontal } from '@openai/apps-sdk-ui/components/Icon';
 import { Menu } from '@openai/apps-sdk-ui/components/Menu';
 import { Textarea } from '@openai/apps-sdk-ui/components/Textarea';
 import type { Skill } from '../../api/skills';
@@ -50,12 +50,7 @@ function SubmitDialog({ skill, onClose }: { readonly skill: Skill; readonly onCl
   );
 }
 
-interface Props {
-  readonly skill: Skill;
-  readonly onDetail: () => void;
-}
-
-export function MySkillActions({ skill, onDetail }: Props) {
+export function MySkillActions({ skill }: { readonly skill: Skill }) {
   const actions = useMySkillActions();
   const picker = useRef<ZipPickerHandle>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -71,29 +66,26 @@ export function MySkillActions({ skill, onDetail }: Props) {
     if (ok) await actions.remove.run(skill);
   };
   return (
-    <span className="kw-row-actions">
-      <Button color="secondary" variant="ghost" size="sm" onClick={onDetail}>
-        详情
-      </Button>
-      <Button
-        color="secondary"
-        variant="ghost"
-        size="sm"
-        loading={actions.toggle.pending}
-        onClick={() => void actions.toggle.run({ skill, enabled: !skill.enabled })}
-      >
-        {skill.enabled ? '停用' : '启用'}
-      </Button>
+    <>
+      {canSubmit(skill) ? (
+        <Button color="secondary" variant="outline" size="sm" onClick={() => setSubmitting(true)}>
+          提交到空间
+        </Button>
+      ) : null}
       <Menu>
         <Menu.Trigger>
-          <Button color="secondary" variant="ghost" size="sm">
-            更多
-            <ChevronDown />
+          <Button
+            color="secondary"
+            variant="ghost"
+            size="sm"
+            uniform
+            aria-label={`「${skill.name}」的更多操作`}
+          >
+            <DotsHorizontal />
           </Button>
         </Menu.Trigger>
         <Menu.Content align="end" minWidth={140}>
           <Menu.Item onSelect={() => picker.current?.open()}>上传新版本</Menu.Item>
-          {canSubmit(skill) ? <Menu.Item onSelect={() => setSubmitting(true)}>提交到空间</Menu.Item> : null}
           {hasPending(skill) ? (
             <Menu.Item onSelect={() => void actions.withdraw.run(skill)}>撤回提交</Menu.Item>
           ) : null}
@@ -104,6 +96,6 @@ export function MySkillActions({ skill, onDetail }: Props) {
       </Menu>
       <ZipPicker ref={picker} onPick={(file) => void actions.replace.run({ skill, file })} />
       {submitting ? <SubmitDialog skill={skill} onClose={() => setSubmitting(false)} /> : null}
-    </span>
+    </>
   );
 }

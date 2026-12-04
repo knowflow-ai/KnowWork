@@ -20,42 +20,6 @@ export function finishWith(ending) {
   return { type: 'finish', reason: { kind: 'error', failure: { code: ending.code, message: ending.message } } }
 }
 
-/**
- * 模型网关替个人专属宿主查到的（业务服务 gateway/content_guard.py，那边的 BLOCKED、UNAVAILABLE 两个开头，改了两边一起改）：
- * 官方适配器把它当成这次调用失败，失败文字是「开头: 阻断提示」，HTTP 错误时被包成「状态: {"message": ...}」。
- * 认出来就换成和这里拦下时一样的结束，员工看到的是同一句话。
- */
-const GATEWAY_ENDINGS = [['knowwork-content-blocked', 'CONTENT_BLOCKED'], ['knowwork-check-unavailable', 'CHECK_UNAVAILABLE']]
-
-/** @returns {Ending | undefined} */
-export function gatewayEnding(text) {
-  if (typeof text !== 'string') return undefined
-  let found = text
-  const brace = text.indexOf('{')
-  if (brace >= 0) {
-    try {
-      const body = JSON.parse(text.slice(brace))
-      if (typeof body?.message === 'string') found = body.message
-    } catch {
-      // 不是包起来的 JSON，就按原文认
-    }
-  }
-  for (const [marker, code] of GATEWAY_ENDINGS) {
-    const at = found.indexOf(`${marker}:`)
-    if (at >= 0) return { code, message: found.slice(at + marker.length + 1).trim() }
-  }
-  return undefined
-}
-
-/** 包住官方的输出流：网关拦下的那种失败换成我们的结束原因，别的原样放 */
-export async function* gatewayEndings(source) {
-  for await (const chunk of source) {
-    const failure = chunk?.type === 'finish' && chunk.reason?.kind === 'error' ? chunk.reason.failure : undefined
-    const ending = gatewayEnding(failure?.message)
-    yield ending === undefined ? chunk : finishWith(ending)
-  }
-}
-
 /** 工具参数里要查的文字：解开 JSON，取全部的键和字符串值（转义过的中文解开后才查得到）；解不开就查原文 */
 export function argumentTexts(raw) {
   if (typeof raw !== 'string' || raw.length === 0) return []

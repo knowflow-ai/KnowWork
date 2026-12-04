@@ -1,7 +1,7 @@
 {
   "name": "@knowwork/web",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -13,9 +13,14 @@
     "test:coverage": "vitest run --coverage"
   },
   "dependencies": {
+    "@ant-design/icons": "5.6.1",
+    "@ant-design/pro-components": "2.8.10",
+    "@ant-design/v5-patch-for-react-19": "1.0.3",
     "@openai/apps-sdk-ui": "0.2.2",
     "@tanstack/react-query": "^5.104.4",
+    "antd": "5.29.3",
     "cytoscape": "^3.34.4",
+    "dayjs": "1.11.23",
     "docx-preview": "^0.4.1",
     "dompurify": "^3.4.17",
     "echarts": "^6.1.0",
@@ -27,6 +32,7 @@
     "react-markdown": "^10.1.0",
     "react-router": "^7.18.4",
     "remark-gfm": "^4.0.1",
+    "sucrase": "3.35.0",
     "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz",
     "zustand": "^5.0.15"
   },

@@ -109,6 +109,8 @@ def conversation_view(conversation: Conversation) -> dict:
     return {"id": conversation.id, "title": conversation.title,
             # 从哪来：IM 机器人认人时私聊的会话为平台名（wecom 等），前端打来源标记；网页上开的为空
             "source": getattr(conversation, "source", "") or "",
+            # 会话预设（例如造插件的创造模式）：对话头上标出来；普通对话为空
+            "preset": getattr(conversation, "preset", "") or "",
             "createdAt": conversation.created_at.isoformat() if conversation.created_at else None,
             "updatedAt": conversation.updated_at.isoformat() if conversation.updated_at else None}
 
@@ -180,6 +182,8 @@ class CreateConversation(BaseModel):
     first_turn: TurnChoice | None = None
     # 要挂的东西（可选，例如专家）：建出来就挂上，之后按它的范围与身份来；挂不上不建
     scope: ScopeClaimBody | None = None
+    # 会话预设（可选，例如造插件的创造模式，宿主的环境层登记）：新开时定、之后不改；宿主不认识就建不出来
+    preset: str = Field(default="", pattern=r"^([a-z][a-z0-9-]{0,47})?$")
 
 
 def scope_rejected(error: ScopeRejected) -> HTTPException:
@@ -264,15 +268,11 @@ def upstream_error(error: Exception, action: str) -> HTTPException:
     if isinstance(error, SessionNotFound):
         return HTTPException(status_code=404, detail={"code": "session_not_running", "message": "会话当前没有在运行"})
     code = error.code if isinstance(error, KernelError) else "host_unreachable"
-    if code == PLUGIN_HOST_UNAVAILABLE:
-        # 这个人的插件运行环境满了或没起来（个人专属宿主）：原因是写给用户看的，直接带出去
-        return HTTPException(status_code=503, detail={"code": code, "message": str(error)})
     log.warning("%s failed: %s %s", action, type(error).__name__, code)
     return HTTPException(status_code=502, detail={"code": "runtime_unavailable", "message": "运行时暂时不可用，请稍后重试"})
 
 
 HOST_ERRORS = (KernelError, httpx.HTTPError, OSError)
-PLUGIN_HOST_UNAVAILABLE = "plugin_host_unavailable"  # 内核合同的错误码：个人专属宿主建不出来
 CREDENTIAL_ERRORS = (ToolAccessRevoked, ToolCredentialUnavailable, ProfileUnavailable)
 
 
@@ -361,6 +361,8 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
                 raise HTTPException(status_code=403, detail="网页嵌入没有打开")
             if body.scope is not None:  # 嵌入页的范围由渠道定，访客不能自己挂
                 raise HTTPException(status_code=403, detail="网页嵌入不能另挂范围")
+            if body.preset:  # 嵌入页的访客不造插件
+                raise HTTPException(status_code=403, detail="网页嵌入不能选会话预设")
             try:
                 await embedded.admit_new(who, client_ip(request))
             except Throttled as error:
@@ -372,7 +374,8 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
                                                 answer_mode=body.first_turn.answer_mode if body.first_turn else None,
                                                 channel_id=who.channel_id,
                                                 source=EMBED_SOURCE if who.channel_id else "",
-                                                scope=body.scope.claim() if body.scope else None)
+                                                scope=body.scope.claim() if body.scope else None,
+                                                preset=body.preset)
         except ScopeRejected as error:
             raise scope_rejected(error) from error
         except CREDENTIAL_ERRORS as error:
@@ -381,7 +384,7 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             raise upstream_error(error, "create conversation") from error
         if who.channel_id is not None:
             await embedded.started(who, conversation.id)
-        return {"id": conversation.id, "title": conversation.title}
+        return {"id": conversation.id, "title": conversation.title, "preset": conversation.preset}
 
     @router.get("")
     async def list_conversations(who: Who, limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 30,

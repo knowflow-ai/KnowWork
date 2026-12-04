@@ -45,7 +45,7 @@ env:
   MIRRORS: >-
     docker.io/library/postgres:17.6-alpine=postgres:17.6-alpine
     docker.io/library/redis:7.4.2-alpine=redis:7.4.2-alpine
-    docker.io/rustfs/rustfs:1.0.0-beta.7=rustfs-rustfs:1.0.0-beta.7
+    docker.io/rustfs/rustfs:1.0.7=rustfs-rustfs:1.0.7
   # 每个镜像的构建输入：Dockerfile 复制进去的路径，加上 .dockerignore。改 Dockerfile 的 COPY 时同步改这里
   IMAGE_INPUTS: |
     server=.dockerignore deploy/docker/server.Dockerfile server/pyproject.toml server/uv.lock server/src

@@ -101,7 +101,7 @@ class AuditMiddleware:
         detail = {"method": method, "route": route, **_query_detail(scope, spec.query_detail), **note.detail}
         client = scope.get("client")
         return AuditEvent(
-            workspace_id=self.workspace_of(params) or self.default_workspace_id, actor_type="human",
+            workspace_id=self.workspace_of(params) or note.workspace_id or self.default_workspace_id, actor_type="human",
             actor_id=actor_id, credential_type=credential_type, credential_id=credential_id,
             action=note.action or spec.action, resource_type=note.resource_type or spec.resource_type,
             resource_id=note.resource_id or (params.get(spec.id_param) if spec.id_param else None),

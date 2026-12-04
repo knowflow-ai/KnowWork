@@ -4,11 +4,12 @@
  * 宿主插件回调业务服务统一走 `/internal/extensions/{plugin}/{operation}`，这里是 `skills` 的两个操作：
  * - `GET /catalog`：本会话可用技能清单（已发布版本），每项带 allowedTools / completionTools / unlocks；
  *   bundledOff 是本空间停用了的自带技能名字（bundled-skills 不给这个会话注册它们）；
- * - `GET /content?name=&digest=`：一个技能的 SKILL.md 正文。
+ * - `GET /content?name=&digest=`：一个技能的 SKILL.md 正文；
+ * - `GET /files?name=&digest=`：一个技能 SKILL.md 以外的附带文件（脚本、参考资料、模板），加载时落到执行环境（skill-files.mjs）。
  * 令牌是业务服务签发的受众 skills 短期令牌，宿主只转交不解读。
  *
  * 业务服务返回的内容按不可信输入校验；正文按清单里的 contentDigest 做 SHA-256 校验，不符就不交给模型。
- * 清单按根会话只拉一次（ensureCatalog 记住进行中的请求），工具桥、技能提供方、技能门读同一份。
+ * 清单按根会话拉一次（ensureCatalog 记住进行中的请求），工具桥、技能提供方、技能门读同一份；清单变了（staleCatalog）下次重拉。
  */
 
 import { createHash } from 'node:crypto'
@@ -21,6 +22,11 @@ const MAX_TOOLS = 64
 const MAX_DESCRIPTION = 2000
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 const TIMEOUT_MS = 10_000
+// 附带文件：业务服务那边合计不超过 50MB（解开后），base64 以后再大三分之一
+const MAX_FILES_RESPONSE_BYTES = 72 * 1024 * 1024
+const FILES_TIMEOUT_MS = 60_000
+const MAX_FILES = 1000
+const MAX_FILE_PATH = 512
 
 /** 业务服务拒绝、不可达或返回了不合格的内容。message 可以给模型看，不含内部细节。 */
 export class SkillCatalogError extends Error {}
@@ -47,6 +53,8 @@ function toolsOf(value, field, name) {
  * @property {boolean} modelInvocable
  * @property {boolean} userInvocable
  * @property {string} scope
+ * @property {boolean} resources 除了 SKILL.md 还有附带文件，加载时落到执行环境
+ * @property {boolean} scripts 带脚本，加载时在正文末尾追加「脚本的环境」
  */
 
 /** @returns {CatalogSkill} */
@@ -68,7 +76,36 @@ function skillOf(raw) {
     modelInvocable: raw.modelInvocable !== false,
     userInvocable: raw.userInvocable !== false,
     scope: typeof scope === 'string' ? scope.slice(0, 32) : 'workspace',
+    // 旧的业务服务不给这两项：当作只有说明
+    resources: raw.resources === true,
+    scripts: raw.scripts === true,
   })
+}
+
+/** 附带文件的相对路径：不许绝对路径、反斜杠、空段、`.`、`..`（业务服务上传时查过，这里再挡一道） */
+function safeRelative(path) {
+  if (typeof path !== 'string' || path.length === 0 || path.length > MAX_FILE_PATH || path.includes('\\') || path.includes('\0')) return false
+  if (path.startsWith('/')) return false
+  return path.split('/').every(part => part.length > 0 && part !== '.' && part !== '..')
+}
+
+/**
+ * 校验业务服务给的附带文件：路径安全、不重复、内容按随附的 SHA-256 核对。SKILL.md 不在里面（正文另取、另校验）。
+ * @returns {readonly { path: string, content: Buffer }[]}
+ */
+export function filesOf(body, name) {
+  const list = body?.files
+  if (!Array.isArray(list) || list.length > MAX_FILES) throw new SkillCatalogError(`技能 ${name} 的附带文件格式错误或数量超限`)
+  const seen = new Set()
+  return Object.freeze(list.map((item) => {
+    const { path, sha256: digest, content } = item ?? {}
+    if (!safeRelative(path) || path === 'SKILL.md' || seen.has(path)) throw new SkillCatalogError(`技能 ${name} 的附带文件路径不对`)
+    if (!DIGEST.test(digest ?? '') || typeof content !== 'string') throw new SkillCatalogError(`技能 ${name} 的附带文件格式错误`)
+    seen.add(path)
+    const bytes = Buffer.from(content, 'base64')
+    if (createHash('sha256').update(bytes).digest('hex') !== digest) throw new SkillCatalogError(`技能 ${name} 的附带文件 ${path} 校验失败`)
+    return Object.freeze({ path, content: bytes })
+  }))
 }
 
 /** 校验整张清单：数量上限、名称唯一、一个专业工具只属于一个技能。 */
@@ -96,9 +133,9 @@ export function bundledOffOf(body) {
   return Object.freeze([...new Set(list)])
 }
 
-async function readBody(response) {
+async function readBody(response, maxBytes = MAX_RESPONSE_BYTES) {
   const text = await response.text()
-  if (Buffer.byteLength(text) > MAX_RESPONSE_BYTES) throw new SkillCatalogError('业务服务响应过大')
+  if (Buffer.byteLength(text) > maxBytes) throw new SkillCatalogError('业务服务响应过大')
   try {
     return text.length === 0 ? {} : JSON.parse(text)
   } catch {
@@ -109,19 +146,19 @@ async function readBody(response) {
 export function createSkillClient({ baseUrl }) {
   const root = baseUrl.replace(/\/+$/, '')
 
-  async function get(path, token, signal, payload) {
+  async function get(path, token, signal, payload, { maxBytes = MAX_RESPONSE_BYTES, timeoutMs = TIMEOUT_MS } = {}) {
     let response
     try {
       response = await fetch(`${root}${path}`, {
         ...(payload === undefined ? {} : { method: 'POST', body: JSON.stringify(payload) }),
         headers: { authorization: `Bearer ${token}`, ...(payload === undefined ? {} : { 'content-type': 'application/json' }) },
-        signal: signal === undefined ? AbortSignal.timeout(TIMEOUT_MS) : AbortSignal.any([signal, AbortSignal.timeout(TIMEOUT_MS)]),
+        signal: signal === undefined ? AbortSignal.timeout(timeoutMs) : AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]),
       })
     } catch (error) {
       if (signal?.aborted) throw error
       throw new SkillCatalogError('业务服务不可达')
     }
-    const body = await readBody(response)
+    const body = await readBody(response, maxBytes)
     if (!response.ok) {
       const message = body?.error?.message
       throw new SkillCatalogError(typeof message === 'string' && message.length <= 500 ? message : `业务服务拒绝了请求（${response.status}）`)
@@ -145,6 +182,14 @@ export function createSkillClient({ baseUrl }) {
       }
       if (sha256(body.content) !== skill.contentDigest) throw new SkillCatalogError(`技能 ${skill.name} 的内容校验失败`)
       return body.content
+    },
+
+    /** 拉一个技能的附带文件（钉在清单里的版本上），逐个校验（filesOf）。 */
+    async files(token, skill, signal) {
+      const query = new URLSearchParams({ name: skill.name, digest: skill.digest })
+      const body = await get(`/files?${query}`, token, signal, undefined,
+        { maxBytes: MAX_FILES_RESPONSE_BYTES, timeoutMs: FILES_TIMEOUT_MS })
+      return filesOf(body, skill.name)
     },
 
     /** 这些技能跑命令时要带的环境变量（只有给本机宿主的公开入口有这个接口，只给个人技能的值）。 */
@@ -184,6 +229,36 @@ export function ensureCatalog(root) {
     },
   )
   return root.skillCatalogPromise
+}
+
+/**
+ * 技能清单变了（本机宿主对齐合同时看到 skillsVersion 变了，见桌面端 session-entry.mjs）：下次要清单时重新拉，并通知这段会话
+ * 登记过的技能提供方（官方技能注册表缓存着各提供方交出的清单，要提供方调登记时拿到的 invalidate 才重列，见 watchCatalog）。
+ * 上一份留着（root.skillCatalog），重拉完成之前认 /技能名、技能门照旧用它，拉到了再换。
+ */
+export function staleCatalog(root) {
+  root.skillCatalogPromise = undefined
+  for (const notify of root.catalogWatchers ?? []) notify()
+}
+
+/** 清单变了时要通知的（技能提供方登记时交来官方的 invalidate）；返回取消的函数 */
+export function watchCatalog(root, notify) {
+  root.catalogWatchers ??= new Set()
+  root.catalogWatchers.add(notify)
+  return () => root.catalogWatchers.delete(notify)
+}
+
+/**
+ * 技能提供方每次列技能时要的清单：会话打开之后清单变过的（staleCatalog）重新拉；重拉失败不让会话出错，先用上一份，下次再拉。
+ * @returns {Promise<readonly CatalogSkill[]>}
+ */
+export async function currentCatalog(root) {
+  try {
+    return await ensureCatalog(root)
+  } catch {
+    root.skillCatalogPromise = undefined
+    return root.skillCatalog ?? Object.freeze([])
+  }
 }
 
 /** 本会话清单里被认领的专业工具 → 认领它的技能名。 */

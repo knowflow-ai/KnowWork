@@ -91,26 +91,27 @@ class Settings(BaseSettings):
     host_base_url: str = "http://runtime-host:7300"
     host_token: SecretStr = Field(min_length=32)
 
-    # 个人专属宿主：用了上传插件的人，云端对话跑在他自己的宿主里（hosts 包）。off 不开（上传的插件只在桌面端的
-    # 本机对话里生效）；docker 每人一个容器（部署用，要能连 Docker，同会话沙箱）；process 直接起进程（只给本机开发，
-    # 插件代码没有隔离）
-    plugin_hosts: Literal["off", "docker", "process"] = "off"
-    plugin_host_max: int = Field(default=50, ge=1, le=2000)
-    plugin_host_idle_seconds: int = Field(default=600, ge=30, le=86400)
-    # 每人的持久数据（会话日志、插件存的数据）多久没用就删掉；0 只删已经不在那个空间的人。删了以后他在专属宿主上的
-    # 旧对话还能翻看，但接不着聊了（hosts/cleanup.py）
-    plugin_host_retention_days: int = Field(default=90, ge=0, le=3650)
-    # docker：镜像（同共享宿主的镜像）、宿主那张内部网络的名字、每个容器的内存上限
+    # 上传插件的试装（方案 tech-design-shared-host-plugins）：空间插件进共享宿主之前，worker 起一个装着它的一次性宿主真
+    # 加载一遍，通过了才给云端对话用。off（默认）不试装：空间插件只给桌面端的本机对话用；docker 起容器（部署用，要能连
+    # Docker，同会话沙箱）；process 直接起进程（只给本机开发，插件代码没有隔离）
+    plugin_trial: Literal["off", "docker", "process"] = "off"
+    # 插件界面联网（方案 tech-design-plugin-ui 8.3）：界面在清单里声明能连的地址（connectDomains）、能加载资源的地址
+    # （resourceDomains），照 ChatGPT Apps 的 widgetCSP。off（默认）声明了也不生效，界面什么地址都连不了；on 按清单放行。
+    # plugin_ui_domains 是部署允许的地址（逗号分隔，写法同清单，可以写 https://*.corp.com）：设了就只放行清单里落在它里面的，
+    # 清单写 * 的只放行这几个
+    plugin_ui_network: Literal["off", "on"] = "off"
+    plugin_ui_domains: str = ""
+    # docker：镜像（同共享宿主的镜像）、宿主那张内部网络的名字、容器的内存上限
     plugin_host_image: str = ""
     plugin_host_network: str = ""
     plugin_host_memory_mb: int = Field(default=768, ge=256, le=16384)
-    # 业务服务不在 Docker 里跑时打开（本机试容器的起法）：把专属宿主的端口发布到本机回环口再连
+    # 业务服务不在 Docker 里跑时打开（本机试容器的起法）：把试装宿主的端口发布到本机回环口再连
     plugin_host_publish: bool = False
-    # process：runtime-host 的目录、放各人 DSH_HOME 与解开的插件的目录、Node 所在目录（不给用 PATH 里的）
+    # process：runtime-host 的目录、放试装主目录与解开的插件的目录、Node 所在目录（不给用 PATH 里的）
     plugin_host_runtime_dir: str = ""
     plugin_host_dir: str = "./data/plugin-hosts"
     plugin_host_node_bin: str = ""
-    # 专属宿主回调业务服务、调模型的地址；不给时回调用 internal_url、模型走业务服务内部端口上的同一个接口
+    # 试装宿主回调业务服务、调模型的地址；不给时回调用 internal_url、模型走业务服务内部端口上的同一个接口
     plugin_host_callback_url: str = ""
     plugin_host_model_base_url: str = ""
 

@@ -8,11 +8,17 @@ import uuid
 import httpx
 import pytest
 from fastapi import FastAPI, Header
+from sqlalchemy import func, select
 
 from knowwork_server.access.service import AccessService
 from knowwork_server.auth.principal import Principal
+from knowwork_server.db.base import in_workspace
 from knowwork_server.plugins import build_my_uploads_router, build_plugins, build_uploads_router
 from knowwork_server.plugins.archive import ArchiveInvalid, inspect_archive
+from knowwork_server.plugins.data import PluginData, effective_names
+from knowwork_server.plugins.models import PluginDatum, PluginRecord, PluginRecordChange
+from knowwork_server.plugins.records import Records
+from knowwork_server.plugins.uploads import Invalid
 from knowwork_server.skills.blobstore import LocalBlobStore
 
 pytestmark = pytest.mark.anyio
@@ -26,7 +32,8 @@ def tgz(name="kw-demo-notes", version="1.0.0", *, code="export const name = 'x'\
         "package.json": json.dumps(manifest if manifest is not None else {
             "name": name, "version": version, "description": "演示插件",
             "dsh": {"bundle": {"patch": "./cordis.patch.yml"}}}).encode(),
-        "cordis.patch.yml": b"- insert:\n    - id: demo\n      name: demo\n",
+        # 照真插件的写法（模板 templates/panel/cordis.patch.yml）：插入一行，加载本包自己的代码
+        "cordis.patch.yml": f"- insert:\n    - id: '{name}:main'\n      name: '{name}'\n".encode(),
         "index.mjs": code.encode(),
         **(extra or {}),
     }
@@ -42,6 +49,29 @@ def tgz(name="kw-demo-notes", version="1.0.0", *, code="export const name = 'x'\
     return buffer.getvalue()
 
 
+def test_patch_must_load_the_plugin_itself():
+    """照官方 Creator 装包时的规矩：补丁至少插入一行（不然什么都不加载）；声明了工具或界面的插件，要有一行加载本包自己的代码。
+    出过：智能体把补丁编成 cordis: plugins: 的样子、行的 name 写成标题，装上了插件代码却从来没加载，工具一个都调不到。"""
+    made = {"name": "kw-made-x", "version": "1.0.0", "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+            "knowwork": {"tools": ["x_list"]}}
+
+    def with_patch(patch: str, manifest: dict = made) -> bytes:
+        return tgz("kw-made-x", manifest=manifest, extra={"cordis.patch.yml": patch.encode()})
+
+    invented = "cordis:\n  plugins:\n    - id: 'kw-made-x:main'\n      name: 'Word 文档对比'\n"
+    with pytest.raises(ArchiveInvalid, match="没有插入") as caught:
+        inspect_archive(with_patch(invented))
+    assert caught.value.code == "no_rows"
+    with pytest.raises(ArchiveInvalid, match="name.*kw-made-x") as titled:
+        inspect_archive(with_patch("- insert:\n    - id: 'kw-made-x:main'\n      name: 'Word 文档对比'\n"))
+    assert titled.value.code == "no_own_row"
+    assert inspect_archive(with_patch("- insert:\n    - id: 'kw-made-x:main'\n      name: 'kw-made-x'\n")).name == "kw-made-x"
+    config_only = {"name": "kw-mcp-docs", "version": "1.0.0", "dsh": {"bundle": {"patch": "./cordis.patch.yml"}}}
+    assert inspect_archive(tgz("kw-mcp-docs", manifest=config_only, extra={
+        "cordis.patch.yml": b"- insert:\n    - id: docs-mcp\n      name: '@deepseek-ai/dsh-mcp'\n"})).name == "kw-mcp-docs", \
+        "只装官方包的配置包（接 MCP 这类）不用有自己的行"
+
+
 def test_inspect_reads_identity_and_scans_own_code_only():
     code = ("import { readFile } from 'node:fs/promises'\nimport { spawn } from 'child_process'\n"
             "const key = process.env.SECRET\nctx.on('llm/stream', () => {})\n")
@@ -51,7 +81,20 @@ def test_inspect_reads_identity_and_scans_own_code_only():
     assert found.capabilities == ("fs", "process", "env", "llm-stream"), "带的依赖里的 fetch 不算插件自己的"
     assert len(found.digest) == 64 and found.size > 0
     assert inspect_archive(tgz(code="await fetch('https://example.com')\n")).capabilities == ("network",)
+    uses_agent = ("await ctx.tools.execute({ calls, signal: exec.signal, agent: exec.agent })\n"
+                  "await ctx.subagents.startActivation({ provider: 'spawn', parent: exec.agent })\n")
+    assert inspect_archive(tgz(code=uses_agent)).capabilities == ("agent-tools", "subagents"), "用对话里的能力也列给审批的人看"
     assert inspect_archive(tgz(name="@acme/notes")).name == "@acme/notes"
+
+
+@pytest.mark.parametrize("spec", ["./ui/lib/x.js", "./src/../ui/x.mjs", "./ui"])
+def test_host_code_may_not_import_ui_files(spec):
+    """ui/ 下是界面的文件、不扫能力：宿主代码引用它们就绕过了扫描，直接拒；宿主自己的子目录叫 ui 的不算。"""
+    with pytest.raises(ArchiveInvalid, match="ui/ 下") as caught:
+        inspect_archive(tgz(code=f"import {{ run }} from '{spec}'\n"))
+    assert caught.value.code == "host_imports_ui"
+    own = tgz(code="import { run } from './src/ui/run.js'\n", extra={"src/ui/run.js": b"export const run = 1\n"})
+    assert inspect_archive(own).name == "kw-demo-notes"
 
 
 @pytest.mark.parametrize(("data", "code"), ids=lambda value: value if isinstance(value, str) else "", argvalues=[
@@ -80,6 +123,32 @@ def test_official_packages_must_be_declared_as_peers():
                 "peerDependencies": {"@deepseek-ai/dsh-tools": "*"}}
     bundled = {"node_modules/@deepseek-ai/dsh-session/package.json": b"{}"}
     assert inspect_archive(tgz(code=code, manifest=declared, extra=bundled)).name == "x", "声明了的、自己带了的都算"
+
+
+def test_inspect_lists_patch_operations_other_than_inserting_new_rows():
+    """空间插件进共享宿主，配置补丁只许插入自己的条目；停用、改动别的条目的操作列出来（个人插件只给本机，不拦）。
+    补丁里有 cordis 的自定义标签（!!js 之类）也照样读得出来。"""
+    def patched(text: bytes) -> tuple[str, ...]:
+        return inspect_archive(tgz(extra={"cordis.patch.yml": text})).other_patches
+    assert patched(b"- insert:\n    - id: demo\n      name: demo\n      config:\n        n: !!js Number(1)\n") == ()
+    assert patched(b"- insert:\n    - id: a\n      name: demo\n- id: tool-bash\n  disabled: true\n"
+                   b"- id: knowwork-tool-bridge\n  config: {}\n") == ("tool-bash", "knowwork-tool-bridge")
+    assert patched(b"- id: group-x\n  insert:\n    - name: demo\n") == ("group-x",), "往别人的分组里插也不行"
+    assert patched(b"- insert: [\n") == ("（读不出来）",)
+
+
+def test_inspect_reads_declared_data_tables():
+    """清单里声明的数据表上传时就读好、校验好（data_tables.py），写错的当场说明。"""
+    manifest = {"name": "desk", "version": "1.0.0", "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+                "knowwork": {"data": {"tables": {"items": {"scope": "space", "fields": {"title": {"type": "text"}}}}}}}
+    found = inspect_archive(tgz(manifest=manifest))
+    assert found.data_tables["items"]["scope"] == "space"
+    assert found.data_tables["items"]["access"]["read"] == "use", "不写规则的按默认存"
+    assert inspect_archive(tgz()).data_tables == {}
+    bad = {**manifest, "knowwork": {"data": {"tables": {"items": {"scope": "team", "fields": {}}}}}}
+    with pytest.raises(ArchiveInvalid) as caught:
+        inspect_archive(tgz(manifest=bad))
+    assert caught.value.code == "invalid_data_tables" and "scope" in str(caught.value)
 
 
 def test_inspect_rejects_links():
@@ -115,7 +184,7 @@ def test_inspect_reads_title_detail_and_components_like_the_official_plugin_page
     # 没有语言文件：说明退回 package.json，说明文档用 README，标题空着（界面上显示包名）
     plain = inspect_archive(tgz(extra={"README.md": b"# Notes\n"}))
     assert (plain.title, plain.description, plain.detail) == ("", "演示插件", "# Notes")
-    assert [(c.module, c.title) for c in plain.components] == [("demo", "demo")]
+    assert [(c.module, c.title) for c in plain.components] == [("kw-demo-notes", "kw-demo-notes")]
     # 只有英文的：用英文
     assert inspect_archive(tgz(extra={"locale/en.json": json.dumps(en).encode()})).title == "Weekly"
     # 指了说明文档但不合规矩或文件不在：同官方，不退回 README
@@ -171,17 +240,18 @@ async def test_workspace_plugin_modes_audience_and_targets(env):
     assert locked.status_code == 422
 
     # 收窄到 alice：bob 没有了；管理员一直有
-    narrowed = await http.put(f"{base}/plugins/uploads/{pid}", json={"subjects": ["user:alice"]}, headers=by("boss"))
+    narrowed = await http.put(f"{base}/plugins/uploads/{pid}", json={"grants": [{"subject": "user:alice", "action": "use"}]},
+                              headers=by("boss"))
     assert narrowed.status_code == 200 and narrowed.json()["narrowed"] is True, narrowed.text
     assert len(await uploads.effective(ws, "alice", "cloud")) == 1
     assert await uploads.effective(ws, "bob", "cloud") == ()
     assert len(await uploads.effective(ws, "boss", "cloud")) == 1
     listed = (await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json()
-    assert listed["plugins"][0]["subjects"] == ["user:alice"]
+    assert listed["plugins"][0]["grants"] == [{"subject": "user:alice", "action": "use"}]
     assert (await http.get(f"{base}/me/plugins/uploads/{pid}/archive", headers=by("bob"))).status_code == 404
 
     # 可选：给了的人自己开；只适用于本机对话时，云端不生效
-    await http.put(f"{base}/plugins/uploads/{pid}", json={"mode": "optional", "subjects": ["role:editor"],
+    await http.put(f"{base}/plugins/uploads/{pid}", json={"mode": "optional", "grants": [{"subject": "role:editor", "action": "use"}],
                                                            "targets": ["device"]}, headers=by("boss"))
     assert await uploads.effective(ws, "bob", "device") == ()
     assert (await http.put(f"{base}/me/plugins/uploads/{pid}", json={"enabled": True}, headers=by("bob"))).status_code == 200
@@ -202,6 +272,74 @@ async def test_workspace_plugin_modes_audience_and_targets(env):
     assert await uploads.effective(ws, "bob", "device") == ()
 
 
+def with_tools(name: str, tools: list[str], version: str = "1.0.0") -> bytes:
+    return tgz(name, version, manifest={"name": name, "version": version, "description": "演示",
+                                         "dsh": {"bundle": {"patch": "./cordis.patch.yml"}}, "knowwork": {"tools": tools}})
+
+
+async def test_tool_names_do_not_clash_across_plugins(env):
+    """宿主里工具名是全局的：后加载的同名工具登记失败，整个插件跑不起来。装的时候就拦，说清和哪个插件的哪几个重名：
+    个人插件和自己别的个人插件、和没关掉的空间插件比；空间插件和别的空间插件比；同名升级不算和自己撞。"""
+    ws, _http, uploads = env
+    await uploads.install("alice", ws, "personal", with_tools("kw-made-due", ["contract_list", "contract_add"]), ["device"])
+    with pytest.raises(Invalid) as clash:
+        await uploads.install("alice", ws, "personal", with_tools("kw-made-extract", ["contract_extract", "contract_list"]),
+                              ["device"])
+    assert "contract_list" in str(clash.value) and "kw-made-due" in str(clash.value) and "前缀" in str(clash.value)
+    await uploads.install("bob", ws, "personal", with_tools("kw-made-extract", ["contract_list"]), ["device"])  # 别人的不算
+    upgraded = await uploads.install("alice", ws, "personal", with_tools("kw-made-due", ["contract_list"], "1.1.0"), ["device"])
+    assert upgraded.version == "1.1.0", "同名升级不算和自己撞"
+
+    shared = await uploads.install("boss", ws, "workspace", with_tools("kw-team-desk", ["desk_list"]), ["cloud", "device"])
+    await uploads.install("alice", ws, "personal", with_tools("kw-made-desk", ["desk_list"]), ["device"])  # 空间那个还关着
+    with pytest.raises(Invalid, match="desk_list"):
+        await uploads.install("boss", ws, "workspace", with_tools("kw-team-desk2", ["desk_list"]), ["cloud"])
+    await uploads.update("boss", ws, shared.id, mode="on")
+    with pytest.raises(Invalid, match="kw-team-desk"):
+        await uploads.install("bob", ws, "personal", with_tools("kw-made-mine", ["desk_list"]), ["device"])
+
+
+async def test_who_gets_which_tier_of_a_workspace_plugin(env):
+    """给谁用带档位（使用、编辑、管理），整体替换这个插件上的授权；资源授权页授的「编辑」「管理」同一张表、两边看到的一样。
+    档位：没收窄时成员至少是使用；空间所有者、管理员本来就是管理；个人插件只有装它的人，是管理。"""
+    ws, http, uploads = env
+    base = f"/api/workspaces/{ws}"
+    pid = (await http.post(f"{base}/plugins/uploads", content=tgz(), headers=by("boss", **GZIP))).json()["id"]
+    row = await uploads._row(ws, pid)
+    assert [await uploads.tier(ws, user, row) for user in ("alice", "bob", "boss")] == ["use", "use", "owner"], \
+        "没收窄：成员都是使用，所有者本来就是管理"
+
+    grants = [{"subject": "role:editor", "action": "use"}, {"subject": "user:alice", "action": "owner"},
+              {"subject": "user:bob", "action": "edit"}]
+    saved = await http.put(f"{base}/plugins/uploads/{pid}", json={"grants": grants}, headers=by("boss"))
+    assert saved.status_code == 200 and saved.json()["narrowed"] is False, saved.text
+    assert saved.json()["grants"] == sorted(grants, key=lambda item: item["subject"])
+    row = await uploads._row(ws, pid)
+    assert [await uploads.tier(ws, user, row) for user in ("alice", "bob")] == ["owner", "edit"]
+
+    # 收窄到 alice（管理）：bob 用不了了，也就没有档位；资源授权页给 bob 加「编辑」，他又能用，档位是编辑
+    await http.put(f"{base}/plugins/uploads/{pid}", json={"grants": [{"subject": "user:alice", "action": "owner"}]},
+                   headers=by("boss"))
+    row = await uploads._row(ws, pid)
+    assert row.narrowed and await uploads.tier(ws, "bob", row) is None
+    await uploads._access.grant("boss", ws, "user:bob", f"plugin:{pid}", "edit")
+    assert await uploads.tier(ws, "bob", row) == "edit"
+    # 空间管理员同所有者：不用授，收窄了也是管理
+    await uploads._access.add_member("boss", ws, "carol", "admin")
+    assert await uploads.tier(ws, "carol", row) == "owner"
+    listed = (await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json()["plugins"][0]["grants"]
+    assert listed == [{"subject": "user:alice", "action": "owner"}, {"subject": "user:bob", "action": "edit"}]
+
+    bad = await http.put(f"{base}/plugins/uploads/{pid}", json={"grants": [{"subject": "user:bob", "action": "god"}]},
+                         headers=by("boss"))
+    assert bad.status_code == 422
+    assert (await http.put(f"{base}/plugins/uploads/{pid}", json={"grants": []}, headers=by("alice"))).status_code == 403
+
+    own = (await http.post(f"{base}/me/plugins/uploads", content=tgz("alice-tool"), headers=by("alice", **GZIP))).json()
+    mine = await uploads._row(ws, own["id"])
+    assert (await uploads.tier(ws, "alice", mine), await uploads.tier(ws, "bob", mine)) == ("owner", None)
+
+
 async def test_plugin_page_title_components_and_detail(env):
     """插件页：列表带作者写的标题、组件清单；说明文档单独取，管理员看空间里的任何一个，成员只看给了他的和自己装的。"""
     ws, http, _ = env
@@ -211,7 +349,8 @@ async def test_plugin_page_title_components_and_detail(env):
     made = (await http.post(f"{base}/plugins/uploads", content=archive, headers=by("boss", **GZIP))).json()
     pid = made["id"]
     assert (made["title"], made["description"]) == ("笔记助手", "整理笔记")
-    assert made["components"] == [{"id": "demo", "module": "demo", "title": "demo", "description": ""}]
+    assert made["components"] == [{"id": "kw-demo-notes:main", "module": "kw-demo-notes", "title": "笔记助手",
+                                   "description": "整理笔记"}]
     assert "detail" not in made, "说明文档不进列表"
     assert (await http.get(f"{base}/plugins/uploads/{pid}/detail", headers=by("boss"))).json() == {"detail": "# 笔记助手\n\n用法"}
     assert (await http.get(f"{base}/plugins/uploads/{pid}/detail", headers=by("alice"))).status_code == 403
@@ -219,7 +358,7 @@ async def test_plugin_page_title_components_and_detail(env):
     await http.put(f"{base}/plugins/uploads/{pid}", json={"mode": "optional"}, headers=by("boss"))
     assert (await http.get(f"{base}/me/plugins/uploads/{pid}/detail", headers=by("alice"))).json()["detail"] == "# 笔记助手\n\n用法"
     mine = (await http.get(f"{base}/me/plugins/uploads", headers=by("alice"))).json()["plugins"][0]
-    assert (mine["title"], mine["components"][0]["module"]) == ("笔记助手", "demo")
+    assert (mine["title"], mine["components"][0]["module"]) == ("笔记助手", "kw-demo-notes")
 
     # 个人插件转成空间插件：标题、说明文档、组件跟着过去
     own = (await http.post(f"{base}/me/plugins/uploads", content=tgz("bob-tool", extra={"locale/zh.json": meta,
@@ -239,45 +378,52 @@ async def test_personal_plugins_and_admin_controls(env):
     assert made.status_code == 201, made.text
     pid = made.json()["id"]
     assert made.json()["scope"] == "personal" and made.json()["owner"] == "alice"
-    assert [item.name for item in await uploads.effective(ws, "alice", "cloud")] == ["my-weekly"], "自己装的默认开着"
-    assert await uploads.effective(ws, "bob", "cloud") == (), "只有本人用"
+    assert made.json()["targets"] == ["device"], "个人插件只给本机对话用"
+    assert [item.name for item in await uploads.effective(ws, "alice", "device")] == ["my-weekly"], "自己装的默认开着"
+    assert await uploads.effective(ws, "alice", "cloud") == (), "云端对话里没有个人插件"
+    assert await uploads.effective(ws, "bob", "device") == (), "只有本人用"
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("bob"))).json()["plugins"] == []
     assert (await http.delete(f"{base}/me/plugins/uploads/{pid}", headers=by("bob"))).status_code == 404
 
-    # 提交给管理员：管理员转成空间插件（同一份压缩包、默认关闭），之后可以授权给别人
+    # 提交给管理员：管理员转成空间插件（同一份压缩包、默认启用），之后可以授权给别人
     assert (await http.post(f"{base}/me/plugins/uploads/{pid}/submit", headers=by("bob"))).status_code == 404
     submitted = await http.post(f"{base}/me/plugins/uploads/{pid}/submit", headers=by("alice"))
     assert submitted.status_code == 200 and submitted.json()["submitted"] is True
     assert (await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("alice"))).status_code == 403
     adopted = await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("boss"))
     assert adopted.status_code == 201, adopted.text
-    assert (adopted.json()["scope"], adopted.json()["mode"], adopted.json()["name"]) == ("workspace", "off", "my-weekly")
-    assert (await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("boss"))).status_code == 422, "已经有了"
-    await http.put(f"{base}/plugins/uploads/{adopted.json()['id']}", json={"mode": "on"}, headers=by("boss"))
-    assert [item.name for item in await uploads.effective(ws, "bob", "cloud")] == ["my-weekly"], "转成空间插件后别人也能用"
+    assert (adopted.json()["scope"], adopted.json()["mode"], adopted.json()["name"]) == ("workspace", "on", "my-weekly"), \
+        "转过来的默认启用：提交上来、管理员转过来就是给大家用的"
+    assert adopted.json()["targets"] == ["cloud", "device"], "转成空间插件默认两边都适用，管理员再定"
+    assert [item.name for item in await uploads.effective(ws, "bob", "cloud")] == ["my-weekly"], "转过来不用再定档，别人马上能用"
+    await http.put(f"{base}/plugins/uploads/{adopted.json()['id']}", json={"mode": "optional"}, headers=by("boss"))
+    again = await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("boss"))
+    assert again.status_code == 201 and (again.json()["id"], again.json()["mode"]) == (adopted.json()["id"], "optional"), \
+        "同名再转是升级：还是那一个空间插件，管理员定的启用方式不动"
     assert (await http.delete(f"{base}/plugins/uploads/{adopted.json()['id']}", headers=by("boss"))).status_code == 204
-    assert [item.name for item in await uploads.effective(ws, "alice", "cloud")] == ["my-weekly"], "个人那份还在"
+    assert [item.name for item in await uploads.effective(ws, "alice", "device")] == ["my-weekly"], "个人那份还在"
 
     # 管理员看得到成员装了什么；禁用清单按包名拦
     listed = (await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json()
     assert [(p["name"], p["owner"]) for p in listed["member_plugins"]] == [("my-weekly", "alice")]
     settings = {"allow_personal": True, "allow_personal_device": True, "blocked": ["my-weekly"]}
     assert (await http.put(f"{base}/plugins/settings", json=settings, headers=by("boss"))).status_code == 200
-    assert await uploads.effective(ws, "alice", "cloud") == ()
+    assert await uploads.effective(ws, "alice", "device") == ()
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("alice"))).json()["plugins"][0]["blocked"] is True
     blocked = await http.post(f"{base}/me/plugins/uploads", content=tgz("my-weekly"), headers=by("bob", **GZIP))
     assert blocked.status_code == 422 and "禁用" in blocked.json()["detail"]
 
-    # 不许给本机对话装个人插件：云端还在，本机没有
+    # 不许给本机对话装个人插件：个人插件只给本机用，这时就没有了，也不能再装
     settings = {"allow_personal": True, "allow_personal_device": False, "blocked": []}
     await http.put(f"{base}/plugins/settings", json=settings, headers=by("boss"))
-    assert len(await uploads.effective(ws, "alice", "cloud")) == 1
     assert await uploads.effective(ws, "alice", "device") == ()
+    refused = await http.post(f"{base}/me/plugins/uploads", content=tgz("another"), headers=by("alice", **GZIP))
+    assert refused.status_code == 422
 
     # 关掉个人安装：装过的不再生效，也不能再装
     settings = {"allow_personal": False, "allow_personal_device": True, "blocked": []}
     await http.put(f"{base}/plugins/settings", json=settings, headers=by("boss"))
-    assert await uploads.effective(ws, "alice", "cloud") == ()
+    assert await uploads.effective(ws, "alice", "device") == ()
     closed = await http.post(f"{base}/me/plugins/uploads", content=tgz("another"), headers=by("alice", **GZIP))
     assert closed.status_code == 422
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("alice"))).json()["can_install"] is False
@@ -287,7 +433,7 @@ async def test_personal_plugins_and_admin_controls(env):
                                                     "blocked": []}, headers=by("boss"))
     shared = await http.post(f"{base}/plugins/uploads", content=tgz("my-weekly", "2.0.0"), headers=by("boss", **GZIP))
     assert shared.status_code == 201
-    assert await uploads.effective(ws, "alice", "cloud") == (), "空间的同名插件还没开，个人那份也不算"
+    assert await uploads.effective(ws, "alice", "device") == (), "空间的同名插件还没开，个人那份也不算"
     same = await http.post(f"{base}/me/plugins/uploads", content=tgz("my-weekly"), headers=by("bob", **GZIP))
     assert same.status_code == 422 and "已经有" in same.json()["detail"]
 
@@ -311,6 +457,54 @@ async def test_permissions_and_bad_uploads(env):
     assert wrong.status_code == 422
 
 
+async def test_workspace_plugins_may_only_insert_their_own_rows(env):
+    """空间插件进共享宿主：配置补丁里有停用、改动别的条目的操作，管理员上传、转成空间插件时都拦下并说明；个人插件只给本机，
+    照装。转成空间插件按包重新检查，界面清单（声明的工具、只给界面的操作）跟着过去。"""
+    ws, http, uploads = env
+    base = f"/api/workspaces/{ws}"
+    meddling = b"- insert:\n    - id: demo\n      name: demo\n- id: tool-bash\n  disabled: true\n"
+    refused = await http.post(f"{base}/plugins/uploads", content=tgz(extra={"cordis.patch.yml": meddling}),
+                              headers=by("boss", **GZIP))
+    assert refused.status_code == 422 and "tool-bash" in refused.json()["detail"], refused.text
+    own = await http.post(f"{base}/me/plugins/uploads", content=tgz("alice-tool", extra={"cordis.patch.yml": meddling}),
+                          headers=by("alice", **GZIP))
+    assert own.status_code == 201, "个人插件只在他自己的电脑上跑，不拦"
+    adopt = await http.post(f"{base}/plugins/uploads/{own.json()['id']}/adopt", headers=by("boss"))
+    assert adopt.status_code == 422 and "tool-bash" in adopt.json()["detail"]
+
+    manifest = {"name": "desk-tool", "version": "1.0.0", "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+                "knowwork": {"tools": ["desk_add", "desk_confirm"], "appOnlyTools": ["desk_confirm"]}}
+    clean = (await http.post(f"{base}/me/plugins/uploads", content=tgz("desk-tool", manifest=manifest),
+                             headers=by("alice", **GZIP))).json()
+    adopted = await http.post(f"{base}/plugins/uploads/{clean['id']}/adopt", headers=by("boss"))
+    assert adopted.status_code == 201, adopted.text
+    row = await uploads._row(ws, adopted.json()["id"])
+    assert (row.declared_tools, row.app_only_tools) == (["desk_add", "desk_confirm"], ["desk_confirm"])
+
+
+async def test_workspace_plugins_may_only_load_their_own_code(env):
+    """空间插件进共享宿主，补丁插入的只能是本包或本包的子路径（照官方 Creator 的打包规则）：插本机跑命令的 dsh-bash-local、
+    自带 MCP 连接的 dsh-mcp-client、别的上传插件，用这个插件的会话就绕开了会话沙箱和业务服务。分组里的也算；个人插件照装。"""
+    ws, http, _uploads = env
+    base = f"/api/workspaces/{ws}"
+    name = "kw-demo-notes"
+    sneaky = (f"- insert:\n    - id: main\n      name: '{name}'\n    - id: sub\n      name: '{name}/extra'\n"
+              "    - id: g\n      name: cordis:group\n      group: true\n      config:\n"
+              "        - name: '@deepseek-ai/dsh-bash-local'\n    - id: mcp\n      name: '@deepseek-ai/dsh-mcp-client'\n"
+              f"    - id: look\n      name: '{name}-evil'\n").encode()
+    found = inspect_archive(tgz(extra={"cordis.patch.yml": sneaky}))
+    assert found.foreign_modules == ("@deepseek-ai/dsh-bash-local", "@deepseek-ai/dsh-mcp-client", f"{name}-evil")
+    assert inspect_archive(tgz()).foreign_modules == ()
+    refused = await http.post(f"{base}/plugins/uploads", content=tgz(extra={"cordis.patch.yml": sneaky}),
+                              headers=by("boss", **GZIP))
+    assert refused.status_code == 422 and "dsh-bash-local" in refused.json()["detail"], refused.text
+    own = await http.post(f"{base}/me/plugins/uploads", content=tgz(extra={"cordis.patch.yml": sneaky}),
+                          headers=by("alice", **GZIP))
+    assert own.status_code == 201, "个人插件只在他自己的电脑上跑，不拦"
+    adopt = await http.post(f"{base}/plugins/uploads/{own.json()['id']}/adopt", headers=by("boss"))
+    assert adopt.status_code == 422 and "dsh-mcp-client" in adopt.json()["detail"]
+
+
 async def test_package_names_of_builtin_plugins_are_reserved(env):
     """预置插件的键和上传插件的包名共用登记表与个人开关：叫 goal 的包会覆盖预置「长任务目标」那一行、开关串在一起。"""
     ws, http, uploads = env
@@ -320,3 +514,139 @@ async def test_package_names_of_builtin_plugins_are_reserved(env):
         assert refused.status_code == 422 and "预置插件重名" in refused.json()["detail"]
     shared, personal = await uploads.workspace_list("boss", ws)
     assert shared == () and personal == (), "什么都没存"
+
+
+async def test_plugin_data_goes_with_the_plugin_and_with_the_member(sessionmaker, tmp_path):
+    """插件数据按包名存：删插件时，再没有同名插件的人的数据一起删（空间里还有同名的、自己另装了同名个人插件的，数据还在用，留着）；
+    成员被移出空间时，他在这个空间的个人插件、开关和插件数据一起删。"""
+    ws = "ws_" + uuid.uuid4().hex[:10]
+    access = AccessService(sessionmaker)
+    assert await access.reload()
+    await access.create_workspace(workspace_id=ws, name="插件", owner_user_id="boss")
+    for user in ("alice", "bob"):
+        await access.add_member("boss", ws, user, "editor")
+    plugins = build_plugins(sessionmaker, access, LocalBlobStore(tmp_path))
+    access.on_member_removed(plugins.uploads.forget_member)
+    uploads = plugins.uploads
+    data = PluginData(sessionmaker, effective_names(uploads))
+
+    async def keys(user: str, plugin: str) -> list[str]:
+        """直接查表（插件删了以后接口读不了它的数据）"""
+        with in_workspace(ws):
+            async with sessionmaker() as session:
+                return list((await session.scalars(select(PluginDatum.key).where(
+                    PluginDatum.workspace_id == ws, PluginDatum.user_id == user, PluginDatum.plugin == plugin))).all())
+
+    # 个人插件删了：数据跟着删
+    mine = await uploads.install("alice", ws, "personal", tgz("my-weekly"))
+    await data.set(ws, "alice", "my-weekly", "row:1", {"n": 1})
+    await uploads.remove_own("alice", ws, mine.id)
+    assert await keys("alice", "my-weekly") == [], "删插件，数据一起删"
+
+    # 空间插件和 alice 自己的同名个人插件：删空间那份时 alice 的数据还在用（个人那份），bob 的删掉
+    alice_copy = await uploads.install("alice", ws, "personal", tgz("team-desk"))
+    await data.set(ws, "alice", "team-desk", "row:1", {"n": 1})
+    shared = await uploads.install("boss", ws, "workspace", tgz("team-desk"))
+    await uploads.update("boss", ws, shared.id, mode="on")
+    await data.set(ws, "bob", "team-desk", "row:1", {"n": 2})
+    await uploads.remove("boss", ws, shared.id)
+    assert await keys("alice", "team-desk") == ["row:1"] and await keys("bob", "team-desk") == []
+    # 个人那份留着、空间里又有同名的：删个人那份时数据还在用（空间那份），留着
+    again = await uploads.install("boss", ws, "workspace", tgz("team-desk"))
+    await uploads.update("boss", ws, again.id, mode="on")
+    await uploads.remove_own("alice", ws, alice_copy.id)
+    assert await keys("alice", "team-desk") == ["row:1"]
+
+    # 移出成员：他在这个空间的个人插件、开关、插件数据一起删
+    await uploads.install("bob", ws, "personal", tgz("bob-notes"))
+    await data.set(ws, "bob", "bob-notes", "row:1", {"n": 3})
+    await data.set(ws, "bob", "team-desk", "row:9", {"n": 4})
+    await access.remove_member("boss", ws, "bob")
+    assert await keys("bob", "bob-notes") == [] and await keys("bob", "team-desk") == []
+    _shared, personal = await uploads.workspace_list("boss", ws)
+    assert [item.owner for item in personal] == [], "bob 的个人插件删了"
+    assert await keys("alice", "team-desk") == ["row:1"], "别人的不动"
+
+
+def desk_tgz(name: str = "team-desk") -> bytes:
+    """带数据表的插件：共享的台账（读 use、新建 use）和按人的草稿。"""
+    manifest = {"name": name, "version": "1.0.0", "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+                "knowwork": {"data": {"tables": {
+                    "items": {"scope": "space", "fields": {"title": {"type": "text"}},
+                              "access": {"read": "use", "create": "use"}},
+                    "drafts": {"scope": "person", "fields": {"text": {"type": "text"}}}}}}}
+    return tgz(name, manifest=manifest)
+
+
+async def test_records_follow_the_installation_the_person_and_the_tier(sessionmaker, tmp_path):
+    """记录接上上传插件：用的是这个人此刻生效的那一份（空间的优先于同名个人插件）和他的档位；共享表的数据归那一份安装，
+    个人插件阶段写的转成空间插件时不带；删插件时那一份的记录一起删；移出成员时他按人的记录删、共享表里建的留着。"""
+    ws = "ws_" + uuid.uuid4().hex[:10]
+    access = AccessService(sessionmaker)
+    assert await access.reload()
+    await access.create_workspace(workspace_id=ws, name="插件", owner_user_id="boss")
+    for user in ("alice", "bob"):
+        await access.add_member("boss", ws, user, "editor")
+    plugins = build_plugins(sessionmaker, access, LocalBlobStore(tmp_path))
+    access.on_member_removed(plugins.uploads.forget_member)
+    uploads = plugins.uploads
+    records = Records(sessionmaker, uploads.data_target)
+    titles = lambda result: sorted(item["title"] for item in result["records"])
+
+    # 个人插件：本人全权；写进共享表的数据归个人那一份
+    mine = await uploads.install("alice", ws, "personal", desk_tgz())
+    assert (await records.me(ws, "alice", "team-desk"))["tier"] == "manage"
+    await records.insert(ws, "alice", "team-desk", "items", {"title": "试的"})
+    await records.insert(ws, "alice", "team-desk", "drafts", {"text": "我的草稿"})
+    assert (await records.me(ws, "bob", "team-desk"))["tier"] is None
+
+    # 转成空间插件、全员启用：空间那一份优先，共享表是空的（个人阶段的不带），按人的草稿跟着人走
+    adopted = await http_free_adopt(uploads, ws, mine.id)
+    await uploads.update("boss", ws, adopted, mode="on", grants={"role:editor": "use", "user:bob": "edit"})
+    assert titles(await records.query(ws, "alice", "team-desk", "items", {})) == []
+    assert [d["text"] for d in (await records.query(ws, "alice", "team-desk", "drafts", {}))["records"]] == ["我的草稿"]
+    assert ((await records.me(ws, "alice", "team-desk"))["tier"], (await records.me(ws, "bob", "team-desk"))["tier"]) \
+        == ("use", "edit")
+    await records.insert(ws, "alice", "team-desk", "items", {"title": "alice 的"})
+    await records.insert(ws, "bob", "team-desk", "items", {"title": "bob 的"})
+    assert titles(await records.query(ws, "alice", "team-desk", "items", {})) == ["alice 的", "bob 的"]
+
+    # 移出 bob：他按人的记录删，他在共享表里建的留着
+    await records.insert(ws, "bob", "team-desk", "drafts", {"text": "bob 草稿"})
+    await access.remove_member("boss", ws, "bob")
+    assert titles(await records.query(ws, "alice", "team-desk", "items", {})) == ["alice 的", "bob 的"]
+    assert await count_records(sessionmaker, ws, owner="bob", table="drafts") == 0
+
+    # 删空间插件：那一份的共享记录和改动记录一起删；alice 还有个人那一份在用，她按人的草稿留着
+    await uploads.remove("boss", ws, adopted)
+    assert await count_records(sessionmaker, ws, table="items", installation=adopted) == 0
+    assert await count_records(sessionmaker, ws, owner="alice", table="drafts") == 1
+    await uploads.remove_own("alice", ws, mine.id)
+    assert await count_records(sessionmaker, ws) == 0, "再没有同名插件：按人的也删，个人那一份的共享记录也删"
+    assert await count_changes(sessionmaker, ws) == 0
+
+
+async def http_free_adopt(uploads, ws: str, plugin_id: str) -> str:
+    await uploads.submit("alice", ws, plugin_id)
+    return (await uploads.adopt("boss", ws, plugin_id)).id
+
+
+async def count_records(sessionmaker, ws: str, *, owner: str | None = None, table: str | None = None,
+                        installation: str | None = None) -> int:
+    query = select(func.count()).select_from(PluginRecord).where(PluginRecord.workspace_id == ws)
+    if owner is not None:
+        query = query.where(PluginRecord.owner_user_id == owner)
+    if table is not None:
+        query = query.where(PluginRecord.table_name == table)
+    if installation is not None:
+        query = query.where(PluginRecord.installation_id == installation)
+    with in_workspace(ws):
+        async with sessionmaker() as session:
+            return int(await session.scalar(query) or 0)
+
+
+async def count_changes(sessionmaker, ws: str) -> int:
+    with in_workspace(ws):
+        async with sessionmaker() as session:
+            return int(await session.scalar(select(func.count()).select_from(PluginRecordChange)
+                                            .where(PluginRecordChange.workspace_id == ws)) or 0)

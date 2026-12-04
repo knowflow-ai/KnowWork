@@ -4,7 +4,7 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { SkillCatalogError, bundledOffOf, catalogOf, createSkillClient, ensureCatalog, lockedTools } from '../plugins/dsh-host/src/skill-catalog.mjs'
+import { SkillCatalogError, bundledOffOf, catalogOf, createSkillClient, currentCatalog, ensureCatalog, lockedTools, staleCatalog } from '../plugins/dsh-host/src/skill-catalog.mjs'
 import { publishedSkill, startSkillsStub } from './support/skills-stub.mjs'
 
 const TOKEN = 'skills-token-unit-'.padEnd(40, 'u')
@@ -65,5 +65,31 @@ test('停用的自带技能：只认技能名，缺了当作没停用', () => {
   assert.deepEqual(bundledOffOf({ bundledOff: ['office-pptx', 'office-pptx'] }), ['office-pptx'])
   for (const bundledOff of ['office-pptx', ['../x'], [1]]) {
     assert.throws(() => bundledOffOf({ bundledOff }), SkillCatalogError)
+  }
+})
+
+test('清单变了（本机对话装了新技能）：标记以后下次重拉；没标记不重拉；重拉之前和重拉失败时用上一份，失败的下次再拉', async () => {
+  const byToken = { [TOKEN]: [notes] }
+  const stub = await startSkillsStub({ skillsByToken: byToken })
+  const before = process.env.KNOWWORK_SKILLS_BASE_URL
+  process.env.KNOWWORK_SKILLS_BASE_URL = stub.baseUrl
+  const names = catalog => catalog.map(skill => skill.name).sort()
+  try {
+    const root = { id: 's-stale', skillAccess: { token: TOKEN } }
+    assert.deepEqual(names(await currentCatalog(root)), ['meeting-notes'])
+    byToken[TOKEN] = [notes, extract]
+    assert.deepEqual(names(await currentCatalog(root)), ['meeting-notes'], '没标记就还是那一份')
+    staleCatalog(root)
+    assert.deepEqual(names(root.skillCatalog), ['meeting-notes'], '标记了先留着上一份（认 /技能名 用）')
+    assert.deepEqual(names(await currentCatalog(root)), ['contract-extract', 'meeting-notes'], '下次要时重拉')
+    staleCatalog(root)
+    delete byToken[TOKEN]
+    assert.deepEqual(names(await currentCatalog(root)), ['contract-extract', 'meeting-notes'], '重拉失败用上一份')
+    byToken[TOKEN] = [notes]
+    assert.deepEqual(names(await currentCatalog(root)), ['meeting-notes'], '失败的下次再拉')
+  } finally {
+    if (before === undefined) delete process.env.KNOWWORK_SKILLS_BASE_URL
+    else process.env.KNOWWORK_SKILLS_BASE_URL = before
+    await stub.close()
   }
 })

@@ -207,6 +207,23 @@ export function opensInEditor(file: PreviewFile): boolean {
  * 编辑器不用重开、没存的改动还在；没看过的标签（例如刷新后恢复的）不先挂，点到才打开，收起时也不在后台打开当前那个。
  * 开在哪、关掉以后切到哪由调用方按 ui/docTabList.ts 算，关掉最后一个由调用方收起编辑区。
  */
+/**
+ * 右边这栏里不是文件的标签（插件界面，features/plugin-ui）：内容由调用方给，铺满、自己滚；标签条右端放调用方给的操作
+ * （插件界面的「全屏」），没有文件操作。
+ */
+export interface PaneView {
+  readonly kind: 'view';
+  readonly id: string;
+  readonly name: string;
+  readonly icon: ReactNode;
+  readonly content: ReactNode;
+  readonly actions?: ReactNode;
+}
+
+export type PaneItem = PreviewFile | PaneView;
+
+const isView = (item: PaneItem): item is PaneView => 'kind' in item && item.kind === 'view';
+
 export function FileEditPane({
   files,
   activeId,
@@ -216,7 +233,7 @@ export function FileEditPane({
   tools,
   aside,
 }: {
-  readonly files: readonly PreviewFile[];
+  readonly files: readonly PaneItem[];
   readonly activeId: string;
   /** 整栏收起：标签和看过的内容照样挂着，只是不显示 */
   readonly hidden?: boolean;
@@ -248,8 +265,8 @@ export function FileEditPane({
         tabs={files.map((file) => ({
           id: file.id,
           title: file.name,
-          icon: <FileKindIcon name={file.name} />,
-          ...(file.location ? { hint: file.location } : {}),
+          icon: isView(file) ? file.icon : <FileKindIcon name={file.name} />,
+          ...(!isView(file) && file.location ? { hint: file.location } : {}),
         }))}
         activeId={active.id}
         onSelect={onSelect}
@@ -274,10 +291,10 @@ export function FileEditPane({
               hidden={file.id !== active.id}
               className={cx(
                 'kw-file-pane-body',
-                !opensInEditor(file) && !EDGE_TO_EDGE.includes(kindOf(file)) && 'is-padded',
+                !isView(file) && !opensInEditor(file) && !EDGE_TO_EDGE.includes(kindOf(file)) && 'is-padded',
               )}
             >
-              <PreviewContent file={file} scripted={false} onGone={onGone} />
+              {isView(file) ? file.content : <PreviewContent file={file} scripted={false} onGone={onGone} />}
             </div>
           ),
         )}

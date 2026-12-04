@@ -37,7 +37,7 @@ from ..kernel.contract import (
     SessionNotFound,
 )
 from ..models.usage import model_from_header
-from .events_v1 import ProjectionState, project
+from .events_v1 import ProjectionState, project, restore_host_record
 from .listeners import Broadcaster, StoredEvent
 from .live import LiveText, advance, snapshot
 from .models import RunEvent
@@ -90,15 +90,8 @@ class _Stream:
     push_lock: asyncio.Lock = field(default_factory=asyncio.Lock)
 
 
-# 宿主插件写进会话日志的事实（宿主 state.mjs 的 recordFact）：自动批准、技能加载、技能门。到这里还原成原来的帧
-# （kind 是事件类型、data 是事件内容），投影、技能运行事实照旧按它们认；从设备上传来的同样还原
-HOST_FACTS = frozenset({"approval/auto", "skill/loaded", "skill-gate/passed", "skill-gate/failed", "skill-gate/nudged"})
-
-
-def _host_fact(kind: str, data: object) -> tuple[str, object]:
-    if kind == "session/event" and isinstance(data, dict) and data.get("type") in HOST_FACTS:
-        return str(data["type"]), data.get("data")
-    return kind, data
+# 宿主插件写进会话日志的事实（自动批准、技能加载、技能门、内容拦截）落库前还原成原来的帧（events_v1 的
+# restore_host_record，投影也用它）：投影、技能运行事实照旧按原来的类型认；从设备上传来的同样还原
 
 def _from_host(epoch: str) -> bool:
     return epoch == ROOT_SOURCE or epoch.startswith(f"{ROOT_SOURCE}:")
@@ -340,7 +333,7 @@ class EventPump:
         if frame.epoch == LIVE_SOURCE:
             await self._accept_live(stream, frame)
             return
-        kind, data = _host_fact(frame.kind, clean_json(frame.data))
+        kind, data = restore_host_record(frame.kind, clean_json(frame.data))
         await self._follow_model(stream, kind, data)
         seq = stream.seq + 1
         projection, ui = project(stream.projection, kind, data, seq=seq, time=frame.time)

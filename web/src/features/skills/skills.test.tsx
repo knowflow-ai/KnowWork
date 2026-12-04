@@ -65,15 +65,23 @@ function api(extra = {}) {
   });
 }
 
-const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
+// 一个技能一张卡片（ui/CapabilityCard，按名字找）
+const rowOf = async (name: string) => screen.findByRole('article', { name });
 
 describe('技能页（使用端）', () => {
-  it('「可以用的」列出空间、自带、我的技能，来源只写文字', async () => {
+  it('「可以用的」按来源分组列出空间、自带、我的技能，卡片上写来源和版本；能按来源筛', async () => {
     api();
     renderWithApp(<SkillsPage />, { route: '/skills' });
-    expect(within(await rowOf('contract-review')).getByText('空间')).toBeInTheDocument();
-    expect(within(await rowOf('office-docx')).getByText('内置')).toBeInTheDocument();
-    expect(within(await rowOf('my-notes')).getByText('我的')).toBeInTheDocument();
+    expect(await rowOf('contract-review')).toHaveTextContent('空间 · 2.0.0');
+    expect(
+      within(screen.getByRole('region', { name: '内置' })).getByRole('article', { name: 'office-docx' }),
+    ).toBeInTheDocument();
+    expect(
+      within(screen.getByRole('region', { name: '我的' })).getByRole('article', { name: 'my-notes' }),
+    ).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('radio', { name: '内置' }));
+    expect(screen.queryByRole('article', { name: 'contract-review' })).not.toBeInTheDocument();
+    expect(screen.getByRole('article', { name: 'office-docx' })).toBeInTheDocument();
   });
 
   it('「我的技能」写明没生效的原因与提交进度', async () => {
@@ -82,8 +90,8 @@ describe('技能页（使用端）', () => {
     const shadowed = await rowOf('summary');
     expect(within(shadowed).getByText('没生效')).toBeInTheDocument();
     expect(within(shadowed).getByText('有同名的空间技能或企业技能，对话里用的是那一份')).toBeInTheDocument();
-    expect(within(await rowOf('tender-diff')).getByText('和已有技能重复')).toBeInTheDocument();
-    expect(within(await rowOf('weekly')).getByText('待审核')).toBeInTheDocument();
+    expect(await rowOf('tender-diff')).toHaveTextContent('和已有技能重复');
+    expect(await rowOf('weekly')).toHaveTextContent('空间：待审核');
   });
 
   it('上传技能包：发到个人技能，提示上传即可用', async () => {
@@ -102,8 +110,8 @@ describe('技能页（使用端）', () => {
       [`DELETE ${B}/me/skills/p4/submission`]: new Response(null, { status: 204 }),
     });
     renderWithApp(<SkillsPage />, { route: '/skills?tab=mine' });
-    await userEvent.click(within(await rowOf('my-notes')).getByRole('button', { name: /更多/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: '提交到空间' }));
+    // 能提交的卡片上直接有「提交到空间」
+    await userEvent.click(within(await rowOf('my-notes')).getByRole('button', { name: '提交到空间' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.type(within(dialog).getByLabelText('给审核人的话'), '部门都用得上');
     await userEvent.click(within(dialog).getByRole('button', { name: '提交' }));
@@ -111,9 +119,25 @@ describe('技能页（使用端）', () => {
       expect(calls.find('POST', `${B}/me/skills/p1/submission`)[0]?.body).toEqual({ note: '部门都用得上' }),
     );
 
+    // 待审的：卡片上没有「提交到空间」，「…」里能撤回
+    expect(
+      within(await rowOf('weekly')).queryByRole('button', { name: '提交到空间' }),
+    ).not.toBeInTheDocument();
     await userEvent.click(within(await rowOf('weekly')).getByRole('button', { name: /更多/ }));
-    expect(screen.queryByRole('menuitem', { name: '提交到空间' })).not.toBeInTheDocument();
     await userEvent.click(await screen.findByRole('menuitem', { name: '撤回提交' }));
     await waitFor(() => expect(calls.find('DELETE', `${B}/me/skills/p4/submission`)).toHaveLength(1));
+  });
+
+  it('扩展的位置：上沿「上传技能包」旁边的按钮（例如「创建技能」），每张卡片上的操作（例如「修改」，带上技能名）', async () => {
+    const { register } = await import('../../slots/registry');
+    register('skills.actions', { children: <button type="button">创建技能</button> });
+    register('skills.item.actions', {
+      Component: ({ skill }) => <button type="button">{`修改 ${skill.name}`}</button>,
+    });
+    api();
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=mine' });
+    expect(await screen.findByRole('button', { name: '创建技能' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /上传技能包/ })).toBeInTheDocument();
+    expect(within(await rowOf('weekly')).getByRole('button', { name: '修改 weekly' })).toBeInTheDocument();
   });
 });

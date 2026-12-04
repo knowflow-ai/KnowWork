@@ -11,7 +11,7 @@
 （实测：没声明的，插件放在宿主目录以外时导入失败、整个插件加载不了）。上传时查一遍，漏了当场说明。
 
 静态扫描只看插件自己的代码（不看它带的 node_modules），按关键字找它用到的能力，结果给上传的人和管理员看：只提示、不拦。
-压过或混淆过的代码可能扫不全，所以它不是安全边界；边界是插件跑在哪（个人的宿主容器里）。
+压过或混淆过的代码可能扫不全，所以它不是安全边界：空间插件靠空间管理员审核后才进共享宿主，个人插件只在本人的电脑上跑。
 
 插件页上给人看的标题、一句话说明、说明文档、组件清单，照 DSH 官方插件页（dsh-client-ui-plugin-manager、
 dsh-plugin-detail，0.2.2-rc.5）的取法从包里读，同样只读文件、不执行代码：
@@ -21,6 +21,8 @@ dsh-plugin-detail，0.2.2-rc.5）的取法从包里读，同样只读文件、�
   或文件不在的，官方是报读取失败、不退回 README，我们同样不显示（不拦上传）；
 - 组件清单：配置补丁里插入的那几行（cordis:group 分组展开），用包本身的就用上面的标题和说明，别的只写模块名
   （官方对子路径插件读它导出的语言文件，要执行代码才知道，这里不做）。
+
+界面清单（package.json 的 knowwork 字段：工具、只给界面的工具、界面）另在 ui_manifest.py 读和检查。
 """
 
 import hashlib
@@ -29,9 +31,13 @@ import json
 import posixpath
 import re
 import tarfile
-from dataclasses import dataclass
+from collections.abc import Callable
+from dataclasses import dataclass, field
 
 import yaml
+
+from .data_tables import TablesInvalid, parse_tables
+from .ui_manifest import ManifestInvalid, UiManifest, read_ui_manifest
 
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 MAX_UNPACKED_BYTES = 400 * 1024 * 1024
@@ -64,11 +70,16 @@ _CAPABILITIES: tuple[tuple[str, re.Pattern[str]], ...] = (
                            r"""|['"](?:undici|axios|node-fetch|got|ws)['"]""")),
     ("env", re.compile(r"\bprocess\.env\b")),
     ("llm-stream", re.compile(r"""['"]llm/stream['"]""")),
+    # 用调它的智能体调这段对话里的工具（知识库、MCP）、派子智能体：权限不超过用的人，列出来给审批的人看
+    ("agent-tools", re.compile(r"\.tools\.execute\s*\(")),
+    ("subagents", re.compile(r"\bstartActivation\s*\(")),
 )
 CAPABILITY_KEYS = tuple(key for key, _ in _CAPABILITIES)
 # 代码里导入的官方包：import … from '@deepseek-ai/x'、import('@deepseek-ai/x/y')、require('@deepseek-ai/x')
 _OFFICIAL_IMPORT = re.compile(r"""(?:from\s*|import\s*\(?\s*|require\s*\(\s*)['"](@deepseek-ai/[a-z0-9][a-z0-9._-]*)""")
 _BUNDLED_OFFICIAL = re.compile(r"^node_modules/(@deepseek-ai/[a-z0-9][a-z0-9._-]*)/")
+# 代码里的相对引用（import … from './x'、import('../x')、require('./x')）：宿主代码不许引 ui/ 下的文件（见 _scannable）
+_RELATIVE_IMPORT = re.compile(r"""(?:from\s*|import\s*\(?\s*|require\s*\(\s*)['"](\.{1,2}/[^'"]*)['"]""")
 
 
 class ArchiveInvalid(ValueError):
@@ -100,6 +111,13 @@ class InspectedArchive:
     title: str = ""  # 作者在语言文件里写的标题；没写为空，界面上显示包名
     detail: str = ""  # 说明文档（Markdown）
     components: tuple[Component, ...] = ()
+    ui_manifest: UiManifest = field(default_factory=UiManifest)  # 界面清单（ui_manifest.py）
+    # 配置补丁里插入新条目以外的操作（停用、改动别的条目、往别的分组里插），按条目编号列；空间插件要进共享宿主，有这些不收
+    other_patches: tuple[str, ...] = ()
+    # 配置补丁插入的、不是加载本包代码的模块（包名或包名/子路径以外的，分组展开）；空间插件要进共享宿主，有这些不收
+    foreign_modules: tuple[str, ...] = ()
+    # 清单里声明的数据表（knowwork.data.tables，data_tables.py 规整过的样子：表名 → 声明）
+    data_tables: dict = field(default_factory=dict)
 
 
 def _safe(raw: str) -> str:
@@ -153,7 +171,7 @@ def inspect_archive(data: bytes) -> InspectedArchive:
 
 def _inspect(data: bytes) -> InspectedArchive:
     roots: set[str] = set()
-    paths: set[str] = set()
+    sizes: dict[str, int] = {}  # 包里每个文件的大小（界面清单核对界面文件用）
     manifest: dict | None = None
     found: set[str] = set()
     imported: set[str] = set()
@@ -178,7 +196,7 @@ def _inspect(data: bytes) -> InspectedArchive:
             unpacked += member.size
             if unpacked > MAX_UNPACKED_BYTES:
                 raise ArchiveInvalid("unpacked_too_large", f"解开后超过 {MAX_UNPACKED_BYTES // (1024 * 1024)}MB 上限")
-            paths.add(inner)
+            sizes[inner] = member.size
             own = _BUNDLED_OFFICIAL.match(inner)
             if own:
                 bundled.add(own.group(1))
@@ -194,27 +212,63 @@ def _inspect(data: bytes) -> InspectedArchive:
                 text = _read(archive, member).decode("utf-8", errors="ignore")
                 found.update(key for key, pattern in _CAPABILITIES if key not in found and pattern.search(text))
                 imported.update(_OFFICIAL_IMPORT.findall(text))
+                _refuse_ui_imports(inner, text)
     if manifest is None:
         raise ArchiveInvalid("missing_manifest", "压缩包里没有 package.json（要在顶层目录下）")
     name, version, patch, description = _identity(manifest)
-    if patch not in paths:
+    if patch not in sizes:
         raise ArchiveInvalid("missing_patch", f"package.json 里 dsh.bundle.patch 指向的 {patch} 不在压缩包里")
     peers = manifest.get("peerDependencies")
     missing = sorted(imported - bundled - set(peers if isinstance(peers, dict) else ()))
     if missing:
         raise ArchiveInvalid("undeclared_peer", "代码里用到的官方包没有写进 package.json 的 peerDependencies，装上后会加载失败："
                              + "、".join(missing[:5]))
+    try:
+        ui_manifest = read_ui_manifest(manifest, sizes)
+    except ManifestInvalid as error:
+        raise ArchiveInvalid("invalid_ui_manifest", str(error)) from error
+    _require_rows(docs.get(patch), name, bool(ui_manifest.tools or ui_manifest.ui))
+    data_tables = _data_tables(manifest)
     title, description = _presentation(docs, name, description)
     return InspectedArchive(name=name, version=version, description=description,
                             digest=hashlib.sha256(data).hexdigest(), size=len(data),
-                            capabilities=tuple(key for key in CAPABILITY_KEYS if key in found),
+                            capabilities=_capabilities(found, ui_manifest),
                             title=title, detail=_detail(docs),
-                            components=_components(docs.get(patch), name, title, description))
+                            components=_components(docs.get(patch), name, title, description),
+                            ui_manifest=ui_manifest, other_patches=_other_patches(docs.get(patch)),
+                            foreign_modules=_foreign_modules(docs.get(patch), name),
+                            data_tables=data_tables)
+
+
+def _capabilities(found: set[str], ui_manifest: UiManifest) -> tuple[str, ...]:
+    """宿主代码里扫出来的，加上界面声明了要连外部地址（「界面联网」）。"""
+    reaches = any(item.connect_domains or item.resource_domains for item in ui_manifest.ui)
+    return tuple(key for key in CAPABILITY_KEYS if key in found) + (("ui-network",) if reaches else ())
+
+
+def _data_tables(manifest: dict) -> dict:
+    own = manifest.get("knowwork")
+    try:
+        tables = parse_tables(own.get("data") if isinstance(own, dict) else None)
+    except TablesInvalid as error:
+        raise ArchiveInvalid("invalid_data_tables", f"清单里的数据表写得不对：{error}") from error
+    return {name: table.to_json() for name, table in tables.items()}
+
+
+def _refuse_ui_imports(inner: str, text: str) -> None:
+    """ui/ 下的文件不扫能力（见 _scannable），宿主代码要是引用它们，扫描就被绕过去了：直接拒绝。"""
+    for spec in _RELATIVE_IMPORT.findall(text):
+        target = posixpath.normpath(posixpath.join(posixpath.dirname(inner), spec))
+        if target == "ui" or target.startswith("ui/"):
+            raise ArchiveInvalid("host_imports_ui", f"宿主代码 {inner} 引用了 ui/ 下的 {spec}：ui/ 下只放界面的文件，"
+                                 "宿主代码要用的放到别的目录")
 
 
 def _scannable(inner: str, size: int) -> bool:
+    """宿主代码才扫：ui/ 下是界面的文件（含库的浏览器版），在浏览器沙箱里跑，联网由清单声明（ui_manifest.py）。
+    宿主代码引用 ui/ 下的文件会被拒（_refuse_ui_imports），扫描绕不过去。"""
     return (inner.endswith(_CODE_SUFFIXES) and size <= MAX_SCANNED_FILE_BYTES
-            and "node_modules/" not in f"/{inner}")
+            and "node_modules/" not in f"/{inner}" and not inner.startswith("ui/"))
 
 
 def _read(archive: tarfile.TarFile, member: tarfile.TarInfo) -> bytes:
@@ -294,12 +348,84 @@ def _rows(items: object, depth: int = 0) -> list[tuple[str, str]]:
     return found
 
 
+class _PatchLoader(yaml.SafeLoader):
+    """读配置补丁：cordis 的自定义标签（!!js 这类，宿主加载时才求值）在这里只当普通值，不报错、不求值。"""
+
+
+def _any_tag(loader: yaml.SafeLoader, _suffix: str, node: yaml.Node) -> object:
+    if isinstance(node, yaml.ScalarNode):
+        return loader.construct_scalar(node)
+    if isinstance(node, yaml.SequenceNode):
+        return loader.construct_sequence(node, deep=True)
+    return loader.construct_mapping(node, deep=True) if isinstance(node, yaml.MappingNode) else None
+
+
+_PatchLoader.add_multi_constructor("!", _any_tag)
+_PatchLoader.add_multi_constructor("tag:yaml.org,2002:js", _any_tag)
+
+UNREADABLE_PATCH = "（读不出来）"
+
+
+def _operations(patch: str) -> list | None:
+    """配置补丁的操作列表；读不出来是 None"""
+    try:
+        operations = yaml.load(patch, Loader=_PatchLoader)
+    except yaml.YAMLError:
+        return None
+    return operations if isinstance(operations, list) else None
+
+
+def _other_patches(patch: str | None) -> tuple[str, ...]:
+    """插入新条目（顶层 `- insert: [...]`）以外的操作，同宿主 uploaded-plugins.mjs 的 rowsOf：那边只装插入行、其余跳过，
+    这边上传空间插件时就说清楚。"""
+    if not patch:
+        return ()
+    operations = _operations(patch)
+    if operations is None:
+        return (UNREADABLE_PATCH,)
+    found = []
+    for operation in operations:
+        if isinstance(operation, dict) and isinstance(operation.get("insert"), list) and "id" not in operation:
+            continue
+        label = operation.get("id") if isinstance(operation, dict) else None
+        found.append(str(label)[:64] if label is not None
+                     else ",".join(map(str, operation))[:64] if isinstance(operation, dict) else str(operation)[:64])
+    return tuple(found)
+
+
+def _require_rows(patch: str | None, name: str, has_code: bool) -> None:
+    """照官方 Creator 装包时的规矩（dsh-creation-recommendations：补丁添加该新包自身的条目）：补丁至少插入一行，不然什么都
+    不加载；声明了工具或界面的插件，要有一行加载本包自己的代码（行的 name 是包名或它的子路径）。只装官方包的配置包
+    （接 MCP 这类）不要求自己的行。出过：补丁编成别的样子、行的 name 写成标题，装上了插件代码却从来没加载。"""
+    try:
+        operations = yaml.load(patch, Loader=_PatchLoader) if patch else None
+    except yaml.YAMLError:
+        return  # YAML 本身坏了不在这里判（空间插件那条规则会拒；个人插件装上后宿主核对它跑没跑起来）
+    # 读得出来但不是操作列表（编成 cordis: plugins: 这类样子）照样算没有插入行
+    rows = [row for operation in operations if isinstance(operation, dict) for row in _rows(operation.get("insert"))] \
+        if isinstance(operations, list) else []
+    template = f"照模板写成「- insert:」下面一行，id 是 '{name}:main'，name 是 '{name}'"
+    if not rows:
+        raise ArchiveInvalid("no_rows", f"配置补丁 cordis.patch.yml 没有插入任何插件行，装上后什么都不会加载：{template}")
+    if has_code and not any(module == name or module.startswith(f"{name}/") for _row, module in rows):
+        raise ArchiveInvalid("no_own_row", f"配置补丁里没有加载本插件代码的行（行的 name 要是包名 {name}），装上后工具和界面操作都用不了："
+                             + template)
+
+
+def _foreign_modules(patch: str | None, name: str) -> tuple[str, ...]:
+    """补丁插入的别的模块（照官方 Creator 的打包规则，插入的只能是本包或本包导出的）：去重，按出现的先后。"""
+    operations = _operations(patch) if patch else None
+    modules = (module for operation in operations or () if isinstance(operation, dict)
+               for _row, module in _rows(operation.get("insert"))
+               if module != name and not module.startswith(f"{name}/"))
+    return tuple(dict.fromkeys(modules))[:MAX_COMPONENTS]
+
+
 def _components(patch: str | None, name: str, title: str, description: str) -> tuple[Component, ...]:
     if not patch:
         return ()
-    try:
-        operations = yaml.safe_load(patch)
-    except yaml.YAMLError:
+    operations = _operations(patch)
+    if operations is None:
         return ()
     rows = [row for operation in (operations if isinstance(operations, list) else [])
             if isinstance(operation, dict) for row in _rows(operation.get("insert"))]
@@ -307,3 +433,17 @@ def _components(patch: str | None, name: str, title: str, description: str) -> t
         Component(id=row_id, module=module, title=title or name, description=description) if module == name
         else Component(id=row_id, module=module, title=module)
         for row_id, module in rows[:MAX_COMPONENTS])
+
+
+def read_files(data: bytes, limit: Callable[[str], int | None]) -> dict[str, bytes]:
+    """一趟读完压缩包里要的文件：limit(相对包根的路径) 给这个文件的大小上限，不要的给 None；超过上限的、找不到的
+    不在结果里。上传时已经检查过布局。同步、吃 CPU：调用方放到线程里跑。"""
+    found: dict[str, bytes] = {}
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as archive:
+        for member in archive:
+            path = member.name.partition("/")[2]
+            cap = limit(path) if member.isfile() else None
+            if cap is not None and member.size <= cap:
+                found[path] = _read(archive, member)
+    return found
+

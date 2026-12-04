@@ -9,6 +9,7 @@ import { PlaceSelect } from '../components/PlaceSelect';
 import { SERVER_SOURCE, startableSources, type ConversationSource } from '../sources';
 
 const noBlocker = () => null;
+const noDraft = () => null;
 
 export interface StartPlace {
   readonly source: ConversationSource;
@@ -46,4 +47,16 @@ export function useStartPlace(hidden = false): StartPlace {
       </>
     ) : undefined;
   return { source, blocker, below };
+}
+
+/**
+ * 新对话页备着的空白对话（来源的 useDraft，照 DSH 官方新会话先有会话）：选中的来源给了、能发时是它的编号，否则 null。
+ * 每个来源的 hook 都调（来源列表不变，hook 顺序稳定），只有选中的那个去备
+ */
+export function useStartDraft(place: StartPlace, preset: string | undefined): string | null {
+  const [sources] = useState(startableSources);
+  const drafts = sources.map((item) =>
+    (item.useDraft ?? noDraft)(item.id === place.source.id && place.blocker === null, preset),
+  );
+  return drafts[sources.findIndex((item) => item.id === place.source.id)] ?? null;
 }

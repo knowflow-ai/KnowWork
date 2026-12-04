@@ -51,6 +51,8 @@ class FakeKernel:
         self.cancelled: list[str] = []
         self.answered: list[tuple[str, str, object]] = []
         self.answer_effects: list = []  # 依次作用于 answer_question：异常则抛出
+        self.plugin_tool_effects: list = []  # 依次作用于 call_plugin_tool：异常则抛出
+        self.plugin_calls: list[tuple] = []
         self.goals_armed: dict[str, bool | BaseException] = {}  # 各会话目标的自动续跑开着没有；异常则抛出
 
     async def subscribe(self, session_id, *, positions=None):
@@ -102,6 +104,15 @@ class FakeKernel:
     async def pending_questions(self, session_id):
         question = Question(id="fmt", question="格式？", options=(QuestionOption(label="PDF"),))
         return [PendingQuestion(id="call_1", state="open", questions=(question,))]
+
+    async def call_plugin_tool(self, session_id, plugin, tool, arguments):
+        effect = self.plugin_tool_effects.pop(0) if self.plugin_tool_effects else None
+        await asyncio.sleep(0)
+        if isinstance(effect, BaseException):
+            raise effect
+        self.plugin_calls.append((session_id, plugin, tool, arguments))
+        from knowwork_server.kernel.contract import PluginToolResult
+        return PluginToolResult(content=({"type": "text", "text": "ok"},))
 
     async def answer_question(self, session_id, question_id, answer):
         effect = self.answer_effects.pop(0) if self.answer_effects else None

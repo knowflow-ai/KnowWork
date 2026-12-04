@@ -1,7 +1,7 @@
 {
   "name": "@knowwork/runtime-host",
   "private": true,
-  "version": "0.1.4",
+  "version": "0.1.5",
   "type": "module",
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
@@ -9,9 +9,11 @@
   "description": "KnowWork 运行时宿主：基于 DeepSeek Harness 官方配置档机制",
   "dependencies": {
     "@deepseek-ai/dsh": "0.2.3-alpha.2",
+    "@deepseek-ai/dsh-app-boot": "0.2.3-alpha.2",
     "@deepseek-ai/dsh-host-plugin-inventory": "0.2.3-alpha.2",
     "@deepseek-ai/dsh-ssh": "0.2.3-alpha.2",
     "@deepseek-ai/dsh-subprocess-ssh": "0.2.3-alpha.2",
+    "tar": "7.5.23",
     "zod": "4.6.6"
   },
   "devDependencies": {

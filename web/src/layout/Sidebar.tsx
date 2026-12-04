@@ -1,5 +1,5 @@
 /**
- * 使用端左侧浅灰侧栏：新对话、技能、扩展注册的入口（app.nav，入口下面可以挂子项）、扩展画的分组（app.sidebar.groups，
+ * 使用端左侧浅灰侧栏：新对话、技能、插件、扩展注册的入口（app.nav，入口下面可以挂子项）、扩展画的分组（app.sidebar.groups，
  * 例如桌面端的本机工作区）、最近会话（分页，分组里已经有的不再列）；底部是用户菜单（管理员从这里进管理后台）。
  * 顶上一行右边是「搜索对话」（放大镜，或 Ctrl/⌘ + K）和「收起侧栏」，照 ChatGPT；收起时放大镜在「新对话」下面。
  * 照 ChatGPT 可以收起：右上角的按钮（或 Ctrl/⌘ + Shift + S）收成一条只有图标的窄栏，最近会话不显示，
@@ -7,7 +7,13 @@
  */
 import { Fragment, type ReactNode } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { Bolt, ComposeEditSquare, Search, Sidebar as SidebarIcon } from '@openai/apps-sdk-ui/components/Icon';
+import {
+  Bolt,
+  ComposeEditSquare,
+  Plugin,
+  Search,
+  Sidebar as SidebarIcon,
+} from '@openai/apps-sdk-ui/components/Icon';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
 import { NavLink, useMatch } from 'react-router';
 import { DEFAULT_MARK } from '../api/system';
@@ -164,6 +170,8 @@ export function Sidebar() {
         </Tooltip>
       ) : null}
       <Entry to="/skills" icon={<Bolt />} label="技能" collapsed={collapsed} />
+      {/* 插件和技能并列（原来在个人设置的「我的插件」），图标同管理后台的「插件」 */}
+      <Entry to="/plugins" icon={<Plugin />} label="插件" collapsed={collapsed} />
       {slotItems('app.nav').map(({ to, end, icon, label, Sub }) => (
         <Fragment key={to}>
           <Entry to={to} end={end} icon={icon} label={label} collapsed={collapsed} />

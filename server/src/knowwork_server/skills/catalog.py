@@ -10,14 +10,18 @@
   也可以是该技能更早的发布版本（会话钉住打开时的版本），但不能是草稿或别的技能的包。
 """
 
+import asyncio
+import hashlib
+import io
 import logging
+import zipfile
 
 from sqlalchemy import select
 
 from ..access.rls import set_workspace
 from ..access.workspaces import PLATFORM_WORKSPACE_ID
 from .blobstore import BlobStore
-from .errors import BlobIntegrityError, SkillNotFound
+from .errors import BlobIntegrityError, SkillFilesTooLarge, SkillNotFound
 from .layers import (
     BUNDLED,
     DEFAULT,
@@ -30,13 +34,16 @@ from .layers import (
     usable,
 )
 from .models import Skill, SkillRelease
+from .package import PackageLimits
 from .service import AccessChecker, StorageUnavailable, scope_key
-from .views import CatalogEntry, SkillContent, catalog_entry
+from .views import CatalogEntry, SkillContent, SkillFile, catalog_entry
 
 log = logging.getLogger(__name__)
 
 MAX_CATALOG = 64
 MAX_CONTENT_BYTES = 1024 * 1024
+# 附带文件合计（解开后）：宿主加载时落到执行环境（云端每段对话写一次，桌面端每个版本一次），太大的不交
+MAX_FILES_BYTES = 50 * 1024 * 1024
 
 # 没进清单的技能：技能 id → (范围, 原因)
 Skipped = dict[str, tuple[str, str]]
@@ -124,6 +131,29 @@ class SkillCatalog:
             raise StorageUnavailable() from error
         return SkillContent(name=name, version=version, digest=digest, content_digest=content_digest, content=text)
 
+    async def files(self, workspace_id: str, user_id: str, name: str, digest: str) -> tuple[SkillFile, ...]:
+        """这段会话能用的这个技能在这个摘要上的附带文件（SKILL.md 以外，路径相对技能根目录）：宿主加载时落到执行环境
+        （方案 tech-design-skill-resources §4.1）。放行同 load；逐个按发布时记下的 SHA-256 核对。"""
+        entry = next((e for e in await self.for_session(workspace_id, user_id) if e.name == name), None)
+        if entry is None:
+            raise SkillNotFound("技能不在本会话的可用范围内")
+        home = PLATFORM_WORKSPACE_ID if entry.scope == "platform" else workspace_id  # 企业技能的发布记录在平台空间
+        release = await self._release(home, entry.skill_id, digest)
+        if release is None:
+            raise SkillNotFound("技能版本不在本会话的可用范围内")
+        listed = [item for item in release.manifest.get("files") or ()
+                  if isinstance(item, dict) and item.get("path") != "SKILL.md"]
+        if sum(int(item.get("size", 0)) for item in listed) > MAX_FILES_BYTES:
+            raise SkillFilesTooLarge()
+        if not listed:
+            return ()
+        try:
+            archive = await self._blobs.get(digest, max_bytes=PackageLimits().max_archive_bytes)
+        except BlobIntegrityError as error:
+            log.error("skill %s archive %s unreadable: %s", name, digest, error)
+            raise StorageUnavailable() from error
+        return await asyncio.to_thread(_extract, archive, str(release.manifest.get("rootPrefix") or ""), listed)
+
     async def _release(self, workspace_id: str, skill_id: str, digest: str) -> SkillRelease | None:
         async with self._sessionmaker() as session, session.begin():
             await set_workspace(session, workspace_id)
@@ -164,3 +194,20 @@ def _deduplicate(rows: list[Skill]) -> tuple[tuple[CatalogEntry, ...], Skipped]:
     if any(reason == "limit" for _, reason in skipped.values()):
         log.warning("session catalog truncated at %d skills", MAX_CATALOG)
     return tuple(entries), skipped
+
+
+def _extract(archive: bytes, root: str, listed: list[dict]) -> tuple[SkillFile, ...]:
+    """从技能包里取出这几个文件（root 是包里技能根目录的前缀），内容和发布时记下的 SHA-256 对不上就当存储坏了。"""
+    found: list[SkillFile] = []
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as package:
+            for item in listed:
+                path = str(item["path"])
+                data = package.read(root + path)
+                digest = hashlib.sha256(data).hexdigest()
+                if digest != item.get("sha256"):
+                    raise StorageUnavailable()
+                found.append(SkillFile(path=path, sha256=digest, content=data))
+    except (KeyError, zipfile.BadZipFile) as error:
+        raise StorageUnavailable() from error
+    return tuple(found)

@@ -236,6 +236,19 @@ export default class RemoteFileSystem extends FileSystem {
     return FsVersion(stat?.version ?? `missing:${target.targetKey}`)
   }
 
+  /**
+   * 按字节整份写（官方文件服务的合同只有 writeText）：技能的附带文件里有模板、图片，要原样写进会话容器（skill-files.mjs）。
+   * 不核对版本，目标是普通文件或不存在都直接覆盖；业务服务那边顺带建出上级目录。
+   */
+  async writeBytes(target, bytes, signal) {
+    return this.withLock(String(target.targetKey), async () => {
+      throwIfAborted(signal, 'write')
+      const data = Buffer.from(bytes).toString('base64')
+      const { stat } = await this.call('write', target, { data }, 'write', signal)
+      return FsVersion(stat?.version ?? `missing:${target.targetKey}`)
+    })
+  }
+
   async writeText(target, content, expected, signal) {
     return this.withLock(String(target.targetKey), async () => {
       const existing = await this.probe(target, 'write', signal)

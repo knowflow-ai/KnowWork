@@ -78,9 +78,14 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /etc/ssh/ssh_host_* \
  && mkdir -p /run/sshd /opt/dsh-ssh
 WORKDIR /opt/dsh-ssh
+# dsh-tools：创造模式里智能体在沙箱里自查写好的插件包（加载插件、真调一次工具），用的是真的官方工具定义（用替身查不出
+# 参数写法的错，装进宿主才激活失败）。它的依赖 dsh-ssh 已经带着，只多它本身约 600KB。
+# sucrase：自查编译插件界面（ui/*.jsx），和页面上插件界面运行时同一个编译器、同一版（web/package.json），编不过的这里就报出来
+ARG SUCRASE_VERSION=3.35.0
 RUN npm init -y >/dev/null \
  && npm install --no-audit --no-fund --registry="${NPM_REGISTRY}" \
       "@deepseek-ai/dsh-ssh@${DSH_VERSION}" "@deepseek-ai/dsh-ptc-runtime-node@${DSH_VERSION}" \
+      "@deepseek-ai/dsh-tools@${DSH_VERSION}" "sucrase@${SUCRASE_VERSION}" \
  && npm cache clean --force
 COPY deploy/docker/sandbox-ssh/sshd_config /etc/ssh/sshd_config_kw
 

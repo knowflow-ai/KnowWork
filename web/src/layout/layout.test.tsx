@@ -18,17 +18,27 @@ afterEach(() => {
 
 const page1 = {
   items: [
-    { id: 'c1', title: '季度总结', source: '', createdAt: null, updatedAt: null },
-    { id: 'c2', title: '', source: '', createdAt: null, updatedAt: null },
+    { id: 'c1', title: '季度总结', source: '', preset: '', createdAt: null, updatedAt: null },
+    { id: 'c2', title: '', source: '', preset: '', createdAt: null, updatedAt: null },
   ],
   next: '2026-10-18T00:00:00+00:00',
 };
+const LAYOUT_PRESET = { key: 'kw-layout-mode', label: '测试预设' };
 const page2 = {
   items: [
-    { id: 'c2', title: '', source: '', createdAt: null, updatedAt: null },
-    { id: 'c3', title: '旧会话', source: '', createdAt: null, updatedAt: null },
+    { id: 'c2', title: '', source: '', preset: '', createdAt: null, updatedAt: null },
+    { id: 'c3', title: '旧会话', source: '', preset: '', createdAt: null, updatedAt: null },
     // 企业微信机器人私聊来的（认人，会话记在本人名下）：标题后面标平台
-    { id: 'c4', title: '我的报销额度', source: 'wecom', createdAt: null, updatedAt: null },
+    { id: 'c4', title: '我的报销额度', source: 'wecom', preset: '', createdAt: null, updatedAt: null },
+    // 带会话预设的（扩展登记了名字的，例如创造模式）：标题后面标预设的名字
+    {
+      id: 'c5',
+      title: '做个报销登记',
+      source: '',
+      preset: 'kw-layout-mode',
+      createdAt: null,
+      updatedAt: null,
+    },
   ],
   next: null,
 };
@@ -81,6 +91,8 @@ describe('AppLayout 与侧栏', () => {
   });
 
   it('显示新对话、分页的最近会话与用户；管理入口不在侧栏，在用户菜单里', async () => {
+    const { register } = await import('../slots/registry');
+    register('chat.presets', LAYOUT_PRESET);
     api(true);
     renderWithApp(<AppLayout />, {
       route: '/chat',
@@ -94,6 +106,7 @@ describe('AppLayout 与侧栏', () => {
     expect(await screen.findByRole('link', { name: /旧会话/ })).toBeInTheDocument();
     expect(screen.getByRole('link', { name: /我的报销额度/ })).toHaveTextContent('企业微信');
     expect(screen.getByRole('link', { name: /旧会话/ })).not.toHaveTextContent('企业微信');
+    expect(screen.getByRole('link', { name: /做个报销登记/ })).toHaveTextContent('测试预设');
     expect(screen.getAllByRole('link', { name: /未命名对话/ })).toHaveLength(1);
     expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument();
     expect(await screen.findByText('李雷')).toBeInTheDocument();
@@ -115,6 +128,23 @@ describe('AppLayout 与侧栏', () => {
     await userEvent.click(screen.getByRole('button', { name: '账号菜单' }));
     expect(await screen.findByText('个人设置')).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: /管理后台/ })).not.toBeInTheDocument();
+  });
+
+  it('管理后台：成员提交上来的插件，「插件」菜单上显示待处理数（同技能的待审数）', async () => {
+    api(true, {
+      'GET /api/workspaces/default/plugins/uploads': jsonResponse({
+        plugins: [],
+        member_plugins: [
+          { id: 'pi_1', name: 'team-expense', scope: 'personal', owner: 'u-a', submitted: true },
+          { id: 'pi_2', name: 'my-notes', scope: 'personal', owner: 'u-b', submitted: false },
+        ],
+        settings: { allow_personal: true, allow_personal_device: true, blocked: [] },
+        cloud_available: true,
+      }),
+    });
+    renderWithApp(<AdminLayout />, { route: '/admin/members', path: '*' });
+    const link = await screen.findByRole('link', { name: /^插件/ });
+    expect(await within(link).findByLabelText('1 个待处理')).toHaveTextContent('1');
   });
 
   it('使用端的用户菜单里选回答语言，浏览器记住所选；管理后台的菜单里没有这一项', async () => {
@@ -232,7 +262,7 @@ describe('AppLayout 与侧栏', () => {
 
   it('flattenPages 去重并容忍空值', () => {
     expect(flattenPages(undefined)).toEqual([]);
-    expect(flattenPages([page1, page2]).map((c) => c.id)).toEqual(['c1', 'c2', 'c3', 'c4']);
+    expect(flattenPages([page1, page2]).map((c) => c.id)).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
   });
 });
 

@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '../../../test/user';
 import { jsonResponse, renderWithApp, routeFetch } from '../../../test/render';
-import { MyPluginsTab } from '../../settings/MyPluginsTab';
+import { MyPlugins } from '../../plugins/MyPlugins';
 import PluginsPage from './PluginsPage';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -37,7 +37,7 @@ const SHARED = {
   status: 'ready',
   reason: '',
   narrowed: false,
-  subjects: [],
+  grants: [],
   blocked: false,
   submitted: false,
 };
@@ -107,12 +107,12 @@ describe('插件详情（照官方插件页：说明文档、组件清单、信�
       }),
       [`GET ${B}/me/plugins/uploads/*/detail`]: jsonResponse({ detail: '# 用法\n\n写一句话就行' }),
     });
-    renderWithApp(<MyPluginsTab />);
-    // 带开关的设置行没有 group 角色（标题是开关的 label），按标题找到这一行
-    const row = (await screen.findByText('周报智能体 0.1.0')).closest<HTMLElement>('.kw-setting-row')!;
+    renderWithApp(<MyPlugins />, { route: '/plugins?tab=mine' });
+    // 插件页一个插件一张卡片，点名字打开详情
+    const row = await screen.findByRole('article', { name: '周报智能体' });
     expect(within(row).getByText(/把零散记录整理成周报/)).toBeInTheDocument();
     expect(calls.find('GET', `${B}/me/plugins/uploads/${PERSONAL.id}/detail`)).toHaveLength(0);
-    await userEvent.click(within(row).getByRole('button', { name: '详情' }));
+    await userEvent.click(within(row).getByRole('button', { name: '周报智能体' }));
     const sheet = await screen.findByRole('dialog', { name: '周报智能体' });
     expect(within(sheet).getByText('my-weekly 0.1.0')).toBeInTheDocument();
     expect(await within(sheet).findByRole('heading', { name: '用法' })).toBeInTheDocument();
@@ -138,10 +138,7 @@ describe('管理后台的插件页', () => {
     expect(await screen.findByText('已保存，新开的对话生效')).toBeInTheDocument();
     await waitFor(() => expect(within(row).getByRole('radio', { name: '可选' })).toBeChecked());
     // 可选的写明成员（包括管理员自己）去哪儿打开
-    expect(within(row).getByRole('link', { name: '个人设置的「我的插件」' })).toHaveAttribute(
-      'href',
-      '/settings?tab=plugins',
-    );
+    expect(within(row).getByRole('link', { name: '插件页' })).toHaveAttribute('href', '/plugins');
   });
 
   it('没有权限、没有预置插件时各有说明', async () => {
@@ -191,6 +188,58 @@ describe('管理后台的插件页', () => {
     await userEvent.click(within(row).getByRole('button', { name: '删除' }));
     await userEvent.click(screen.getAllByRole('button', { name: '删除' }).at(-1)!);
     await waitFor(() => expect(calls.find('DELETE', `${B}/plugins/uploads/${SHARED.id}`)).toHaveLength(1));
+  });
+
+  it('空间插件的给谁用带档位：全体成员默认使用，可以给对象更高的档，保存时整体交给后端', async () => {
+    const calls = routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse({ ...NO_UPLOADS, plugins: [SHARED] }),
+      [`PUT ${B}/plugins/uploads/*`]: jsonResponse({
+        ...SHARED,
+        grants: [{ subject: 'role:editor', action: 'owner' }],
+      }),
+    });
+    renderWithApp(<PluginsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '空间插件' }));
+    const row = (await screen.findByText('expense-check')).closest('tr')!;
+    await userEvent.click(within(row).getByRole('button', { name: '给谁用' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(within(dialog).getAllByText('全体成员').length).toBeGreaterThan(0);
+    expect(within(dialog).getByText(/编辑：能改共享数据/)).toBeInTheDocument();
+    const everyone = within(dialog)
+      .getByText('全体成员', { selector: '.kw-tiered-users-name' })
+      .closest('li')!;
+    await userEvent.click(within(everyone).getByRole('button'));
+    await userEvent.click(await screen.findByRole('option', { name: '管理（审批）' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(calls.find('PUT', `${B}/plugins/uploads/${SHARED.id}`)).toHaveLength(1));
+    expect(calls.find('PUT', `${B}/plugins/uploads/${SHARED.id}`)[0]?.body).toEqual({
+      grants: [{ subject: 'role:editor', action: 'owner' }],
+    });
+  });
+
+  it('预置插件也有给谁用（同空间插件，只有使用一档，不显示定档）', async () => {
+    const calls = routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({
+        plugins: [
+          { ...GOAL, mode: 'on', narrowed: true, grants: [{ subject: 'user:u-alice', action: 'use' }] },
+        ],
+      }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse(NO_UPLOADS),
+      [`PUT ${B}/plugins/goal`]: jsonResponse({ ...GOAL, mode: 'on' }),
+    });
+    renderWithApp(<PluginsPage />);
+    const row = await screen.findByRole('group', { name: '长任务目标' });
+    await userEvent.click(within(row).getByRole('button', { name: '长任务目标给谁用' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(dialog.querySelector('.kw-tiered-users')).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(calls.find('PUT', `${B}/plugins/goal`)).toHaveLength(1));
+    expect(calls.find('PUT', `${B}/plugins/goal`)[0]?.body).toEqual({
+      grants: [{ subject: 'user:u-alice', action: 'use' }],
+    });
   });
 
   it('上传被拒时把原因留在对话框里', async () => {
@@ -243,149 +292,57 @@ describe('管理后台的插件页', () => {
     await waitFor(() => expect(calls.find('PUT', `${B}/plugins/settings`)).toHaveLength(2));
     expect(calls.find('PUT', `${B}/plugins/settings`)[1]?.body).toMatchObject({ blocked: ['my-weekly'] });
   });
-});
-
-describe('个人设置里的我的插件', () => {
-  const MINE = {
-    id: PERSONAL.id,
-    name: 'my-weekly',
-    version: '0.1.0',
-    description: '',
-    scope: 'personal',
-    targets: ['cloud'],
-    capabilities: ['fs'],
-    status: 'ready',
-    reason: '',
-    enabled: true,
-    locked: false,
-    blocked: false,
-  };
-
-  it('全员启用的不能关，可选的自己开关', async () => {
+  it('成员提交上来的：页签标出待处理的个数，排在最前；转之前说清转完默认启用、全体成员都能用', async () => {
+    const submitted = { ...PERSONAL, id: 'pi_' + 'c'.repeat(32), name: 'team-expense', submitted: true };
     const calls = routeFetch({
-      [`GET ${B}/me/plugins`]: jsonResponse({
-        plugins: [
-          { ...GOAL, enabled: true, locked: true },
-          {
-            key: 'plan',
-            name: '规划模式',
-            description: '先出计划',
-            source: 'builtin',
-            enabled: false,
-            locked: false,
-          },
-        ],
-      }),
-      [`GET ${B}/me/plugins/uploads`]: jsonResponse({
-        plugins: [],
-        can_install: true,
-        can_install_device: true,
-      }),
-      [`PUT ${B}/me/plugins/plan`]: jsonResponse({ key: 'plan', enabled: true, locked: false }),
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse({ ...NO_UPLOADS, member_plugins: [PERSONAL, submitted] }),
+      [`POST ${B}/plugins/uploads/*/adopt`]: jsonResponse(SHARED, 201),
     });
-    renderWithApp(<MyPluginsTab />);
-    const locked = await screen.findByRole('switch', { name: '长任务目标' });
-    expect(locked).toBeChecked();
-    expect(locked).toBeDisabled();
-    expect(screen.getByText(/管理员已为全员启用/)).toBeInTheDocument();
-    const optional = screen.getByRole('switch', { name: '规划模式' });
-    expect(optional).not.toBeChecked();
-    await userEvent.click(optional);
-    await waitFor(() => expect(calls.find('PUT', `${B}/me/plugins/plan`)).toHaveLength(1));
-    expect(calls.find('PUT', `${B}/me/plugins/plan`)[0]?.body).toEqual({ enabled: true });
-  });
-
-  it('自己装的：能开关、能删、能再传；空间的默认启用不能关', async () => {
-    const calls = routeFetch({
-      [`GET ${B}/me/plugins`]: jsonResponse({ plugins: [] }),
-      [`GET ${B}/me/plugins/uploads`]: jsonResponse({
-        plugins: [
-          MINE,
-          {
-            ...MINE,
-            id: SHARED.id,
-            name: 'expense-check',
-            version: '1.2.0',
-            scope: 'workspace',
-            locked: true,
-          },
-        ],
-        can_install: true,
-        can_install_device: false,
-        cloud_available: true,
-      }),
-      [`PUT ${B}/me/plugins/uploads/*`]: jsonResponse({ ...MINE, enabled: false }),
-      [`POST ${B}/me/plugins/uploads`]: jsonResponse(MINE, 201),
-      [`POST ${B}/me/plugins/uploads/*/submit`]: jsonResponse({ ...MINE, submitted: true }),
-    });
-    renderWithApp(<MyPluginsTab />);
-    expect(await screen.findByRole('switch', { name: 'expense-check 1.2.0' })).toBeDisabled();
-    await userEvent.click(screen.getByRole('switch', { name: 'my-weekly 0.1.0' }));
-    await waitFor(() => expect(calls.find('PUT', `${B}/me/plugins/uploads/${MINE.id}`)).toHaveLength(1));
-    expect(calls.find('PUT', `${B}/me/plugins/uploads/${MINE.id}`)[0]?.body).toEqual({ enabled: false });
-
-    await userEvent.click(screen.getByRole('button', { name: '提交给管理员' }));
+    renderWithApp(<PluginsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '成员安装的（1 个待处理）' }));
+    await screen.findByText('team-expense');
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('team-expense');
+    expect(rows[0]).toHaveTextContent('已提交给你');
+    await userEvent.click(within(rows[0]!).getByRole('button', { name: '转成空间插件' }));
+    expect(await screen.findByText(/转完默认启用、全体成员都能用/)).toBeInTheDocument();
+    await userEvent.click(screen.getAllByRole('button', { name: '转成空间插件' }).at(-1)!);
     await waitFor(() =>
-      expect(calls.find('POST', `${B}/me/plugins/uploads/${MINE.id}/submit`)).toHaveLength(1),
+      expect(calls.find('POST', `${B}/plugins/uploads/${submitted.id}/adopt`)).toHaveLength(1),
     );
-
-    await userEvent.click(screen.getByRole('button', { name: '上传插件' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).queryByRole('checkbox', { name: /本机对话/ })).not.toBeInTheDocument();
-    fireEvent.change(within(dialog).getByLabelText('选择插件压缩包'), { target: { files: [archive()] } });
-    await userEvent.click(within(dialog).getByRole('button', { name: '上传' }));
-    await waitFor(() => expect(calls.find('POST', `${B}/me/plugins/uploads`)).toHaveLength(1));
-    expect(calls.find('POST', `${B}/me/plugins/uploads`)[0]?.query.get('targets')).toBe('cloud');
-  });
-
-  it('部署没开云端的插件运行环境：只能装给本机对话；本机也不许装时没有上传入口', async () => {
-    routeFetch({
-      [`GET ${B}/me/plugins`]: jsonResponse({ plugins: [] }),
-      [`GET ${B}/me/plugins/uploads`]: jsonResponse({
-        plugins: [],
-        can_install: true,
-        can_install_device: true,
-      }),
-    });
-    const first = renderWithApp(<MyPluginsTab />);
-    await userEvent.click(await screen.findByRole('button', { name: '上传插件' }));
-    const dialog = await screen.findByRole('dialog');
-    expect(within(dialog).queryByRole('checkbox', { name: /云端对话/ })).not.toBeInTheDocument();
-    expect(within(dialog).getByRole('checkbox', { name: /本机对话/ })).toBeChecked();
-    first.unmount();
-    vi.unstubAllGlobals();
-    routeFetch({
-      [`GET ${B}/me/plugins`]: jsonResponse({ plugins: [] }),
-      [`GET ${B}/me/plugins/uploads`]: jsonResponse({
-        plugins: [],
-        can_install: true,
-        can_install_device: false,
-      }),
-    });
-    renderWithApp(<MyPluginsTab />);
-    expect(await screen.findByText(/没有开放成员自己安装/)).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '上传插件' })).not.toBeInTheDocument();
-  });
-
-  it('空间没开放个人安装、管理员也没给插件：说明原因，没有上传入口', async () => {
-    routeFetch({
-      [`GET ${B}/me/plugins`]: jsonResponse({ plugins: [] }),
-      [`GET ${B}/me/plugins/uploads`]: jsonResponse({
-        plugins: [],
-        can_install: false,
-        can_install_device: false,
-      }),
-    });
-    renderWithApp(<MyPluginsTab />);
-    expect(await screen.findByText('管理员还没有给这个空间启用插件。')).toBeInTheDocument();
-    expect(screen.getByText(/没有开放成员自己安装/)).toBeInTheDocument();
-    expect(screen.queryByRole('button')).not.toBeInTheDocument();
   });
 });
 
 describe('上传的插件的试装结果', () => {
   it('管理页：正在试装的、没通过的在名字下面写明，详情里有试装结果和新增的工具；试装中隔一会儿刷新', async () => {
-    const passed = { ...SHARED, id: 'pi_' + 'c'.repeat(32), name: 'stamp', tools: ['kw_stamp'] };
+    const passed = {
+      ...SHARED,
+      id: 'pi_' + 'c'.repeat(32),
+      name: 'stamp',
+      tools: ['kw_stamp', 'stamp_confirm'],
+      ui: [
+        {
+          id: 'desk',
+          title: '盖章台',
+          placement: 'panel',
+          app: 'ui/desk.jsx',
+          connectDomains: ['https://api.example.com'],
+          resourceDomains: ['*'],
+        },
+        // 旧写法（对话卡片、HTML 文件，没有 app）不认，不列
+        {
+          id: 'card',
+          title: '盖章卡片',
+          placement: 'conversation',
+          file: 'ui/card.html',
+          tools: ['kw_stamp'],
+        },
+      ],
+      app_only_tools: ['stamp_confirm'],
+      official_client: true,
+    };
     const failed = {
       ...SHARED,
       id: 'pi_' + 'd'.repeat(32),
@@ -408,50 +365,25 @@ describe('上传的插件的试装结果', () => {
       await within(await waitFor(() => row('expense-check'))).findByText(/正在试装/),
     ).toBeInTheDocument();
     expect(within(row('broken')).getByText('没通过试装，不会生效：激活失败：缺依赖')).toBeInTheDocument();
-    expect(within(row('stamp')).queryByText(/试装/)).not.toBeInTheDocument();
+    // 作者没写标题：用界面名（同使用端的 pluginTitle），包名在详情的副标题里
+    expect(within(row('盖章台')).queryByText(/试装/)).not.toBeInTheDocument();
     await waitFor(() => expect(calls.find('GET', `${B}/plugins/uploads`).length).toBeGreaterThan(1), {
       timeout: 4000,
     });
 
-    await userEvent.click(within(row('stamp')).getByRole('button', { name: '详情' }));
-    const sheet = await screen.findByRole('dialog', { name: 'stamp' });
+    await userEvent.click(within(row('盖章台')).getByRole('button', { name: '详情' }));
+    const sheet = await screen.findByRole('dialog', { name: '盖章台' });
+    expect(within(sheet).getByText('stamp 1.2.0')).toBeInTheDocument();
     expect(within(sheet).getByText('通过')).toBeInTheDocument();
-    expect(within(sheet).getByText('kw_stamp')).toBeInTheDocument();
-  });
-
-  it('我的插件：还在试装的开关不能动；没开云端插件运行环境时详情写明没在服务端试装', async () => {
-    const mine = {
-      id: PERSONAL.id,
-      name: 'my-weekly',
-      version: '0.1.0',
-      description: '',
-      scope: 'personal',
-      targets: ['device'],
-      capabilities: [],
-      reason: '',
-      enabled: true,
-      locked: false,
-      blocked: false,
-    };
-    routeFetch({
-      [`GET ${B}/me/plugins`]: jsonResponse({ plugins: [] }),
-      [`GET ${B}/me/plugins/uploads`]: jsonResponse({
-        plugins: [
-          { ...mine, status: 'checking' },
-          { ...mine, id: 'pi_' + 'e'.repeat(32), name: 'offline', status: 'ready' },
-        ],
-        can_install: true,
-        can_install_device: true,
-        cloud_available: false,
-      }),
-      [`GET ${B}/me/plugins/uploads/*/detail`]: jsonResponse({ detail: '' }),
-    });
-    renderWithApp(<MyPluginsTab />);
-    expect(await screen.findByRole('switch', { name: 'my-weekly 0.1.0' })).toBeDisabled();
-    expect(screen.getByText(/正在试装/)).toBeInTheDocument();
-    const offline = screen.getByText('offline 0.1.0').closest<HTMLElement>('.kw-setting-row')!;
-    await userEvent.click(within(offline).getByRole('button', { name: '详情' }));
-    const sheet = await screen.findByRole('dialog', { name: 'offline' });
-    expect(within(sheet).getByText(/没有在服务端试装/)).toBeInTheDocument();
+    expect(within(sheet).getByText('kw_stamp、stamp_confirm')).toBeInTheDocument();
+    // 带的界面、只给界面用的操作、官方客户端界面这里不显示
+    expect(within(sheet).getByText('盖章台（右侧标签里打开，能全屏）')).toBeInTheDocument();
+    expect(within(sheet).getByText('stamp_confirm')).toBeInTheDocument();
+    expect(within(sheet).getByText(/包里带了官方客户端的界面，这里不显示/)).toBeInTheDocument();
+    // 界面声明的地址：审批时看得到连哪、从哪加载，写了 * 的说「任意地址」
+    expect(within(sheet).getByText('https://api.example.com')).toBeInTheDocument();
+    expect(within(sheet).getByText('任意地址')).toBeInTheDocument();
+    // 部署没开插件界面联网（列表里 ui_network 为假）：写明这些地址不生效
+    expect(within(sheet).getByText(/没有开放插件界面联网.*不生效/)).toBeInTheDocument();
   });
 });

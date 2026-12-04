@@ -142,6 +142,28 @@ class AccessService(EnterpriseMixin):
                                  if key not in current and key not in higher))
         return tuple(sorted(key for key in keys if key not in higher))
 
+    async def set_grants(self, actor_id: str, workspace_id: str, resource: str,
+                         grants: Mapping[str, str]) -> tuple[GrantView, ...]:
+        """设置一个资源上的全部显式授权：整体换成 grants（主体 → 使用、编辑或管理），同一个事务。
+
+        插件的「给谁用」带档位，在插件页一处定谁能用、谁能改共享数据、谁能审批，走这里；要空间管理员。空间角色的默认
+        权限（所有者对全部资源「管理」等）不是授出去的，不动。授权记录就是资源授权那张表，资源授权页照样看得到、撤得掉。"""
+        self._require(actor_id, workspace_id, Action.EDIT)
+        obj = grantable(Resource.parse(resource, types=self.resource_types), self.added_types)
+        wanted = {Subject.parse(subject): parse_action(action) for subject, action in grants.items()}
+        if len(wanted) > MAX_USERS:
+            raise InvalidInput(f"一次最多选 {MAX_USERS} 个对象")
+        defaults = set(R.default_role_policies(workspace_id))
+        targets = [R.permission(sub.key, workspace_id, obj.key, act) for sub, act in wanted.items()]
+        async with self._tx(workspace_id) as tx:
+            for sub in wanted:
+                await self._require_subject(tx, sub)
+            existing = [rule for rule in await store.permissions_of(tx.session, workspace_id, None, obj.key)
+                        if rule not in defaults]
+            await tx.remove_rules(*(rule for rule in existing if rule not in targets))
+            await tx.add_rules(*(target for target in targets if target not in existing and target not in defaults))
+        return tuple(GrantView(sub.key, obj.key, act) for sub, act in wanted.items())
+
     async def set_shares(self, workspace_id: str, resource: str, shares: Mapping[str, str]) -> tuple[GrantView, ...]:
         """所有者分享扩展登记的资源（例如问数的看板）：把这个资源上的授权整体换成 shares（主体 → 使用或编辑）。
 

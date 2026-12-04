@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor } from '@testing-library/react';
 import { pickOption } from '../../../test/user';
@@ -45,5 +46,43 @@ describe('回答方式下拉', () => {
     renderWithApp(<AnswerModeSelect />);
     await waitFor(() => expect(screen.getByRole('group', { name: '回答方式' })).toHaveTextContent('智能体'));
     expect(currentAnswerMode()).toBe('agent');
+  });
+
+  it('会话预设（例如创造模式）是下拉里的一项：选了按智能体答、把键交给页面；选回别的方式就清掉', async () => {
+    modes = { items: [] };
+    useAnswerMode.setState({ mode: 'quick' });
+    const chosen: (string | undefined)[] = [];
+    const items = [{ key: 'kw-test-mode', label: '测试模式', description: '当面一步步做' }];
+    function Page() {
+      const [value, setValue] = useState<string>();
+      return (
+        <AnswerModeSelect
+          preset={{
+            items,
+            ...(value ? { value } : {}),
+            onChange: (key) => {
+              chosen.push(key);
+              setValue(key);
+            },
+          }}
+        />
+      );
+    }
+    renderWithApp(<Page />);
+    await pickOption(document.body, '回答方式', /测试模式/);
+    expect(chosen).toEqual(['kw-test-mode']);
+    expect(currentAnswerMode()).toBe('agent');
+    expect(screen.getByRole('group', { name: '回答方式' })).toHaveTextContent('测试模式');
+    await pickOption(document.body, '回答方式', /快速问答/);
+    expect(chosen).toEqual(['kw-test-mode', undefined]);
+    expect(currentAnswerMode()).toBe('quick');
+  });
+
+  it('已有的预设对话：固定显示它、不能换', () => {
+    const items = [{ key: 'kw-test-mode', label: '测试模式' }];
+    renderWithApp(<AnswerModeSelect preset={{ items, value: 'kw-test-mode' }} />);
+    const group = screen.getByRole('group', { name: '回答方式' });
+    expect(group).toHaveTextContent('测试模式');
+    expect(group.querySelector('[aria-disabled="true"]')).not.toBeNull();
   });
 });

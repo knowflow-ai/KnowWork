@@ -30,6 +30,7 @@ from ..conversations.turn_state import TurnStateHook
 from ..documents.editing import ConversationFileEditing
 from ..identity.directory_accounts import DirectoryAccounts
 from ..identity.im_identities import ImIdentities
+from ..identity.lookup import IdentityLookup
 from ..identity.methods import LoginMethods
 from ..identity.oauth import DeviceLogin
 from ..identity.oauth_clients import OAuthClients
@@ -64,6 +65,8 @@ async def no_embed(principal: Any, request: Any, conversation_id: str) -> None:
 
 # 给不在服务端跑的会话签一种回调令牌：(空间, 会话, 用户) → 短期令牌与有效期
 DeviceTokenIssuer = Callable[[str, str, str], Awaitable[Exchanged]]
+# 给不在服务端跑的宿主签一种按人（不按会话）的回调令牌：(空间, 用户) → 短期令牌与有效期
+PersonTokenIssuer = Callable[[str, str], Awaitable[Exchanged]]
 
 @dataclass(frozen=True)
 class ApiContext:
@@ -105,6 +108,8 @@ class ApiContext:
     links: LinkSigner | None = None
     # 按用户 id 批量取姓名、邮箱与账号类型（同成员列表），给扩展的页面显示人名、分真人与渠道账号；查不到的 id 不出现在结果里
     profiles: ProfileLookup | None = None
+    # 按用户 id 取他的登录邮箱与各外部来源的账号名、工号、手机号（identity/lookup.py），给扩展按「本人」写规则；没给时按取不到身份处理
+    identities: IdentityLookup | None = None
     # 登记回合结束时要做的事（conversations/summaries.py 的 contribute(名字, 函数)）：拿到这一轮的提问、回答、状态与提问人，
     # 例如记忆排后台提取；返回的字典写进运行记录的 facts[名字]，返回 None 就不写。没给时登记了也不会被调用
     on_turn_ended: Callable[[str, Contributor], None] = lambda name, contributor: None
@@ -132,6 +137,10 @@ class ApiContext:
     # 沙箱的；技能：此刻的会话技能清单），会话归谁、能不能换由扩展先判。本机宿主拿它从公开入口 /api/extensions/tools、
     # /api/extensions/skills 回调（登记了原生应用才挂）。以后多一种回调，在这里多一个受众，扩展不用改
     device_tokens: Mapping[str, DeviceTokenIssuer] | None = None
+    # 同上，按人不按会话的：受众（plugin-data 插件数据）→ (空间, 用户) → 短期令牌与有效期。插件数据按「空间 + 人」存
+    # （plugins/data.py），本机宿主里的插件按它从哪个空间同步来的换那个空间的令牌，从公开入口 /api/extensions/plugin-data 回调。
+    # 能不能换（是不是桌面端登录的成员、空间开没开本机会话）由扩展先判
+    person_tokens: Mapping[str, PersonTokenIssuer] | None = None
     # 在用户设备上执行的对话（conversations/device.py）：建对话不开宿主会话、收设备送来的会话事件、查某人名下的这种对话。
     # 谁能建、谁能送、设备是谁由扩展判断（例如只认桌面端登录）
     device_conversations: DeviceConversations | None = None
@@ -188,6 +197,8 @@ class WorkerContext:
     access: AccessService | None = None
     # 目录同步的账号部分（同 ApiContext.accounts）
     accounts: DirectoryAccounts | None = None
+    # 同 ApiContext.identities（后台任务替人做事时按他本人的规则，例如评测按发起人的数据权限算真值）
+    identities: IdentityLookup | None = None
     # 替用户发起后台对话（conversations/background.py）：建会话、按回答方式发一轮、看状态、取消；会话不进本人的「最近」
     turns: BackgroundTurns | None = None
 

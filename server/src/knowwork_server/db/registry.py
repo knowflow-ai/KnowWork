@@ -30,7 +30,6 @@ MODEL_MODULES = (
     "knowwork_server.channels.models",
     "knowwork_server.content_safety.models",
     "knowwork_server.plugins.models",
-    "knowwork_server.hosts.models",
 )
 
 # 带 workspace_id 的业务表。identity 的表是全局的（账号跨空间），不在此列。
@@ -87,6 +86,9 @@ RLS_TABLES = (
     "plugin_installation",
     "plugin_switch",
     "plugin_workspace_setting",
+    "plugin_data",
+    "plugin_record",
+    "plugin_record_change",
 )
 
 

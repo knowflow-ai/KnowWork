@@ -2,7 +2,7 @@
 - 宿主令牌要对，插件种类要登记过，人要是空间成员，对话要在且归他；
 - 宿主上已经没有这段对话时以恢复方式打开，带上对话的属主与新令牌；还开着的不重开（可能正跑着一轮）；
 - 宿主打不开时回 503，宿主那边按官方的失败处理走；
-- 个人专属宿主带按人签的激活令牌：只能激活它主人自己的对话，别的令牌（模型令牌、别人的）不认。"""
+- 只认共享宿主的宿主令牌，别的令牌（模型令牌、按人签的）不认。"""
 
 from types import SimpleNamespace
 
@@ -10,7 +10,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from knowwork_server.conversations.activation import ACTIVATION_AUDIENCE, build_activation_router
+from knowwork_server.conversations.activation import build_activation_router
 from knowwork_server.conversations.listeners import Broadcaster
 from knowwork_server.conversations.pump import EventPump, PumpTimings
 from knowwork_server.conversations.replay import EventFeed
@@ -19,26 +19,13 @@ from knowwork_server.conversations.writer import BatchWriter
 from knowwork_server.db.base import in_workspace, make_engine, make_workspace_sessionmaker
 from knowwork_server.db.migrate import MAIN_LINE, upgrade_to_head
 from knowwork_server.kernel.contract import KernelError, SessionBusy, SessionNotFound, SessionOwner
-from knowwork_server.kernel.tokens import TokenError, TokenOwner, TokenSigner, derive_key
+from knowwork_server.kernel.tokens import TokenOwner, TokenSigner, derive_key
 
 from .fakes import FakeKernel
 
 pytestmark = pytest.mark.anyio
 HOST_TOKEN = "h" * 40
 SIGNER = TokenSigner(derive_key("s" * 40, "host-callback"))
-
-
-def owner_of(token: str):
-    try:
-        owner = SIGNER.verify(token, audience=ACTIVATION_AUDIENCE).owner
-    except TokenError:
-        return None
-    return None if owner is None else (owner.workspace_id, owner.user_id)
-
-
-def owned(user_id: str, workspace_id: str = "ws_a", audience: str = ACTIVATION_AUDIENCE) -> str:
-    return SIGNER.issue(audience=audience, workspace_id=workspace_id, ttl_seconds=60,
-                        owner=TokenOwner(workspace_id, user_id))
 MEMBERS = {("u1", "ws_a"), ("u2", "ws_a")}
 
 
@@ -55,8 +42,7 @@ async def world(app_db):
     service = ConversationService(kernel, sessionmaker, pump, EventFeed(sessionmaker, writer, broadcaster,
                                                                          pump.produced_upto))
     app = FastAPI()
-    app.include_router(build_activation_router(service, HOST_TOKEN, member=lambda user, ws: (user, ws) in MEMBERS,
-                                               owner_of=owner_of))
+    app.include_router(build_activation_router(service, HOST_TOKEN, member=lambda user, ws: (user, ws) in MEMBERS))
     http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://internal")
     with in_workspace("ws_a"):
         conversation = await service.create(workspace_id="ws_a", user_id="u1")
@@ -110,14 +96,12 @@ async def test_host_failure_is_reported(world):
     assert response.status_code == 503 and "internal_error" in response.json()["detail"]
 
 
-async def test_a_dedicated_host_activates_only_its_owners_conversations(world):
+async def test_only_the_shared_host_token_activates(world):
+    """只有一个共享宿主：只认它的宿主令牌，按人签的令牌（以前的个人专属宿主）一律不认。"""
     conversation_id = world.conversation.id
-    assert (await world.activate(_body(conversation_id, kind="goal"), token=owned("u1"))).status_code == 200
-    refused = await world.activate(_body(conversation_id, user_id="u2", kind="goal"), token=owned("u1"))
-    assert refused.status_code == 403, "说是别人的对话也不行：只能激活令牌上那个人的"
-    assert (await world.activate(_body(conversation_id), token=owned("u2"))).status_code == 403
-    assert (await world.activate(_body(conversation_id), token=owned("u1", audience="model"))).status_code == 401, \
-        "模型令牌不能拿来激活"
+    personal = SIGNER.issue(audience="host-activation", workspace_id="ws_a", ttl_seconds=60,
+                            owner=TokenOwner("ws_a", "u1"))
+    assert (await world.activate(_body(conversation_id, kind="goal"), token=personal)).status_code == 401
 
 
 async def test_rename_writes_the_title_into_the_official_title_on_the_host(world):

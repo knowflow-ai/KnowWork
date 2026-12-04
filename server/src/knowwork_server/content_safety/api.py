@@ -5,8 +5,7 @@
 - PUT /api/workspaces/{ws}/content-safety   保存（带打开时的版本，别人先改过回 409 和最新的一份）
 - GET /api/workspaces/{ws}/content-safety/sources/{id}/words   下载扩展登记的某份词表（txt），管理员看里面有什么
 
-宿主回调（只挂在内部端口，令牌用这段会话的工具令牌，另按当前授权再判一次是不是空间成员）。模型网关也来这里查：它拿个人
-专属宿主的模型令牌（带归属，见 kernel/tokens.py）来，按归属的空间与人查，不带会话：
+宿主回调（只挂在内部端口，令牌用这段会话的工具令牌，另按当前授权再判一次是不是空间成员）：
 - GET  /internal/extensions/content-safety/policy   开没开、哪几个方向、流式输出要留几个字、第几版，插件按会话缓存几秒
 - POST /internal/extensions/content-safety/check    送一段或几段文字来查；命中回阻断提示，不回命中的词（词表不出业务服务）
 登记了原生应用（桌面端）时，同一套接口在公开端口的 `/api/extensions/content-safety` 下再挂一份，给用户电脑上的本机宿主回调
@@ -42,8 +41,6 @@ class TokenVerifier(Protocol):
 
 
 MemberCheck = Callable[[str, str], bool]
-# 认模型网关转来的令牌：是带归属的模型令牌就返回（空间，人），否则 None
-OwnerOf = Callable[[str], tuple[str, str] | None]
 
 
 class PolicyBody(BaseModel):
@@ -135,20 +132,14 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 def build_internal_router(service: ContentSafetyService, tokens: TokenVerifier, is_member: MemberCheck, *,
-                          path_prefix: str = PREFIX, owner_of: OwnerOf | None = None) -> APIRouter:
-    """owner_of 只在内部端口给：模型网关凭专属宿主的模型令牌来查（不带会话）。"""
+                          path_prefix: str = PREFIX) -> APIRouter:
     router = APIRouter(prefix=path_prefix, include_in_schema=False)
 
     def caller_of(authorization: str | None) -> Caller:
         if authorization is None or not authorization.startswith("Bearer "):
             raise ToolAccessError(401, "unauthorized", "令牌无效")
-        token = authorization[7:]
-        owner = owner_of(token) if owner_of is not None else None
-        if owner is not None:
-            caller = Caller(workspace_id=owner[0], user_id=owner[1], session_id="")
-        else:
-            claims = tokens.verify(token)
-            caller = Caller(workspace_id=claims.workspace_id, user_id=claims.user_id, session_id=claims.session_id)
+        claims = tokens.verify(authorization[7:])
+        caller = Caller(workspace_id=claims.workspace_id, user_id=claims.user_id, session_id=claims.session_id)
         if not is_member(caller.user_id, caller.workspace_id):
             raise ToolAccessError(403, "forbidden", "已经不是这个空间的成员")
         return caller

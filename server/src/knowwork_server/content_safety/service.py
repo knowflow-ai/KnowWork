@@ -56,7 +56,7 @@ class Conflict(Exception):
 
 @dataclass(frozen=True)
 class Caller:
-    """宿主回调时，令牌认出来的这段会话归谁。模型网关来查时没有会话（session_id 为空），只知道是谁的专属宿主。"""
+    """宿主回调时，令牌认出来的这段会话归谁。"""
 
     workspace_id: str
     user_id: str
@@ -242,9 +242,7 @@ class ContentSafetyService:
         while len(self._recorded) > MAX_REMEMBERED_HITS:
             self._recorded.popitem(last=False)
         detail = {"direction": direction, "words": list(words), "word_count": total,
-                  "policy_version": policy.version, **({"tool": tool} if tool else {}),
-                  # 模型网关拦下的：专属宿主侧的检查没拦住（被插件绕开了，或查的是宿主侧不查的系统提示、工具定义）
-                  **({} if caller.session_id else {"via": "model_gateway"})}
+                  "policy_version": policy.version, **({"tool": tool} if tool else {})}
         session = caller.session_id or None
         await safe_record(self._audit, AuditEvent(
             workspace_id=caller.workspace_id, actor_type="human", actor_id=caller.user_id, action=BLOCKED_ACTION,

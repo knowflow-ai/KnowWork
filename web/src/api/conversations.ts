@@ -30,6 +30,8 @@ export interface ConversationSummary {
   readonly title: string;
   /** 从哪来：IM 机器人认人时私聊的会话为平台（wecom 等）、在用户设备上执行的为 device，侧栏打来源标记；网页上开的为空 */
   readonly source: string;
+  /** 会话预设（例如造插件的创造模式）；普通对话为空 */
+  readonly preset: string;
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
 }
@@ -48,6 +50,7 @@ function parseSummary(value: unknown): ConversationSummary | undefined {
     id,
     title: str(value.title) ?? '',
     source: str(value.source) ?? '',
+    preset: str(value.preset) ?? '',
     createdAt: text(value.createdAt) ?? null,
     updatedAt: text(value.updatedAt) ?? null,
   };
@@ -109,6 +112,7 @@ export async function createConversation(
   title: string,
   first: FirstTurn = {},
   scope?: ScopeClaim,
+  preset?: string,
 ): Promise<{ readonly id: string; readonly title: string }> {
   const { answerMode, mentions = [] } = first;
   // 第一轮的回答方式：服务端按它定进不进「最近」（只在扩展页面里用的方式，例如扩展页面右栏里的对话，不进）
@@ -122,6 +126,8 @@ export async function createConversation(
       title: title.slice(0, MAX_TITLE_LENGTH),
       ...(Object.keys(firstTurn).length > 0 ? { first_turn: firstTurn } : {}),
       ...(scope ? { scope: { kind: scope.kind, id: scope.id } } : {}),
+      // 会话预设（例如造插件的创造模式）：建对话时定、之后不改
+      ...(preset ? { preset } : {}),
     },
   });
   const id = isRecord(body) ? text(body.id) : undefined;

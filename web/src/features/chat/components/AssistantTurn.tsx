@@ -20,6 +20,7 @@ import { turnFiles } from './turnFiles';
 import { ProcessSummary } from './ProcessSummary';
 import { QuestionCard, QuestionReplyBubble } from './QuestionCard';
 import { ResultCards } from './ResultCards';
+import { usePluginSurfaceContext } from '../../plugin-ui/surface';
 import { SearchConditions } from './SearchConditions';
 import { TodoList } from './TodoList';
 import { answerNotices } from '../events/notices';
@@ -87,6 +88,7 @@ export function AssistantTurn({
   onFeedback,
   onRetract,
 }: Props) {
+  const pluginSurface = usePluginSurfaceContext();
   // 和正式消息的拼法一致（onMessage 用空行分隔），正式消息到了整段替换时位置不跳
   const shown = liveText ? (run.answer ? `${run.answer}\n\n${liveText}` : liveText) : run.answer;
   const ended = run.endedAt !== undefined;
@@ -185,7 +187,7 @@ export function AssistantTurn({
         />
       ) : null}
       <DeliverableCards files={run.deliverables ?? []} />
-      <AnswerNotices notices={answerNotices(run.steps)} />
+      <AnswerNotices notices={answerNotices(run.steps, pluginSurface?.plugins)} />
       {notice ? <div className="kw-end-notice">{notice}</div> : null}
       {ended ? (
         <AnswerActions

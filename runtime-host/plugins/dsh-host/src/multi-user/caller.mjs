@@ -26,6 +26,12 @@ export function trackCallers(ctx) {
   })
 }
 
+/** 以这段对话（智能体所在的根会话）的调用者跑 fn：界面调操作不带智能体执行时用（plugin-tools.mjs），插件数据照样按人存 */
+export function runAsCallerOf(agent, fn) {
+  const caller = callerOf(agent)
+  return caller === undefined ? fn() : store.run(caller, fn)
+}
+
 /** @returns {Caller | undefined} 正在执行的工具的调用者；不在工具执行里（宿主内部的定时器等）是 undefined */
 export function currentCaller() {
   return store.getStore()

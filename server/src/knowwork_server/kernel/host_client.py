@@ -11,6 +11,7 @@ import json
 import logging
 from collections.abc import AsyncIterator, Mapping
 from dataclasses import dataclass
+from typing import Any
 from urllib.parse import quote
 
 import httpx
@@ -29,6 +30,8 @@ from .contract import (
     ModelUnknown,
     PendingApproval,
     PendingQuestion,
+    PluginsUnavailable,
+    PluginToolResult,
     Question,
     QuestionAnswer,
     QuestionOption,
@@ -42,10 +45,12 @@ from .wire import models_body, session_body, turn_body
 log = logging.getLogger(__name__)
 
 _ERRORS = {"session_not_found": SessionNotFound, "session_busy": SessionBusy,
-           "model_unknown": ModelUnknown, "command_unknown": CommandUnknown}
+           "model_unknown": ModelUnknown, "command_unknown": CommandUnknown,
+           "plugin_unavailable": PluginsUnavailable, "tool_unavailable": PluginsUnavailable}
 COMMAND_TIMEOUT = httpx.Timeout(75.0)  # 宿主那边一行命令最多跑 60 秒
 
 CONTROL_TIMEOUT = httpx.Timeout(30.0)
+PLUGIN_TOOL_TIMEOUT = httpx.Timeout(130.0)  # 宿主那边单个插件操作最多跑 120 秒
 STREAM_TIMEOUT = httpx.Timeout(30.0, read=15.0)
 
 
@@ -60,6 +65,16 @@ def _raise_for(response: httpx.Response) -> None:
     error = error if isinstance(error, dict) else {}
     code = str(error.get("code", "internal"))
     raise _ERRORS.get(code, KernelError)(code, str(error.get("message", "宿主返回错误")), response.status_code)
+
+
+def _plugin_tool_result(response: httpx.Response) -> PluginToolResult:
+    """宿主答回的 MCP CallToolResult（插件界面调操作）。"""
+    _raise_for(response)
+    body = response.json()
+    structured = body.get("structuredContent")
+    return PluginToolResult(content=tuple(item for item in body.get("content") or () if isinstance(item, dict)),
+                            is_error=body.get("isError") is True,
+                            structured_content=structured if isinstance(structured, dict) else None)
 
 
 def _segment(value: str) -> str:
@@ -146,15 +161,6 @@ class PluginInventory:
     tools: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class HostActivity:
-    """宿主在不在用：idle_seconds 离最后一次被对话用到过了多久，busy 还没真正停下来的会话数（正在跑、等审批等）。"""
-
-    idle_seconds: float
-    sessions: int
-    busy: int
-
-
 class HostKernel:
     def __init__(self, base_url: str, token: str, *, client: httpx.AsyncClient | None = None,
                  stream_client: httpx.AsyncClient | None = None) -> None:
@@ -215,10 +221,6 @@ class HostKernel:
     async def rotate_model_credential(self, token: str) -> None:
         _raise_for(await self._client.put("/v1/model-credential", json={"token": token}))
 
-    async def rotate_activation_credential(self, token: str) -> None:
-        """个人专属宿主请业务服务激活对话时带的令牌（按人签，见 conversations/activation.py）；共享宿主不用。"""
-        _raise_for(await self._client.put("/v1/activation-credential", json={"token": token}))
-
     async def rotate_tool_credential(self, session_id: str, token: str) -> None:
         _raise_for(await self._client.put(f"/v1/sessions/{_segment(session_id)}/tool-credential", json={"token": token}))
 
@@ -234,14 +236,6 @@ class HostKernel:
 
     async def sync_models(self, models: tuple[HostModel, ...]) -> None:
         _raise_for(await self._client.put("/v1/models", json=models_body(models)))
-
-    async def activity(self) -> HostActivity:
-        """个人专属宿主按它判断空闲、回收（hosts/dedicated.py）：几个业务服务进程看到的是同一份。"""
-        response = await self._client.get("/v1/activity")
-        _raise_for(response)
-        body = response.json()
-        return HostActivity(idle_seconds=float(body.get("idleMs") or 0) / 1000, sessions=int(body.get("sessions") or 0),
-                            busy=int(body.get("busy") or 0))
 
     async def plugin_inventory(self) -> "PluginInventory":
         """宿主里的插件条目（官方插件清单的读法）和此刻登记了的工具名。试装上传的插件时用（hosts/trial.py）。"""
@@ -265,6 +259,15 @@ class HostKernel:
                                            timeout=COMMAND_TIMEOUT)
         _raise_for(response)
         return parse_command_outcome(response.json())
+
+    async def call_plugin_tool(self, session_id: str, plugin: str, tool: str,
+                               arguments: dict[str, Any]) -> PluginToolResult:
+        """宿主带这段会话的智能体执行（共享宿主里空间插件按会话装）。会话不在抛 SessionNotFound，这段会话里没有
+        这个工具抛 PluginsUnavailable。"""
+        response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/plugin-tools",
+                                           json={"plugin": plugin, "tool": tool, "arguments": arguments},
+                                           timeout=PLUGIN_TOOL_TIMEOUT)
+        return _plugin_tool_result(response)
 
     async def goal_armed(self, session_id: str) -> bool:
         response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/goal")

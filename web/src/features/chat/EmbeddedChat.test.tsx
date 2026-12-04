@@ -39,7 +39,7 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-const own = (url: string) => !/\/(artifacts|mention-options|feedback|answer-modes)$/.test(url);
+const own = (url: string) => !/\/(artifacts|mention-options|feedback|answer-modes|plugin-uis)$/.test(url);
 
 describe('EmbeddedChat', () => {
   it('第一句：建会话、先让外层绑定、再按固定的回答方式发出去；不显示回答方式下拉', async () => {

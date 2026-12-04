@@ -461,3 +461,24 @@ async def test_host_facts_from_the_session_log_are_restored_to_their_frames(sess
         rows = await h.rows(conversation_id)
     assert [r.kind for r in rows] == ["session/event", "skill/loaded"]
     assert rows[1].data == loaded and rows[1].host_cursor == 2
+
+
+async def test_plugin_records_are_restored_to_the_original_types(sessionmaker, conversation_id):
+    """宿主 12-04 起写官方插件记录（plugin:knowwork/<原类型>，带 ignorable，不然宿主恢复会话时官方拒绝解读整份日志）：
+    事件泵去掉前缀还原，落库的样子和以前一样——技能加载还原成自己的帧，内容拦截留在 session/event 里、类型是原来的。"""
+    loaded = {"sessionId": "s1", "skill": "contract-extract", "version": 3, "mode": "manual", "unlocked": []}
+    blocked = {"turn": 1, "code": "CONTENT_BLOCKED", "message": "拦下了", "messages": []}
+
+    def record(cursor, type_, data):
+        event = session_event(cursor, f"plugin:knowwork/{type_}", data)
+        return frame(cursor, "session/event", {**event.data, "ignorable": True})
+
+    kernel = FakeKernel([[session_event(1, "turn/start", {"turn": 1}), record(2, "skill/loaded", loaded),
+                          record(3, "content-safety/blocked", blocked), HOLD]])
+    async with Harness(kernel, sessionmaker) as h:
+        h.pump.ensure(conversation_id, "default")
+        await wait_until(lambda: h.pump.produced_upto(conversation_id) == 3)
+        rows = await h.rows(conversation_id)
+    assert [r.kind for r in rows] == ["session/event", "skill/loaded", "session/event"]
+    assert rows[1].data == loaded and rows[1].host_cursor == 2
+    assert rows[2].data == {"type": "content-safety/blocked", "seq": 3, "time": 1, "data": blocked}

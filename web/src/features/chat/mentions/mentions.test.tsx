@@ -352,12 +352,9 @@ describe('输入框 /', () => {
       /目标\s*\/goal\s*设置或查看长期任务目标/,
     );
     expect(list).toHaveBeenCalledTimes(1);
-    // 管理员设为可选、自己还没打开的插件：提示去「我的插件」打开
+    // 管理员设为可选、自己还没打开的插件：提示去插件页打开
     expect(await within(slashMenu()).findByText(/可选的插件「规划模式」你还没打开/)).toBeInTheDocument();
-    expect(within(slashMenu()).getByRole('link', { name: '我的插件' })).toHaveAttribute(
-      'href',
-      '/settings?tab=plugins',
-    );
+    expect(within(slashMenu()).getByRole('link', { name: '插件页' })).toHaveAttribute('href', '/plugins');
     await userEvent.clear(input);
     await userEvent.type(input, '看看 /');
     expect(screen.queryByRole('listbox', { name: '/ 技能与命令' })).toBeNull();

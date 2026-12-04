@@ -310,6 +310,18 @@ class SkillService:
 
     # ---- 读 ----
 
+    async def own_archive(self, actor: Actor, skill_id: str) -> tuple[SkillView, bytes]:
+        """本人一个个人技能现在生效的包（发布版本；个人技能装上即发布，草稿和它一样）：创造模式改已有技能时取回
+        （skills/host_installs.py）。别人的、空间的、企业的一律当作没有。"""
+        async with self._tx(actor.workspace_id) as session:
+            row = await self._load(session, actor, skill_id, "personal")
+            self._authorize(actor, row, "use")
+            view, digest = skill_view(row), row.published_digest or row.draft_digest
+        try:
+            return view, await self._blobs.get(digest, max_bytes=self._limits.max_archive_bytes)
+        except BlobIntegrityError as error:
+            raise StorageUnavailable() from error
+
     async def list(self, actor: Actor, scope: str) -> tuple[SkillView, ...]:
         if scope not in SCOPES:
             raise PackageInvalid("invalid_scope", "scope 只能是 personal、workspace 或 platform", field="scope")

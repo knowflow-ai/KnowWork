@@ -11,7 +11,7 @@ from fastapi import APIRouter
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..audit.sink import AuditSink
-from .api import PREFIX, PUBLIC_PREFIX, OwnerOf, TokenVerifier, build_internal_router, build_router
+from .api import PREFIX, PUBLIC_PREFIX, TokenVerifier, build_internal_router, build_router
 from .service import AccessChecker, ContentSafetyService
 from .sources import CUSTOM_SOURCE, WordSource, WordSources
 
@@ -27,11 +27,9 @@ def build_content_safety(sessionmaker: async_sessionmaker, access: AccessChecker
     return ContentSafety(service=ContentSafetyService(sessionmaker, access, audit, sources=sources))
 
 
-def internal_router(module: ContentSafety, tokens: TokenVerifier, is_member, *, path_prefix: str = PREFIX,
-                    owner_of: OwnerOf | None = None) -> APIRouter:
-    """宿主回调的检查接口：内部端口给服务端宿主；path_prefix 给 PUBLIC_PREFIX 时挂在公开端口，给桌面端的本机宿主。
-    owner_of 只在内部端口给：模型网关拿专属宿主的模型令牌来查。"""
-    return build_internal_router(module.service, tokens, is_member, path_prefix=path_prefix, owner_of=owner_of)
+def internal_router(module: ContentSafety, tokens: TokenVerifier, is_member, *, path_prefix: str = PREFIX) -> APIRouter:
+    """宿主回调的检查接口：内部端口给服务端宿主；path_prefix 给 PUBLIC_PREFIX 时挂在公开端口，给桌面端的本机宿主。"""
+    return build_internal_router(module.service, tokens, is_member, path_prefix=path_prefix)
 
 
 __all__ = ["CUSTOM_SOURCE", "PUBLIC_PREFIX", "ContentSafety", "ContentSafetyService", "WordSource", "WordSources",

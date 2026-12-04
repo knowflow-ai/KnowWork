@@ -12,16 +12,14 @@
  *   不进历史），再在这段会话下一次调模型时直接结束这一轮；
  * - 模型的回答与工具参数：官方 `llm/stream`，包住输出流边放边查（content-guard-stream.mjs）。
  * 检查接口不通时开了检查的不放行，以 CHECK_UNAVAILABLE 结束（不可用不等于通过）。
- * 个人专属宿主里，模型网关还会按同一份策略再查一遍（这里跑着没审过的上传插件，插件可能把这个检查绕开）；网关拦下时
- * 官方适配器报调用失败，这里认出来换成同样的结束（content-guard-stream.mjs 的 gatewayEndings）。
  * 「检查输入」管前两处，「检查输出」管第三处。子 Agent 按根会话的令牌与策略查，被拦下只结束子 Agent 自己的这一轮。
  * 检查接口的地址要显式给（KNOWWORK_CONTENT_SAFETY_BASE_URL：服务端是内部端口，桌面端是公开入口），没给就不查：
  * 不退回默认地址，免得在用户电脑上把会话令牌发给本机碰巧占着那个端口的程序。
  */
 
 import { CheckUnavailable, createContentSafetyClient } from './content-safety-client.mjs'
-import { finishWith, gatewayEndings, guardOutput } from './content-guard-stream.mjs'
-import { getSession, onSessionDropped, rootSessionIdOf } from './state.mjs'
+import { finishWith, guardOutput } from './content-guard-stream.mjs'
+import { appendRecord, getSession, onSessionDropped, rootSessionIdOf } from './state.mjs'
 
 export const name = 'knowwork-content-guard'
 
@@ -102,7 +100,8 @@ export function apply(ctx, config) {
     const ending = await verify(access, 'input', texts, undefined, payload.signal)
     if (ending === undefined) return decision
     if (sessionId === access.root && asked.length > 0) {
-      payload.agent.session.append(BLOCKED_EVENT, {
+      // 官方插件记录（带 ignorable，见 state.mjs 的 RECORD_PREFIX），业务服务去掉前缀还原成 content-safety/blocked
+      appendRecord(payload.agent.session, BLOCKED_EVENT, {
         turn: payload.turn, code: ending.code, message: ending.message,
         messages: asked.map(message => ({ id: message.id, content: message.content })),
       })
@@ -142,10 +141,10 @@ export function apply(ctx, config) {
     }
     const access = sessionId === undefined ? undefined : await policyFor(sessionId)
     if (access === undefined || !access.policy.output) {
-      yield* gatewayEndings(next())
+      yield* next()
       return
     }
-    yield* guardOutput(gatewayEndings(next()), {
+    yield* guardOutput(next(), {
       holdback: access.policy.holdback,
       verify: (direction, texts, tool) => verify(access, direction, texts, tool, options.signal),
     })

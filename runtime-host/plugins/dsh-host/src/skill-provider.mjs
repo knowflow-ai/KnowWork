@@ -10,6 +10,11 @@
  *   目录消息、`skill` 工具、用户 `/技能名` 显式调用都由官方插件负责；
  * - 内容按需拉取：模型加载某个技能时才回调业务服务 `GET /content`，按会话打开时的版本摘要钉住，
  *   拉到的正文按清单里的 contentDigest 校验；
+ * - 附带文件（脚本、参考资料、模板）：官方技能工具只报资源目录、不替模型取文件，文件要提供方自己落好。加载时按摘要
+ *   拉下来落到执行环境（skill-files.mjs，按配置 files 分桌面端缓存与云端会话工作区），资源目录报那里；落不成时技能照常
+ *   加载，资源目录说明这次没取到；
+ * - 脚本的环境：照官方 dsh-skill-office 的 pythonEnvironment（0.2.3-alpha.2），技能作者不写解释器，带脚本的技能加载时由
+ *   提供方按执行环境（配置 scriptEnvironment）在正文末尾追加一段；
  * - 本会话（清单与自带技能，见 bundled-skills）与全局都没有技能时，用官方 `restrict` 收掉 `skill` 工具，不给模型一个空工具。
  *
  * 技能的环境变量：云端由业务服务在沙箱执行接口里加，宿主不经手。用户电脑上的本机宿主（配置 deliverEnv，桌面配置层打开）
@@ -29,7 +34,8 @@
 
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { bundledFor } from './bundled-skills.mjs'
-import { skillClient, ensureCatalog, lockedTools } from './skill-catalog.mjs'
+import { skillClient, currentCatalog, ensureCatalog, lockedTools, watchCatalog } from './skill-catalog.mjs'
+import { filesConfigOf, placeSkillFiles } from './skill-files.mjs'
 import { lockTools, unlockSkill } from './skill-unlock.mjs'
 import { recordFact, resolveRootSession } from './state.mjs'
 
@@ -38,6 +44,52 @@ export const inject = ['agents', 'tools', 'skills']
 
 const PROVIDER = 'knowwork'
 const SKILL_TOOL = 'skill'
+
+/**
+ * 带脚本的技能正文末尾追加的一段，按执行环境选（意思照官方 dsh-skill-office 的两段 Python environment，加上云端沙箱那种）：
+ * - workspace-dependencies：桌面端有随包运行时（挂着 load_workspace_dependencies）；
+ * - user：桌面端没有随包运行时（开发机），用这台电脑上已有的，缺库告诉用户、不擅自装；
+ * - sandbox：服务端，脚本在会话沙箱里跑，库在沙箱镜像里（同一份清单：deploy/docker/sandbox.Dockerfile）。
+ */
+export const SCRIPT_ENVIRONMENTS = Object.freeze({
+  'workspace-dependencies': '用户或项目（AGENTS.md）明确要求用哪个环境的，先照办。否则先调一次 `load_workspace_dependencies`：'
+    + 'Python 脚本用它返回的 `python` 跑，Node 脚本用它返回的 `node` 跑、`NODE_PATH` 设成它返回的 `nodePackages`。'
+    + '脚本要的库都在这份随包运行时里，不要装包，也不要去找这台电脑上别的 Python。这个工具不在时，用已经配好的环境，'
+    + '缺的依赖真挡住了这件事才告诉用户。',
+  user: '用户或项目（AGENTS.md）明确要求用哪个环境的，先照办。否则用 PATH 上已有的 `python3`、`node`。跑第一个脚本前先检查'
+    + '脚本要的库能不能 import；缺了就告诉用户要装哪些包，用户同意之前不往全局环境里装，也不要去找这台电脑上别的、碰巧装了'
+    + '这些库的 Python 凑合。',
+  sandbox: '脚本在这段对话的沙箱里跑，直接用 `python3`、`node`。常用的库（Python 的 pandas、numpy、openpyxl、XlsxWriter、'
+    + 'matplotlib、python-docx、python-pptx、Pillow、markitdown 等，Node 的 docx、pptxgenjs）沙箱里都带着，不要装包；'
+    + '真缺了就告诉用户缺哪个。',
+})
+
+function withScriptEnvironment(content, environment) {
+  return `${content.trimEnd()}\n\n## 脚本的环境\n\n${SCRIPT_ENVIRONMENTS[environment]}`
+}
+
+/** 资源目录：有附带文件的报落好的目录，没有的、落不成的报一句描述（官方 opaque） */
+async function resourceBaseOf(root, skill, settings, options) {
+  const plain = { kind: 'opaque', description: `KnowWork 技能 ${skill.name} ${skill.version}：只有说明，没有附带文件` }
+  if (!skill.resources) return plain
+  try {
+    const dir = await placeSkillFiles(root, settings.files, skill, {
+      fetchFiles: () => skillClient().files(root.skillAccess.token, skill, options?.signal),
+      fs: settings.fs(),
+      cwd: options?.cwd,
+      signal: options?.signal,
+    })
+    return dir === undefined ? plain : { kind: 'directory', path: dir }
+  } catch (error) {
+    if (options?.signal?.aborted) throw error
+    settings.logger?.warn('skill %s files not placed: %s', skill.name, error instanceof Error ? error.message : String(error))
+    return {
+      kind: 'opaque',
+      description: `KnowWork 技能 ${skill.name} ${skill.version}：附带文件（脚本、参考资料）这次没取到，用不了；`
+        + '只按说明能做的照做，要用到附带文件的告诉用户稍后再试',
+    }
+  }
+}
 
 function candidateOf(skill) {
   return {
@@ -52,17 +104,22 @@ function candidateOf(skill) {
   }
 }
 
-/** 一个会话（agent）的技能提供方。令牌每次现取，续期后下一次加载即生效。deliverEnv 见文件开头。 */
-function providerFor(root, catalog, deliverEnv) {
-  const byName = new Map(catalog.map(skill => [skill.name, skill]))
+/**
+ * 一个会话（agent）的技能提供方。令牌每次现取，续期后下一次加载即生效。settings 见 apply（deliverEnv、files、scriptEnvironment）。
+ * 清单每次现取（currentCatalog）：官方每一步前都重列技能目录（dsh-tool-skill 的 agent/pre-step），会话打开以后清单变了
+ * （本机对话装了新技能，staleCatalog）这里就交新的，官方据此提示「技能目录变了」，用户 /技能名 也认得。新技能认领的专业工具
+ * 要等会话下次打开才收窄（同策略变了，官方施加过的收窄换不掉）。
+ */
+function providerFor(root, settings) {
   return {
     name: PROVIDER,
-    list: async () => catalog.map(candidateOf),
+    list: async () => (await currentCatalog(root)).map(candidateOf),
     get: async (candidate, options) => {
-      const skill = byName.get(candidate?.locator?.name)
+      const skill = (await currentCatalog(root)).find(item => item.name === candidate?.locator?.name)
       if (skill === undefined || candidate.locator.digest !== skill.digest || root.skillAccess === undefined) return undefined
       const content = await skillClient().content(root.skillAccess.token, skill, options?.signal)
-      if (deliverEnv) {
+      const resourceBase = await resourceBaseOf(root, skill, settings, options)
+      if (settings.deliverEnv) {
         const skills = [...new Set([...root.loadedSkills, skill.name])]
         root.skillEnv = await skillClient().env(root.skillAccess.token, skills, options?.signal)
       }
@@ -72,9 +129,9 @@ function providerFor(root, catalog, deliverEnv) {
         invocation: { modelInvocable: skill.modelInvocable, userInvocable: skill.userInvocable },
         source: `knowwork:${skill.scope}`,
         provider: PROVIDER,
-        resourceBase: { kind: 'opaque', description: `KnowWork 技能 ${skill.name} ${skill.version}` },
+        resourceBase,
         metadata: candidate.metadata,
-        content,
+        content: skill.scripts ? withScriptEnvironment(content, settings.scriptEnvironment) : content,
       }
     },
   }
@@ -82,10 +139,24 @@ function providerFor(root, catalog, deliverEnv) {
 
 /**
  * @param {import('@deepseek-ai/cordis').Context} ctx
- * @param {{ deliverEnv?: boolean }} [config] deliverEnv：本机宿主取技能的环境变量（见文件开头），服务端宿主不开
+ * @param {{ deliverEnv?: boolean, files?: object, scriptEnvironment?: string }} [config]
+ *   deliverEnv：本机宿主取技能的环境变量（见文件开头），服务端宿主不开；
+ *   files：附带文件落在哪（skill-files.mjs 的 filesConfigOf），默认 session；
+ *   scriptEnvironment：带脚本的技能追加哪段环境说明（SCRIPT_ENVIRONMENTS 的键），默认 user
  */
 export function apply(ctx, config = {}) {
-  const deliverEnv = config.deliverEnv === true
+  const scriptEnvironment = config.scriptEnvironment ?? 'user'
+  if (!Object.hasOwn(SCRIPT_ENVIRONMENTS, scriptEnvironment)) {
+    throw new Error(`knowwork-skill-provider: scriptEnvironment 只能是 ${Object.keys(SCRIPT_ENVIRONMENTS).join('、')}`)
+  }
+  const settings = Object.freeze({
+    deliverEnv: config.deliverEnv === true,
+    files: filesConfigOf(config.files),
+    scriptEnvironment,
+    // 文件服务可选（同官方 dsh-skill-filesystem 用 ctx.get('fs')）：只有 session 落法要它
+    fs: () => ctx.get('fs'),
+    logger: ctx.logger,
+  })
   /** 宿主会话 id → 根 agent，用来把会话事件里的显式调用对应回 agent。 */
   const rootAgents = new Map()
   /** agent → 为它铸的作用域（释放时撤销提供方）。 */
@@ -116,12 +187,20 @@ export function apply(ctx, config = {}) {
       const global = await ctx.skills.list().catch(() => [])
       const none = global.length === 0 && bundledFor(root, catalog).length === 0
       if (none && ctx.tools.get(SKILL_TOOL) !== undefined) agent.ctx.tools.restrict({ deny: [SKILL_TOOL] })
-      return
+      // 清单现在是空的也照样登记提供方：会话打开以后才装的技能（本机对话，见 providerFor）要从这里进来。没令牌就不会有
+      if (none || root.skillAccess === undefined) return
     }
     lockTools(agent, lockedTools(catalog))
     const scope = createScope(ctx, agent)
     scopes.set(agent, scope)
-    scope.ctx.skills.registerProvider(() => providerFor(root, catalog, deliverEnv))
+    // 官方交来的 control：清单变了（staleCatalog）调它的 invalidate，官方才丢掉缓存的清单、下一步重列；登记撤掉时不再通知
+    scope.ctx.skills.registerProvider((control) => {
+      if (typeof control?.invalidate === 'function') {
+        const unwatch = watchCatalog(root, () => control.invalidate())
+        control.signal?.addEventListener('abort', unwatch, { once: true })
+      }
+      return providerFor(root, settings)
+    })
     if (root.id === String(agent.session.id)) rootAgents.set(root.id, agent)
   })
 

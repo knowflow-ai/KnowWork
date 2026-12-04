@@ -130,11 +130,13 @@ describe('ChatPage', () => {
     expect(
       calls
         .map((c) => c.url)
-        // 进会话后台自动拉的（产物、@ 候选、每轮的赞踩、可选的回答方式、对话的范围、可选的模型）不算
+        // 后台自动拉的（产物、@ 候选、每轮的赞踩、可选的回答方式、对话的范围、插件界面、新对话页「+」要列的我的插件、
+        // 可选的模型）不算
         .filter(
           (url) =>
-            !/\/(artifacts|mention-options|feedback|answer-modes|scope)$/.test(url) &&
-            !url.includes('/chat-models'),
+            !/\/(artifacts|mention-options|feedback|answer-modes|scope|plugin-uis|me\/plugins\/uploads)$/.test(
+              url,
+            ) && !url.includes('/chat-models'),
         ),
     ).toEqual([
       '/api/workspaces/default/conversations',
@@ -805,5 +807,88 @@ describe('挂了范围的对话（扩展给它定了名字与固定的回答方�
         '上月营收是多少',
       ),
     );
+  });
+});
+
+// 同一个对象只登记一次（登记表按对象认），几个用例登记的是同一项
+const TEST_PRESET = {
+  key: 'kw-test-mode',
+  label: '测试模式',
+  description: '智能体当面一步步做',
+  placeholder: '说说你想做什么',
+};
+
+describe('会话预设（例如造插件的创造模式）', () => {
+  async function registerPreset() {
+    const { register } = await import('../../slots/registry');
+    register('chat.presets', TEST_PRESET);
+  }
+
+  it('入口带着预设进新对话：回答方式下拉选好了它、占位换成它的；建对话带上；进了会话页下拉固定显示它', async () => {
+    await registerPreset();
+    renderWithApp(<ChatPage />, {
+      route: '/chat',
+      path: '/chat',
+      state: { text: '帮我做一个插件：', preset: 'kw-test-mode' },
+      extraRoutes: { '/chat/:conversationId': <ChatPage /> },
+    });
+    expect(screen.getByRole('heading', { name: '有什么可以帮你？' })).toBeInTheDocument();
+    // 预设能不能用是问过扩展才知道的（异步），问到了才选上
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: '回答方式' })).toHaveTextContent('测试模式'),
+    );
+    expect(screen.getByPlaceholderText('说说你想做什么')).toBeInTheDocument();
+    await userEvent.type(screen.getByRole('textbox'), '记客户回访');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const created = calls.find(
+      (c) => c.method === 'POST' && c.url === '/api/workspaces/default/conversations',
+    );
+    expect(JSON.parse(String(created?.body)).preset).toBe('kw-test-mode');
+    const group = await screen.findByRole('group', { name: '回答方式' });
+    await waitFor(() => expect(group).toHaveTextContent('测试模式'));
+    expect(group.querySelector('[aria-disabled="true"]')).not.toBeNull();
+  });
+
+  it('新对话页在回答方式下拉里选预设：建对话带上', async () => {
+    await registerPreset();
+    renderWithApp(<ChatPage />, {
+      route: '/chat',
+      path: '/chat',
+      extraRoutes: { '/chat/:conversationId': <ChatPage /> },
+    });
+    await pickOption(document.body, '回答方式', /测试模式/);
+    await userEvent.type(screen.getByRole('textbox'), '做个报销登记');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const created = calls.find(
+      (c) => c.method === 'POST' && c.url === '/api/workspaces/default/conversations',
+    );
+    expect(JSON.parse(String(created?.body)).preset).toBe('kw-test-mode');
+  });
+
+  it('扩展说这个人现在用不了的预设不列（例如不能装个人插件时的创造模式）', async () => {
+    const { register } = await import('../../slots/registry');
+    register('chat.presets', { key: 'kw-off-mode', label: '用不了的模式', available: async () => false });
+    await registerPreset();
+    renderWithApp(<ChatPage />, { route: '/chat', path: '/chat' });
+    await userEvent.click(within(screen.getByRole('group', { name: '回答方式' })).getByRole('button'));
+    expect(await screen.findByRole('option', { name: /测试模式/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /用不了的模式/ })).not.toBeInTheDocument();
+  });
+
+  it('没选预设的新对话照旧，建对话不带 preset', async () => {
+    renderWithApp(<ChatPage />, {
+      route: '/chat',
+      path: '/chat',
+      extraRoutes: { '/chat/:conversationId': <ChatPage /> },
+    });
+    await userEvent.type(screen.getByRole('textbox'), '你好');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const created = calls.find(
+      (c) => c.method === 'POST' && c.url === '/api/workspaces/default/conversations',
+    );
+    expect(JSON.parse(String(created?.body)).preset).toBeUndefined();
   });
 });

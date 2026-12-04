@@ -25,6 +25,9 @@ class Conversation(Base):
     # 从哪个渠道来的：IM 机器人认人时私聊的会话记在本人名下，「最近」里按 source（平台）打来源标记；网页上开的为空
     channel_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source: Mapped[str] = mapped_column(String(16), default="", server_default="")
+    # 会话预设（照官方 Agent 预设，例如造插件的创造模式）：新开时定、之后不改；由宿主的环境层登记，这里只记名字。
+    # 会话预设（例如造插件的创造模式），开会话时带进合同。空的是普通对话
+    preset: Mapped[str] = mapped_column(String(48), default="", server_default="")
 
 
 class RunEvent(Base):

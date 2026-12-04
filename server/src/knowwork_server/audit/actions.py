@@ -69,11 +69,16 @@ ROUTE_ACTIONS: dict[tuple[str, str], ActionSpec] = {
     ("POST", W + "/me/plugins/uploads"): ActionSpec("plugin.upload_personal", "plugin"),
     ("PUT", W + "/me/plugins/uploads/{plugin_id}"): ActionSpec("plugin.switch", "plugin", "plugin_id"),
     ("DELETE", W + "/me/plugins/uploads/{plugin_id}"): ActionSpec("plugin.delete_personal", "plugin", "plugin_id"),
+    # 本机对话的创造模式替用户装个人插件（本机宿主经公开入口；操作者和空间由接口按令牌标注）
+    ("POST", "/api/extensions/plugin-uploads/install"): ActionSpec("plugin.upload_personal", "plugin"),
     ("PUT", W + "/me/plugins/{key}"): ActionSpec("plugin.switch", "plugin", "key"),
     ("POST", K): ActionSpec("knowledge_source.create", "knowledge_source"),
     ("PATCH", K + "/{source_id}"): ActionSpec("knowledge_source.update", "knowledge_source", "source_id"),
     ("DELETE", K + "/{source_id}"): ActionSpec("knowledge_source.delete", "knowledge_source", "source_id"),
     ("POST", K + "/{source_id}/test"): ActionSpec("knowledge_source.test", "knowledge_source", "source_id"),
+    # 上传个人技能：技能页上传和创造模式经公开入口替他装（本机对话）是同一件事
+    ("POST", W + "/me/skills"): ActionSpec("skill.install_personal", "skill"),
+    ("POST", "/api/extensions/skill-installs/install"): ActionSpec("skill.install_personal", "skill"),
     ("POST", W + "/me/skills/{skill_id}/submission"): ActionSpec("skill_submission.create", "skill", "skill_id"),
     ("DELETE", W + "/me/skills/{skill_id}/submission"): ActionSpec("skill_submission.withdraw", "skill", "skill_id"),
     ("POST", W + "/skill-submissions/{submission_id}/approve"): ActionSpec(

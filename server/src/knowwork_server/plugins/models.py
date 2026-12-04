@@ -2,14 +2,16 @@
 
 - plugin_installation：一个空间里装了什么。owner_user_id 为空串是空间级（预置插件的档位、空间上传的插件），
   填了人是这个人自己装的个人插件。预置插件没有行就是「关闭」。上传相关的字段（版本、压缩包摘要、适用于、能力、工具、
-  状态）是上传的插件用的；标题、说明文档、组件清单是上传时从包里读出来给插件页看的（同 DSH 官方插件页）；
+  状态）是上传的插件用的；标题、说明文档、组件清单是上传时从包里读出来给插件页看的（同 DSH 官方插件页）；界面清单
+  （界面、声明的工具、只给界面的工具、有没有官方客户端界面）也是上传时读的，页面放插件界面、转发界面的操作用；
 - plugin_switch：一个人对「可选」插件的开关（没有行就是没开）；
-- plugin_workspace_setting：空间的管控开关（允许成员安装个人插件、禁用清单）。没有行就是默认值。
+- plugin_workspace_setting：空间的管控开关（允许成员安装个人插件、禁用清单）。没有行就是默认值；
+- plugin_data：插件留下来的数据（插件里的 ctx.pluginData），按空间 + 人 + 插件 + 键存（plugins/data.py）。
 """
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, String, Text, UniqueConstraint, func, text
+from sqlalchemy import BigInteger, Boolean, DateTime, Index, Integer, String, Text, UniqueConstraint, func, text
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -22,7 +24,7 @@ MODES = (MODE_OFF, MODE_ON, MODE_OPTIONAL)
 SOURCE_BUILTIN, SOURCE_UPLOAD = "builtin", "upload"
 TARGET_CLOUD, TARGET_DEVICE = "cloud", "device"  # 适用于：云端对话、本机对话（桌面端）
 TARGETS = (TARGET_CLOUD, TARGET_DEVICE)
-# 上传的插件：检查中（开了专属宿主时上传后先试装，plugins/trial_job.py）、可用、没通过（原因在 status_reason）
+# 上传的插件：检查中（开了试装时空间插件上传后先试装，plugins/trial_job.py）、可用、没通过（原因在 status_reason）
 STATUS_CHECKING, STATUS_READY, STATUS_FAILED = "checking", "ready", "failed"
 
 
@@ -50,8 +52,20 @@ class PluginInstallation(Base):
     targets: Mapped[list[str]] = mapped_column(JSONB, server_default=text("""'["cloud", "device"]'::jsonb"""))
     capabilities: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     tool_names: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # 界面清单（plugins/ui_manifest.py）：界面、声明的工具、只给界面的工具；包里带官方客户端界面（我们的页面不显示）
+    ui: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    declared_tools: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    app_only_tools: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    official_client: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # 清单里声明的数据表（data_tables.py 的 TableSpec.to_json，表名 → 声明）；没声明是空对象
+    data_tables: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     status: Mapped[str] = mapped_column(String(16), default="ready")
+    # 试装通过的是哪份包（摘要）：进共享宿主的空间插件只认它和当前包一致的；没试装过（没开试装时传的）为空
+    trialed_digest: Mapped[str | None] = mapped_column(String(64))
     status_reason: Mapped[str] = mapped_column(String(500), default="")
+    # 待生效的新版本（同名再传、原来那一版能用时）：新包的字段（同上面那些）加上它自己的试装状态 status、status_reason。
+    # 通过了换上、清空；没通过留在这里写明原因，原来那一版照常生效（uploads.py 的 _save、trial_job.py）
+    pending: Mapped[dict | None] = mapped_column(JSONB)
     # 个人插件：本人提交给管理员的时间（管理员转成空间插件后清掉）；没提交过为空
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_by: Mapped[str | None] = mapped_column(ID)
@@ -80,3 +94,61 @@ class PluginWorkspaceSetting(Base):
     updated_by: Mapped[str | None] = mapped_column(ID)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
                                                  onupdate=func.now())
+
+
+class PluginDatum(Base):
+    """插件留下来的一条数据。size 是值序列化后的字节数（算每人每个插件的总量）。"""
+
+    __tablename__ = "plugin_data"
+
+    workspace_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    plugin: Mapped[str] = mapped_column(String(128), primary_key=True)
+    key: Mapped[str] = mapped_column(String(200), primary_key=True)
+    value: Mapped[object] = mapped_column(JSONB)
+    size: Mapped[int] = mapped_column(Integer)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
+
+
+class PluginRecord(Base):
+    """插件数据表里的一条记录（方案 tech-design-shared-host-plugins 3.5.2）。按人的表 installation_id 为空、按「空间 + 插件包名
+    + 人」存（跟着人走）；共享的表记安装编号，数据归那一份安装（同名升级是同一份，个人插件阶段写的转成空间插件时不带）。
+    data 是声明过的字段（JSONB）；size 是它序列化后的字节数；revision 每次改加一（插件可以带上做「没被别人改过才改」）。"""
+
+    __tablename__ = "plugin_record"
+    __table_args__ = (
+        Index("ix_plugin_record_table", "workspace_id", "plugin", "table_name", "created_at"),
+        Index("ix_plugin_record_data", "data", postgresql_using="gin", postgresql_ops={"data": "jsonb_path_ops"}),
+    )
+
+    id: Mapped[str] = mapped_column(ID, primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(ID)
+    plugin: Mapped[str] = mapped_column(String(128))
+    installation_id: Mapped[str | None] = mapped_column(ID)
+    table_name: Mapped[str] = mapped_column(String(40))
+    owner_user_id: Mapped[str] = mapped_column(ID)
+    data: Mapped[dict] = mapped_column(JSONB)
+    size: Mapped[int] = mapped_column(Integer)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
+    updated_by: Mapped[str] = mapped_column(ID)
+
+
+class PluginRecordChange(Base):
+    """一条记录的一次改动（审批留痕、history）：谁、什么时候、新建 / 改 / 删、改了哪些字段（{字段: [前, 后]}）。"""
+
+    __tablename__ = "plugin_record_change"
+    __table_args__ = (Index("ix_plugin_record_change_record", "workspace_id", "record_id", "at"),)
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    workspace_id: Mapped[str] = mapped_column(ID)
+    record_id: Mapped[str] = mapped_column(ID)
+    plugin: Mapped[str] = mapped_column(String(128))
+    table_name: Mapped[str] = mapped_column(String(40))
+    actor_user_id: Mapped[str] = mapped_column(ID)
+    op: Mapped[str] = mapped_column(String(8))
+    changes: Mapped[dict] = mapped_column(JSONB)
+    at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

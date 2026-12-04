@@ -36,6 +36,7 @@ import { resolveRootSession } from './state.mjs'
 import { denyOf, isDenied, unknownDenied } from './tool-deny.mjs'
 
 export const name = 'knowwork-tool-bridge'
+
 export const inject = ['agents', 'tools', 'systemPrompt']
 
 const DEFAULT_EXECUTE_TIMEOUT_MS = 300_000

@@ -6,7 +6,7 @@
 import asyncio
 import logging
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from functools import partial
 
@@ -41,7 +41,7 @@ from .content_safety import PUBLIC_PREFIX as PUBLIC_CONTENT_SAFETY_PREFIX
 from .content_safety import ContentSafety, WordSources, build_content_safety
 from .content_safety import build_router as content_safety_router
 from .content_safety import internal_router as content_safety_internal_router
-from .conversations.activation import ACTIVATION_AUDIENCE, build_activation_router
+from .conversations.activation import build_activation_router
 from .conversations.answer_modes import AnswerModes
 from .conversations.api import build_answer_modes_router
 from .conversations.api import build_router as conversation_router
@@ -79,12 +79,12 @@ from .documents.editing import ConversationFileEditing
 from .extensions import ApiContext, Extensions, installed_extensions
 from .extensions.contract import DeviceTokenIssuer
 from .gateway.credential_rotation import CredentialRotator
-from .gateway.model_gateway import MODEL_AUDIENCE, PUBLIC_PREFIX, check_owner, fixed_upstream, router_from_settings
-from .hosts import HostKey, PluginHosts, RoutedKernel, build_plugin_hosts
+from .gateway.model_gateway import MODEL_AUDIENCE, PUBLIC_PREFIX, fixed_upstream, router_from_settings
 from .identity.api import build_router as identity_router
 from .identity.config import IdentityConfig, OidcConfig
 from .identity.container import Identity, build_identity
 from .identity.im_identities import ImIdentities
+from .identity.lookup import identity_lookup
 from .identity.oauth_exchange import Exchanged
 from .identity.providers import SECRET_PURPOSE as LOGIN_SECRET_PURPOSE
 from .identity.providers_api import build_router as login_providers_router
@@ -94,7 +94,7 @@ from .jobs.admin import JobsAdmin
 from .jobs.api import build_router as jobs_router
 from .kernel.contract import KnowledgeCatalog
 from .kernel.host_client import HostKernel
-from .kernel.tokens import TOOLS_AUDIENCE, TokenError, TokenOwner, TokenSigner, derive_key, host_callback_signer
+from .kernel.tokens import TOOLS_AUDIENCE, TokenOwner, TokenSigner, derive_key, host_callback_signer
 from .knowledge import KnowledgeModule, Pinned, TurnScope, build_knowledge
 from .knowledge.answer_check import requeue_rated
 from .knowledge.api import build_router as knowledge_router
@@ -125,6 +125,15 @@ from .plugins import build_me_router as plugins_me_router
 from .plugins import build_my_uploads_router as plugins_my_uploads_router
 from .plugins import build_router as plugins_router
 from .plugins import build_uploads_router as plugins_uploads_router
+from .plugins.data import PLUGIN_DATA_AUDIENCE, PluginData, build_plugin_data_router, effective_names
+from .plugins.data import PUBLIC_PREFIX as PUBLIC_PLUGIN_DATA_PREFIX
+from .plugins.host_uploads import PUBLIC_PREFIX as PUBLIC_PLUGIN_UPLOADS_PREFIX
+from .plugins.host_uploads import build_host_uploads_router
+from .plugins.packages_api import build_packages_router
+from .plugins.records import Records
+from .plugins.ui_api import build_plugin_ui_router as plugin_ui_router
+from .plugins.ui_service import PluginUis, UiNetwork
+from .plugins.uploads import UploadService
 from .principals import (
     KNOWLEDGE_SCOPE,
     MODELS_SCOPE,
@@ -141,7 +150,7 @@ from .principals import (
     workspace_member,
 )
 from .profile import AuthorizedToolRegistry, ProfileBindings, ToolClearance, build_profiles
-from .profile.snapshot import RuntimeProfile
+from .profile.snapshot import ProfileUpload, RuntimeProfile
 from .sandbox import EXECUTION_TOOLS, SandboxModule, SandboxSettings, build_sandbox
 from .sandbox.internal_api import build_internal_router as sandbox_internal_router
 from .sandbox.unavailable import UnavailableSandbox
@@ -155,6 +164,8 @@ from .skills import build_submissions_router as skill_submissions_router
 from .skills.api import build_router as skills_router
 from .skills.blobstore import BlobStore
 from .skills.claims import DEFAULT_BASIC_TOOLS
+from .skills.host_installs import PUBLIC_PREFIX as PUBLIC_SKILL_INSTALLS_PREFIX
+from .skills.host_installs import build_host_installs_router
 from .skills.internal_api import PUBLIC_PREFIX as PUBLIC_SKILLS_PREFIX
 from .skills.internal_api import SkillDelivery
 from .skills.internal_api import build_internal_router as skills_internal_router
@@ -186,8 +197,7 @@ log = logging.getLogger(__name__)
 @dataclass
 class Runtime:
     settings: Settings
-    kernel: HostKernel | RoutedKernel
-    plugin_hosts: PluginHosts | None  # 个人专属宿主（没开为空）
+    kernel: HostKernel
     signer: TokenSigner
     writer: BatchWriter
     broadcaster: Broadcaster
@@ -235,6 +245,9 @@ class Runtime:
     parsers: DocumentParsers  # 文档解析服务的配置
     content_safety: ContentSafety  # 敏感词：策略、检查（宿主插件回调）、命中审计
     plugins: Plugins  # 预置插件的档位与个人开关（编运行配置时算出这个人生效的插件）
+    plugin_data: PluginData  # 插件留下来的数据（宿主里插件的 ctx.pluginData 来存取）
+    plugin_records: Records  # 插件清单里声明的数据表（ctx.pluginData.table）：按档位与规则读写
+    plugin_uis: PluginUis  # 插件界面：列出、取 HTML、核对界面要调的操作
     # 不声明工作空间：只能读写全局表（账号、工作空间等）；读行级安全表一行都看不到，要用声明空间的工厂
     global_sessionmaker: async_sessionmaker
     engine: AsyncEngine
@@ -282,8 +295,6 @@ class Runtime:
         if self.office is not None:
             self.office.start()
         await self.rotator.start()
-        if self.plugin_hosts is not None:
-            self.plugin_hosts.start()  # 定时回收空闲的专属宿主、清理持久目录
         await self.host_models.push_quietly()  # 宿主的模型凭据就绪后推可选模型；宿主暂时连不上，等它重启或发消息时再推
         self.tool_credentials.start()
         self.skill_credentials.start()
@@ -431,24 +442,19 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
         return signer.issue(audience=MODEL_AUDIENCE, workspace_id=PLATFORM_WORKSPACE_ID,
                             ttl_seconds=settings.model_token_ttl_seconds)
 
-    def issue_owner_token(key: HostKey) -> str:
-        # 个人专属宿主的模型令牌：模型照旧按平台查，另带归属，模型网关按这个空间的内容安全策略再查一遍
-        return signer.issue(audience=MODEL_AUDIENCE, workspace_id=PLATFORM_WORKSPACE_ID,
+    def issue_plugin_data_token(workspace_id: str, user_id: str) -> str:
+        # 桌面端本机宿主里的插件存取插件数据（plugins/data.py）：只能存取这个人的，有效期同模型令牌
+        return signer.issue(audience=PLUGIN_DATA_AUDIENCE, workspace_id=workspace_id,
                             ttl_seconds=settings.model_token_ttl_seconds,
-                            owner=TokenOwner(workspace_id=key.workspace_id, user_id=key.user_id))
+                            owner=TokenOwner(workspace_id=workspace_id, user_id=user_id))
 
-    def issue_activation_token(key: HostKey) -> str:
-        # 个人专属宿主请业务服务激活对话用（长任务目标、定时任务）：只能激活这个人自己的对话，有效期同模型令牌、一起续
-        return signer.issue(audience=ACTIVATION_AUDIENCE, workspace_id=key.workspace_id,
-                            ttl_seconds=settings.model_token_ttl_seconds,
-                            owner=TokenOwner(workspace_id=key.workspace_id, user_id=key.user_id))
+    async def plugin_data_for_device(workspace_id: str, user_id: str) -> Exchanged:
+        # 扩展经令牌交换签（ApiContext.person_tokens）：按插件从哪个空间同步来的换那个空间的
+        return Exchanged(token=issue_plugin_data_token(workspace_id, user_id),
+                         expires_in=settings.model_token_ttl_seconds)
 
     sandbox = build_sandbox(SandboxSettings())
-    # 个人专属宿主（用了上传插件的人各一个，hosts 包）：没开时就是共享宿主那一个客户端，后面的装配和以前一样
-    plugin_hosts = build_plugin_hosts(settings, shared_kernel, global_sessionmaker, issue_owner_token=issue_owner_token,
-                                      issue_activation_token=issue_activation_token,
-                                      docker_engine=sandbox.engine if sandbox else None)
-    kernel: HostKernel | RoutedKernel = plugin_hosts.kernel if plugin_hosts else shared_kernel
+    kernel = shared_kernel
 
     rotator = CredentialRotator(kernel.rotate_model_credential, issue_model_token,
                                 interval=max(settings.model_token_ttl_seconds // 3, 20))
@@ -551,16 +557,15 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     workflows = build_workflows(global_sessionmaker, tools, kernel, skills.delivery.catalog)
     # 扩展给对话定的范围（固定的回答方式，知识库、技能、MCP 收窄）：扩展装配时登记提供者，没登记时和没有这个功能一样
     scopes = ConversationScopes()
-    plugins = build_plugins(scoped, access, plugin_store(settings), cloud=plugin_hosts is not None)
-    if plugin_hosts is not None:
-        # 定期清理专属宿主的持久目录：不在空间里的人、很久没用的人（hosts/cleanup.py）
-        plugin_hosts.bind(plugins.uploads, scoped=scoped,
-                          member=lambda user_id, workspace_id: access.check(user_id, workspace_id, WORKSPACE_RESOURCE,
-                                                                            Action.USE))
+    # 开了试装（KNOWWORK_PLUGIN_TRIAL）空间插件才给云端对话用：试装通过的在共享宿主里按会话装
+    plugins = build_plugins(scoped, access, plugin_store(settings), cloud=settings.plugin_trial != "off",
+                            ui_network=settings.plugin_ui_network == "on")
+    access.on_member_removed(plugins.uploads.forget_member)  # 人走了，他在这个空间的个人插件和插件数据一起删
     profiles = build_profiles(global_sessionmaker, registry, clearance, skills=skills.delivery.catalog,
                               models=models.catalog, knowledge=knowledge.admin,
                               host_denied=() if sandbox else EXECUTION_TOOLS, bindings=bindings,
-                              narrowing_of=scopes.narrowing, plugins_of=plugins.service.effective)
+                              narrowing_of=scopes.narrowing, plugins_of=plugins.service.effective,
+                              uploads_of=shared_uploads_of(plugins.uploads))
     # 「本会话内同类操作不再询问」的授权按对话当前绑定的运行配置版本记与查
     # 「本会话内不再询问」按宿主相关版本记：工具、权限、技能变了才重新问，只是本轮 @ 变了不重新问
     grants = SessionGrants(global_sessionmaker, profiles.bound_host_version)
@@ -624,12 +629,14 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                          turn_state=turn_state,
                          answer_modes=answer_modes, results=results, mentions=mention_kinds, conversation_scopes=scopes,
                          content_safety_sources=word_sources,
-                         links=links, profiles=identity.users.get_many, on_turn_ended=summaries.contribute,
+                         links=links, profiles=identity.users.get_many, identities=identity_lookup(global_sessionmaker),
+                         on_turn_ended=summaries.contribute,
                          platform_skills=skills.platform, enterprise_mcp=mcp.enterprise, accounts=identity.accounts,
                          login_methods=identity.methods, password_logins=identity.password_logins,
                          redirect_logins=identity.redirect_logins, verify_files=identity.verify_files,
                          oauth_clients=identity.oauth_clients, oauth_exchangers=identity.oauth_exchangers,
                          device_tokens=_device_tokens(tools, skills.delivery),
+                         person_tokens={PLUGIN_DATA_AUDIENCE: plugin_data_for_device},
                          device_conversations=DeviceConversations(service, pump, models=host_models.host_models,
                                                                   grants=grants),
                          oauth_device_id=identity.oauth.device_id,
@@ -668,7 +675,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     identity.embed.set(channels.web.resolve)
     embed_guard.bind(channels.web)
     scopes.add(channels.web.scope)
-    return Runtime(settings=settings, kernel=kernel, plugin_hosts=plugin_hosts, signer=signer, writer=writer, broadcaster=broadcaster,
+    return Runtime(settings=settings, kernel=kernel, signer=signer, writer=writer, broadcaster=broadcaster,
                    pump=pump, service=service, rotator=rotator, host_models=host_models,
                    tool_credentials=tool_credentials,
                    skill_credentials=skill_credentials, skills=skills, blobs=blobs, audit=audit, sandbox=sandbox, office=office, attachments=attachments,
@@ -692,7 +699,10 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                    channels=channels,
                    jobs=JobsAdmin(global_sessionmaker), parsers=parsers,
                    content_safety=build_content_safety(scoped, access, audit.sink, sources=word_sources),
-                   plugins=plugins,
+                   plugins=plugins, plugin_data=PluginData(scoped, effective_names(plugins.uploads)),
+                   plugin_records=Records(scoped, plugins.uploads.data_target),
+                   plugin_uis=PluginUis(plugins.uploads,
+                                        UiNetwork.parse(settings.plugin_ui_network, settings.plugin_ui_domains)),
                    global_sessionmaker=global_sessionmaker,
                    engine=engine, held_engine=held_engine, upstream=upstream, routed_http=routed_http,
                    host_http=host_http,
@@ -701,6 +711,16 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
 
 
 Routers = tuple[APIRouter, ...]
+
+
+def shared_uploads_of(uploads: UploadService) -> Callable[[str, str], Awaitable[tuple[ProfileUpload, ...]]]:
+    """这个人的云端对话要在共享宿主里装的空间插件（方案 tech-design-shared-host-plugins §3.1）：进运行配置的宿主部分，
+    换了版本宿主会话按新合同重开。"""
+    async def uploads_of(workspace_id: str, user_id: str) -> tuple[ProfileUpload, ...]:
+        return tuple(ProfileUpload(name=item.name, digest=item.digest)
+                     for item in await uploads.shared_for(workspace_id, user_id))
+
+    return uploads_of
 
 
 def _device_tokens(tools: ToolService, skills: SkillDelivery) -> dict[str, DeviceTokenIssuer]:
@@ -764,6 +784,16 @@ def create_public_app(runtime: Runtime) -> FastAPI:
         app.include_router(tools_router(runtime.tools, grants=runtime.grants.covers, path_prefix=PUBLIC_TOOLS_PREFIX))
         app.include_router(skills_internal_router(runtime.skills.delivery, path_prefix=PUBLIC_SKILLS_PREFIX,
                                                   device_environment=runtime.skills.environment))
+        # 本机宿主里的插件存取插件数据：同一套接口，令牌由扩展按人换（ApiContext.person_tokens）
+        app.include_router(build_plugin_data_router(runtime.plugin_data, runtime.signer,
+                                                    path_prefix=PUBLIC_PLUGIN_DATA_PREFIX,
+                                                    records=runtime.plugin_records))
+        # 本机对话的创造模式替用户装个人插件：同一套接口，带的是本机会话的工具令牌（扩展经令牌交换签）
+        app.include_router(build_host_uploads_router(runtime.plugins.uploads, runtime.tools.verify,
+                                                     path_prefix=PUBLIC_PLUGIN_UPLOADS_PREFIX))
+        # 本机对话的创造模式替用户装个人技能：同一套接口（方案 tech-design-skill-creation §3.4）
+        app.include_router(build_host_installs_router(runtime.skills, runtime.tools.verify,
+                                                      path_prefix=PUBLIC_SKILL_INSTALLS_PREFIX))
         # 本机宿主送文字来查敏感词：同一个检查接口与令牌，词表照样只在业务服务
         app.include_router(content_safety_internal_router(
             runtime.content_safety, runtime.tools,
@@ -796,6 +826,7 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     no_visitor = conversation_actor(identity, access, web, visitors=False)
     app.include_router(mention_router(runtime.mention_sources, actor))  # 排在会话路由前，见 mention_api
     app.include_router(conversation_router(runtime.service, actor, runtime.feedback, runtime.scopes, embedded=web))
+    app.include_router(plugin_ui_router(runtime.plugin_uis, runtime.service, actor))
     app.include_router(build_answer_modes_router(runtime.answer_modes, actor))
     app.include_router(chat_models_router(runtime.models.catalog, runtime.models.recorder, actor))
     app.include_router(citations_router(runtime.knowledge.citations, runtime.service, actor, runtime.links))
@@ -847,28 +878,19 @@ def create_internal_app(runtime: Runtime) -> FastAPI:
     app.include_router(build_background_router(
         runtime.service, background_signer(settings.master_key.get_secret_value()), runtime.global_sessionmaker,
         member=member))
-    # 宿主上的插件自己发起一轮前（定时任务到点）来这里激活对话
-    def activation_owner(token: str) -> tuple[str, str] | None:
-        """个人专属宿主的激活令牌：认出它归谁，只能激活这个人的对话。"""
-        if not token.isascii():
-            return None
-        try:
-            owner = runtime.signer.verify(token, audience=ACTIVATION_AUDIENCE).owner
-        except TokenError:
-            return None
-        return None if owner is None else (owner.workspace_id, owner.user_id)
-
-    app.include_router(build_activation_router(runtime.service, settings.host_token.get_secret_value(), member=member,
-                                               owner_of=activation_owner))
-    def gateway_owner(token: str) -> tuple[str, str] | None:
-        """模型网关替专属宿主来查：带的是那台宿主的模型令牌，或网关替这次调用另签的送检令牌，认出归属（空间，人）。
-        别的令牌返回 None，照工具令牌校验。"""
-        return check_owner(runtime.signer, token)
-
-    # 宿主插件送文字来查敏感词：令牌是这段会话的工具令牌，成员资格按当前授权再判一次。模型网关替专属宿主来查时
-    # 带的是那台宿主的模型令牌或网关另签的送检令牌（gateway/content_guard.py）
-    app.include_router(content_safety_internal_router(runtime.content_safety, runtime.tools, member,
-                                                      owner_of=gateway_owner))
+    # 宿主上的插件自己发起一轮前（定时任务到点）来这里激活对话：只认共享宿主的宿主令牌
+    app.include_router(build_activation_router(runtime.service, settings.host_token.get_secret_value(), member=member))
+    # 共享宿主里的插件存取插件数据：带这次调用所在会话的工具令牌，按里面的人存
+    app.include_router(build_plugin_data_router(runtime.plugin_data, runtime.signer, tool_tokens=runtime.tools.verify,
+                                                records=runtime.plugin_records))
+    # 宿主里的插件（例如扩展的造插件）替这段对话的用户装个人插件：同他自己上传，带的是这段对话的工具令牌
+    app.include_router(build_host_uploads_router(runtime.plugins.uploads, runtime.tools.verify))
+    # 宿主里的插件（扩展的创造模式）替这段对话的用户装个人技能：同他自己在技能页上传，带的是这段对话的工具令牌
+    app.include_router(build_host_installs_router(runtime.skills, runtime.tools.verify))
+    # 共享宿主运行中装空间插件：按开会话合同里的摘要来取压缩包，只认宿主令牌（方案 tech-design-shared-host-plugins §3.1）
+    app.include_router(build_packages_router(runtime.plugins.uploads.blob, settings.host_token.get_secret_value()))
+    # 宿主插件送文字来查敏感词：令牌是这段会话的工具令牌，成员资格按当前授权再判一次
+    app.include_router(content_safety_internal_router(runtime.content_safety, runtime.tools, member))
     if runtime.sandbox is not None:
         membership = ToolClearance(runtime.access, builtin=frozenset())
         app.include_router(sandbox_internal_router(runtime.sandbox.sandbox, runtime.tools, membership.member,

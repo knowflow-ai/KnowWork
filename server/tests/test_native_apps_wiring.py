@@ -17,6 +17,8 @@ PUBLIC_MODEL = "/api/model/v1/chat/completions"
 PUBLIC_TOOLS = "/api/extensions/tools/list"
 PUBLIC_SKILLS = "/api/extensions/skills/catalog"
 PUBLIC_CONTENT_SAFETY = "/api/extensions/content-safety/policy"
+PUBLIC_PLUGIN_DATA = "/api/extensions/plugin-data/get"
+PUBLIC_PLUGIN_UPLOADS = "/api/extensions/plugin-uploads"
 
 
 class NativeAppExtension:
@@ -53,6 +55,8 @@ async def entry_status(runtime, path: str) -> int:
     async with httpx.AsyncClient(transport=transport, base_url="http://kw") as client:
         if path == PUBLIC_MODEL:
             response = await client.post(path, json={"messages": [{"role": "user", "content": "hi"}]})
+        elif path == PUBLIC_PLUGIN_DATA:
+            response = await client.post(path, json={"plugin": "notes", "key": "k"})
         else:
             response = await client.get(path)
     return response.status_code
@@ -65,6 +69,8 @@ async def test_without_native_apps_nothing_extra_is_mounted():
     assert await entry_status(runtime, PUBLIC_TOOLS) == 404
     assert await entry_status(runtime, PUBLIC_SKILLS) == 404
     assert await entry_status(runtime, PUBLIC_CONTENT_SAFETY) == 404
+    assert await entry_status(runtime, PUBLIC_PLUGIN_DATA) == 404
+    assert await entry_status(runtime, PUBLIC_PLUGIN_UPLOADS) == 404
     assert runtime.identity.oauth_exchangers.get("model") is None
 
 
@@ -76,6 +82,8 @@ async def test_a_registered_native_app_gets_the_public_entries_and_the_model_aud
     assert await entry_status(runtime, PUBLIC_TOOLS) == 401
     assert await entry_status(runtime, PUBLIC_SKILLS) == 401
     assert await entry_status(runtime, PUBLIC_CONTENT_SAFETY) == 401, "本机宿主送文字来查敏感词的公开入口"
+    assert await entry_status(runtime, PUBLIC_PLUGIN_DATA) == 401, "本机宿主里的插件存取插件数据的公开入口"
+    assert await entry_status(runtime, PUBLIC_PLUGIN_UPLOADS) == 401, "本机对话的创造模式替用户装个人插件的公开入口"
     assert runtime.identity.oauth_exchangers.get("model") is not None
 
 
@@ -91,3 +99,17 @@ async def test_extensions_can_add_audiences_and_issue_callback_tokens_for_device
     assert runtime.skills.delivery._signer.verify(issued.token).session_id == "c_1"
     assert issued.expires_in == runtime.skills.delivery.token_ttl_seconds
     assert extension.context.device_conversations is not None
+
+
+async def test_extensions_issue_plugin_data_tokens_by_space_and_person():
+    """插件数据按「空间 + 人」存：本机宿主里的插件按它从哪个空间同步来的换那个空间的令牌（扩展判能不能换）。"""
+    from knowwork_server.plugins.data import PLUGIN_DATA_AUDIENCE
+
+    extension = NativeAppExtension()
+    runtime = build_runtime(settings(), extensions=Extensions(license=NO_LICENSE, installed=(extension,),
+                                                              active=(extension,)))
+    assert set(extension.context.person_tokens) == {PLUGIN_DATA_AUDIENCE}
+    issued = await extension.context.person_tokens[PLUGIN_DATA_AUDIENCE]("ws1", "u1")
+    claims = runtime.signer.verify(issued.token, audience=PLUGIN_DATA_AUDIENCE)
+    assert (claims.owner.workspace_id, claims.owner.user_id) == ("ws1", "u1")
+    assert issued.expires_in == runtime.settings.model_token_ttl_seconds

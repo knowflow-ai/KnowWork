@@ -85,6 +85,20 @@ async def test_created_without_a_host_session_and_listed_like_any_other(world):
     assert listed[conversation.id] == DEVICE_SOURCE
 
 
+async def test_a_blank_conversation_stays_out_of_the_list_until_it_starts(world):
+    """照官方的空白会话：本机新对话页先备着，不进「最近」和搜索（链接照样能打开），开始时进列表、写上标题。"""
+    _, _, device, client, *_ = world
+    blank = await device.create(workspace_id="default", user_id=OWNER, blank=True)
+    assert blank.id not in {c["id"] for c in (await client.get(CONV)).json()["items"]}
+    assert (await client.get(CONV, params={"ids": blank.id})).json()["items"] == []
+    assert (await client.get(f"{CONV}/{blank.id}")).json()["source"] == DEVICE_SOURCE, "链接照样能打开"
+    started = await device.start(blank, "  整理 报销单  ")
+    assert started.title == "整理 报销单" and not started.background
+    assert blank.id in {c["id"] for c in (await client.get(CONV)).json()["items"]}
+    again = await device.start(started, "别的标题")
+    assert again.title == "整理 报销单", "已经开始过的不改标题"
+
+
 async def test_events_from_the_device_become_the_conversation_history(world, sessionmaker):
     kernel, service, device, _, pump, writer = world
     conversation = await device.create(workspace_id="default", user_id=OWNER)
@@ -152,7 +166,8 @@ async def test_no_service_operation_reaches_the_host_for_a_device_conversation(w
                     lambda: service.decide(conversation, "ap1", True, remember=True),
                     lambda: service.answer(conversation, "q1", QuestionAnswer(answers=(QuestionAnswerItem(id="x", selected=("好",)),))),
                     lambda: service.activate(conversation),
-                    lambda: service.goal_armed(conversation)):
+                    lambda: service.goal_armed(conversation),
+                    lambda: service.call_plugin_tool(conversation, "@kw-demo/desk", "desk_status", {})):
         with pytest.raises(RunsOnDevice):
             await refused()
     assert await service.approvals(conversation) == []
@@ -249,10 +264,11 @@ class RecordingProfiles:
     def __init__(self) -> None:
         self.compiled: list = []
         self.bindings: dict[str, object] = {}
+        self.skills_version = "a" * 64  # 技能清单的版本：测试里改它，当作这个人装了新技能
 
     async def compile(self, conversation, selection=None):
         self.compiled.append(selection)
-        return SimpleNamespace(version=repr(selection), selection=selection,
+        return SimpleNamespace(version=repr(selection), selection=selection, skills_version=self.skills_version,
                                policy=lambda: SessionPolicy(deny=("knowwork__web_search",)))
 
     async def bound(self, conversation):
@@ -302,7 +318,8 @@ async def test_a_device_turn_is_prepared_like_a_cloud_send(profiled):
                      {"type": "document", "id": "builtin.kb2/d1", "name": "差旅办法", "base": "builtin.kb2",
                       "baseName": "财务库"}]}
     assert prepared.session == {"sessionId": conversation.id, "policy": {"deny": ["knowwork__web_search"]},
-                                "resume": False, "owner": {"workspaceId": "default", "userId": OWNER}}, \
+                                "resume": False, "owner": {"workspaceId": "default", "userId": OWNER},
+                                "skillsVersion": "a" * 64}, \
         "令牌不在里面：设备按对话自己换"
     chosen = profiles.compiled[-1]
     assert chosen.knowledge_bases == ("builtin.kb1",) and chosen.dropped_conditions == ("部门 = 财务部",)
@@ -335,6 +352,30 @@ async def test_the_device_session_resumes_once_the_server_has_seen_a_turn(profil
     await device.push(conversation, [raw(0, "turn/start", {"turn": 1})])
     await writer.flush()
     assert (await device.session(conversation))["resume"] is True
+
+
+async def test_a_device_conversation_carries_its_session_preset_in_every_contract(profiled):
+    """本机对话也能选会话预设（例如造插件的创造模式）：建的时候记下、之后不改，开会话与每一轮的合同都带上（同云端），
+    本机宿主按它选官方预设。不带的合同里没有这一项。"""
+    _, device, *_ = profiled
+    conversation = await device.create(workspace_id="default", user_id=OWNER, preset="knowwork-create-plugin")
+    assert conversation.preset == "knowwork-create-plugin"
+    assert (await device.session(conversation))["preset"] == "knowwork-create-plugin"
+    prepared = await device.prepare_turn(conversation, sent(text="做个台账").turn(), sent(text="做个台账").selection())
+    assert prepared.session["preset"] == "knowwork-create-plugin"
+    plain = await device.create(workspace_id="default", user_id=OWNER)
+    assert "preset" not in await device.session(plain)
+
+
+async def test_every_device_contract_carries_the_skills_version(profiled):
+    """设备上的对话没有宿主会话要重开：开会话与每一轮的合同都带技能清单的版本，这个人装了新技能（比如创造模式刚装的）
+    版本就变，本机宿主对齐合同时看到变了就重取清单，下一句起就能用（同云端由业务服务重开会话）。"""
+    _, device, profiles, *_ = profiled
+    conversation = await device.create(workspace_id="default", user_id=OWNER)
+    assert (await device.session(conversation))["skillsVersion"] == "a" * 64
+    profiles.skills_version = "b" * 64
+    prepared = await device.prepare_turn(conversation, sent(text="用新技能").turn(), sent(text="用新技能").selection())
+    assert prepared.session["skillsVersion"] == "b" * 64
 
 
 async def test_the_device_takes_the_model_list_from_the_same_source(sessionmaker):

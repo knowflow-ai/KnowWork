@@ -145,6 +145,39 @@ export interface ChatScopeItem {
   readonly Footnote?: ComponentType<{ readonly conversationId: string; readonly fallback: string }>;
 }
 
+/**
+ * 会话预设（照官方：一段会话选一种 Agent 预设，模式选择器里有创造模式）：回答方式下拉里的一项，名字和说明照回答方式那样显示。
+ * 新对话页能选（选了按智能体答、建对话时带上），已有的预设对话固定显示它。预设由宿主的环境层登记，扩展在这里给它起名；
+ * 没登记的预设不出现在下拉里
+ */
+export interface ChatPresetItem {
+  readonly key: string;
+  readonly label: string;
+  readonly description?: string;
+  /** 选了它时新对话页输入框的占位文字 */
+  readonly placeholder?: string;
+  /**
+   * 这个人现在在这里能不能用：server 是新对话在不在业务服务上执行（假是在用户电脑上，例如本机），例如创造模式只在本机、
+   * 还要空间允许给本机对话装个人插件。新对话页按它决定列不列；不给就是都能用。
+   * 已经建好的对话不看它（预设在建对话时定了）
+   */
+  readonly available?: (server: boolean) => Promise<boolean>;
+}
+
+/** 技能页「我的技能」卡片上扩展加的操作 */
+export interface SkillItemAction {
+  readonly Component: ComponentType<{
+    readonly skill: { readonly id: string; readonly name: string };
+  }>;
+}
+
+/** 插件页「我的插件」卡片上扩展加的操作 */
+export interface PluginItemAction {
+  readonly Component: ComponentType<{
+    readonly plugin: { readonly id: string; readonly name: string; readonly title: string };
+  }>;
+}
+
 export interface ComposerTopItem {
   readonly Component: ComponentType<{
     readonly conversationId?: string;
@@ -188,6 +221,10 @@ export interface ToolNotice {
   readonly text: string;
   /** 站内链接，例如 /settings?tab=memory */
   readonly link?: { readonly label: string; readonly to: string };
+  /** 和哪个插件有关（插件编号，例如创造模式刚装好的）：它有右侧标签类的界面、这里能打开时，这一行带「打开」 */
+  readonly plugin?: string;
+  /** 这一步改了这个人的技能（例如创造模式刚装了一个）：页面让技能相关的缓存（输入框 @ 与 / 菜单、技能页）失效重取 */
+  readonly changedSkills?: boolean;
 }
 
 export interface ExtensionSlots {
@@ -207,6 +244,15 @@ export interface ExtensionSlots {
   'settings.tabs': TabItem;
   /** 个人设置「我的用量」最上面的一块（例如本月额度）；没注册时只有用量明细 */
   'settings.usage.top': PanelItem;
+  /** 插件页「我的插件」上沿、「上传插件」旁边的按钮（例如扩展的「创建插件」）：这个人在这里能装个人插件时放出来（只给
+   *  本机对话用，要在桌面端里），按钮在这里能不能用由扩展自己判断，用不了就不画 */
+  'plugins.actions': PanelItem;
+  /** 插件页「我的插件」每张卡片上的操作（例如扩展的「修改」）：只给自己装的、云端能用的个人插件 */
+  'plugins.item.actions': PluginItemAction;
+  /** 技能页「我的技能」上沿、「上传技能包」旁边的按钮（例如扩展的「创建技能」）：能不能用由扩展自己判断，用不了就不画 */
+  'skills.actions': PanelItem;
+  /** 技能页「我的技能」每张卡片上的操作（例如扩展的「修改」） */
+  'skills.item.actions': SkillItemAction;
   /** 管理后台「模型」页的标签页（例如扩展自己的服务配置），排在内置标签页之后 */
   'admin.models.tabs': TabItem;
   /** 管理后台「用量」页的标签页（例如额度），排在「统计」之后；没注册时用量页没有标签栏 */
@@ -235,6 +281,8 @@ export interface ExtensionSlots {
   'chat.welcome': ChatWelcomeItem;
   /** 挂了范围的对话：顶部、还没问过时的开场、输入框下面那行字（例如专家对话）；没注册时顶部只显示范围的名字 */
   'chat.scope': ChatScopeItem;
+  /** 会话预设的名字（按预设键，例如造插件的创造模式）；没登记的预设不标 */
+  'chat.presets': ChatPresetItem;
   /** 在用户设备上执行的对话在哪台设备上（别处只读时的提示用）；没注册时提示写「创建它的电脑」 */
   'chat.place': ChatPlaceItem;
   /** 技能页「企业」页签里系统管理员看到的内容（管理企业技能本身，连同本空间的设置）；没注册时只有本空间的设置 */

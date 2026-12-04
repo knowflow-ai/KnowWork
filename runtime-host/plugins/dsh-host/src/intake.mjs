@@ -93,7 +93,8 @@ function ownerOf(raw) {
 /**
  * 开会话的合同 → 校验过的样子。恢复会话必须重新给出策略：宿主不保存策略，每次打开都以业务服务此刻的为准。
  * @returns {{ sessionId: string, resume: boolean, policy: object, toolAccess?: { token: string },
- *   skillAccess?: { token: string }, owner?: { workspaceId: string, userId: string }, plugins: string[] }}
+ *   skillAccess?: { token: string }, owner?: { workspaceId: string, userId: string }, plugins: string[],
+ *   preset?: string, skillsVersion?: string }}
  */
 export function sessionContractOf(body) {
   objectOf(body, '开会话的合同')
@@ -110,7 +111,47 @@ export function sessionContractOf(body) {
     skillAccess: accessOf(body.skills, 'skills'),
     owner: ownerOf(body.owner),
     plugins: pluginsOf(body.plugins),
+    ...body.preset === undefined ? {} : { preset: presetOf(body.preset) },
+    uploads: uploadsOf(body.uploads),
+    ...body.skillsVersion === undefined ? {} : { skillsVersion: skillsVersionOf(body.skillsVersion) },
   }
+}
+
+/**
+ * 这段对话此刻技能清单的版本（server 的 kernel.v1 SessionSpec.skills_version）：本机宿主每一轮对齐合同时看它变了就重取清单
+ * （桌面端 session-entry.mjs）；服务端宿主技能变了由业务服务重开会话，只记下
+ */
+function skillsVersionOf(raw) {
+  if (typeof raw !== 'string' || !/^[0-9a-f]{64}$/.test(raw)) {
+    throw new HostError(400, 'invalid_request', 'skillsVersion 要是 64 位小写十六进制')
+  }
+  return raw
+}
+
+const UPLOAD_NAME = /^(?:@[a-z0-9][a-z0-9._-]*\/)?[a-z0-9][a-z0-9._-]{0,213}$/
+const UPLOAD_DIGEST = /^[0-9a-f]{64}$/
+
+/**
+ * 共享宿主运行中装的空间插件（server 的 kernel.v1 UploadRef：包名 + 试装通过的那份压缩包的摘要，uploaded-plugins.mjs 按它装）；
+ * 不带就是没有。本机宿主装插件走桌面端同步，不认这一项
+ */
+function uploadsOf(raw) {
+  if (raw === undefined) return []
+  if (!Array.isArray(raw) || raw.length > 32) throw new HostError(400, 'invalid_request', 'uploads 要是空间插件的列表（最多 32 个）')
+  return raw.map((item) => {
+    const ok = item !== null && typeof item === 'object' && typeof item.name === 'string' && UPLOAD_NAME.test(item.name)
+      && typeof item.digest === 'string' && UPLOAD_DIGEST.test(item.digest)
+    if (!ok) throw new HostError(400, 'invalid_request', 'uploads 的每一项要有包名（name）和压缩包摘要（digest，64 位小写十六进制）')
+    return { name: item.name, digest: item.digest }
+  })
+}
+
+/** 会话预设（环境层登记的预设键，例如造插件的创造模式）：同插件键的写法 */
+function presetOf(raw) {
+  if (typeof raw !== 'string' || !/^[a-z][a-z0-9-]{0,47}$/.test(raw)) {
+    throw new HostError(400, 'invalid_request', 'preset 要是小写字母开头的预设键')
+  }
+  return raw
 }
 
 /** 这段对话启用的预置插件键（plugin-catalog.mjs）；不带就是没有。本机宿主用官方预设，不认这一项 */
@@ -130,6 +171,7 @@ export function provision(contract) {
   const state = createSession(contract.sessionId, contract.policy)
   state.toolAccess = contract.toolAccess
   state.skillAccess = contract.skillAccess
+  state.skillsVersion = contract.skillsVersion
   state.owner = contract.owner
   return state
 }

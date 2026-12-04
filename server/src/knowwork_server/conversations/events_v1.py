@@ -793,8 +793,32 @@ def _subagent(state: ProjectionState, kind: str, data: dict, seq: int, time: int
                    data={"status": str(data.get("status", ""))})]
 
 
+# 宿主插件写进会话日志的事实（宿主 state.mjs 的 recordFact）：自动批准、技能加载、技能门。还原成原来的帧
+# （kind 是事件类型、data 是事件内容），投影、技能运行事实照旧按它们认
+HOST_FACTS = frozenset({"approval/auto", "skill/loaded", "skill-gate/passed", "skill-gate/failed", "skill-gate/nudged"})
+# 宿主 12-04 起写官方插件记录（类型「plugin:knowwork/<原类型>」，带 ignorable，宿主 state.mjs 的 RECORD_PREFIX；不这样写
+# 官方从日志恢复会话时拒绝解读整份日志），先去掉前缀；以前直接写的原类型照样认
+HOST_RECORD_PREFIX = "plugin:knowwork/"
+
+
+def restore_host_record(kind: str, data: Any) -> tuple[str, Any]:
+    """宿主写进会话日志的我们自己的记录还原成原来的样子：去掉插件记录的前缀，自动批准、技能加载、技能门还原成各自的帧，
+    别的（内容拦截 content-safety/blocked）仍是会话事件、类型换回原来的。投影一进来就经这里（工作流的 agent 步骤直接投影
+    宿主的帧），事件泵落库前也经这里（落库的样子和以前一样）；已经还原过的再过一遍不变。"""
+    if kind != "session/event" or not isinstance(data, dict):
+        return kind, data
+    event_type = data.get("type")
+    if isinstance(event_type, str) and event_type.startswith(HOST_RECORD_PREFIX):
+        event_type = event_type.removeprefix(HOST_RECORD_PREFIX)
+        data = {key: value for key, value in data.items() if key != "ignorable"} | {"type": event_type}
+    if event_type in HOST_FACTS:
+        return str(event_type), data.get("data")
+    return kind, data
+
+
 def project(state: ProjectionState, kind: str, data: Any, *, seq: int, time: int = 0) -> tuple[ProjectionState, list[dict]]:
     """投影一帧。kind/data 是宿主帧的 kind 与 data；time 是宿主帧时间，插件帧用它。"""
+    kind, data = restore_host_record(kind, data)
     if kind == "session/event":
         return _session_event(state, data, seq)
     payload = data if isinstance(data, dict) else {}

@@ -22,7 +22,7 @@ from ..tools.registry import ToolContext, ToolSpec
 from .clearance import ToolClearance
 from .compiler import KnowledgeEntry, ProfileFacts, compile_profile
 from .errors import ProfileUnavailable
-from .snapshot import NO_SELECTION, ProfileNarrowing, RuntimeProfile, TurnSelection
+from .snapshot import NO_SELECTION, ProfileNarrowing, ProfileUpload, RuntimeProfile, TurnSelection
 
 log = logging.getLogger(__name__)
 
@@ -34,6 +34,8 @@ KnowledgeOf = Callable[[str, str], Awaitable[tuple[KnowledgeEntry, ...]]]
 NarrowingOf = Callable[[str, str], Awaitable[ProfileNarrowing | None]]
 # (workspace_id, user_id) → 这个人此刻生效的预置插件键
 PluginsOf = Callable[[str, str], Awaitable[tuple[str, ...]]]
+# (workspace_id, user_id) → 这个人的云端对话要在共享宿主里装的空间插件（包名、试装通过的那份包的摘要）
+UploadsOf = Callable[[str, str], Awaitable[tuple[ProfileUpload, ...]]]
 
 
 class SkillSource(Protocol):
@@ -68,6 +70,7 @@ class ProfileSources:
     host_denied: tuple[str, ...] = ()
     narrowing_of: NarrowingOf | None = None
     plugins_of: PluginsOf | None = None
+    uploads_of: UploadsOf | None = None
 
 
 class ProfileCompiler:
@@ -103,7 +106,8 @@ class ProfileCompiler:
             knowledge=await self._s.knowledge(user_id, workspace_id), selection=selection,
             host_denied=host_denied,
             narrowing=await self._s.narrowing_of(workspace_id, session_id) if self._s.narrowing_of else None,
-            plugins=await self._s.plugins_of(workspace_id, user_id) if self._s.plugins_of else ())
+            plugins=await self._s.plugins_of(workspace_id, user_id) if self._s.plugins_of else (),
+            uploads=await self._s.uploads_of(workspace_id, user_id) if self._s.uploads_of else ())
 
 
 def knowledge_from_admin(admin: SourceLister) -> KnowledgeOf:

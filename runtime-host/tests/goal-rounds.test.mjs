@@ -93,35 +93,3 @@ test('设了目标就自己一轮轮接着做，每轮先请业务服务核对�
     activation.close()
   }
 })
-
-test('个人专属宿主：业务服务下发了按人签的激活令牌，每轮核对带它，不带宿主令牌', async () => {
-  const gateway = await startOpenAiStub({ script: [{ text: '这一轮做完了' }] })
-  const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [bizTool('kw_biz_lookup')] } })
-  const activation = await startActivationStub(() => [200, { ok: true }])
-  const host = await startHost({ sequence: ['success'] }, {
-    KNOWWORK_MODEL_PROVIDER: 'knowwork-gateway', KNOWWORK_MODEL: 'kw-chat',
-    KNOWWORK_MODEL_BASE_URL: gateway.baseURL, KNOWWORK_MODEL_TOKEN: 'gw-token-goal-0002-aaaaaaaa',
-    KNOWWORK_TOOLS_BASE_URL: tools.baseUrl, KNOWWORK_ACTIVATION_BASE_URL: activation.baseUrl,
-  }, { patches: OVERLAYS })
-  const issued = 'activation-token-for-u1-'.padEnd(48, 'a')
-  try {
-    const rotated = await host.call('PUT', '/v1/activation-credential', { token: issued })
-    assert.equal(rotated.status, 200, JSON.stringify(rotated.body))
-    const opened = await host.call('POST', '/v1/sessions', {
-      sessionId: 'g-own', tools: { token: TOKEN }, plugins: ['goal'], owner: { workspaceId: 'ws1', userId: 'u1' },
-    })
-    assert.ok(opened.status < 300, JSON.stringify(opened.body))
-    await host.call('POST', '/v1/sessions/g-own/commands', { line: '/goal 核对一份合同' })
-    await collectEvents(host, 'g-own', (_frame, all) =>
-      all.some(f => f.kind === 'session/event' && f.data?.type === 'goal/change' && f.data.data?.goal?.phase === 'blocked'),
-    { timeoutMs: 60_000 })
-    assert.ok(activation.calls.length >= 1)
-    assert.ok(activation.calls.every(call => call.authorization === `Bearer ${issued}`), '用下发的激活令牌，不是宿主令牌')
-    assert.equal((await host.call('PUT', '/v1/activation-credential', { token: 'short' })).status, 400)
-  } finally {
-    await host.stop()
-    await gateway.close()
-    await tools.close()
-    activation.close()
-  }
-})

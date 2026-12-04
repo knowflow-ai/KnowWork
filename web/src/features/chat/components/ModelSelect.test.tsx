@@ -5,6 +5,7 @@ import { jsonResponse, renderWithApp } from '../../../test/render';
 import { listChatModels, sendMessage, turnRequest } from '../../../api/conversations';
 import { NEW_CHAT, currentChatModel, useChatModel } from '../../../stores/chatModel';
 import { ModelSelect } from './ModelSelect';
+import { firstTurn } from '../startConversation';
 
 let models: unknown = { items: [], selected: null };
 const asked: string[] = [];
@@ -69,6 +70,16 @@ describe('对话模型下拉', () => {
     expect(currentChatModel(NEW_CHAT)).toBe('fast');
     setDefault(NEW_CHAT, null);
     expect(currentChatModel(NEW_CHAT)).toBeUndefined();
+  });
+
+  it('新对话的第一句就带上新对话页选的模型（选择挪到新对话上是在建好以后，第一句已经发出去了）', () => {
+    const { choose, setDefault } = useChatModel.getState();
+    setDefault(NEW_CHAT, 'fast');
+    expect(firstTurn({ text: '你好', attachments: [], mentions: [], answerMode: 'agent' }).model).toBe(
+      'fast',
+    );
+    choose(NEW_CHAT, 'eye');
+    expect(firstTurn({ text: '你好', attachments: [], mentions: [], answerMode: 'agent' }).model).toBe('eye');
   });
 
   it('解析服务端的清单：默认选的不在清单里就当没有', async () => {
