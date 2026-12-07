@@ -107,3 +107,27 @@ async def test_worker_fails_fast_without_master_key(monkeypatch):
     monkeypatch.delenv("KNOWWORK_MASTER_KEY_FILE", raising=False)
     with pytest.raises(ValidationError):
         await worker.run(asyncio.Event())
+
+
+async def test_worker_signs_container_tokens_with_the_same_key_as_the_api(app_db, monkeypatch, tmp_path):
+    """worker 也建会话容器（往里放附件）：开着出网代理时要拿到和 api 同一把签名密钥，容器口令才互认；
+    以前没传，开着代理 worker 一启动就报错退出（12-07 集群上一直崩）。"""
+    from knowwork_server.kernel.tokens import derive_key
+    from knowwork_server.sandbox.egress import EGRESS_TOKEN_PURPOSE
+
+    master = "k" * 40
+    for name, value in {"KNOWWORK_MASTER_KEY": master, "KNOWWORK_DATABASE_URL": app_db.app_url,
+                        "KNOWWORK_BLOB_DIR": str(tmp_path)}.items():
+        monkeypatch.setenv(name, value)
+    get_settings.cache_clear()
+    seen = {}
+
+    def fake_build_sandbox(settings, **kwargs):
+        seen.update(kwargs)
+
+    monkeypatch.setattr(worker, "build_sandbox", fake_build_sandbox)
+    built = worker.build_worker(get_settings())
+    try:
+        assert seen["egress_key"] == derive_key(master, EGRESS_TOKEN_PURPOSE)
+    finally:
+        await built.aclose()

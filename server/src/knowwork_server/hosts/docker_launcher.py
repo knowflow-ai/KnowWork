@@ -172,14 +172,19 @@ class DockerLauncher:
 
     @staticmethod
     async def _wait_ready(base_url: str) -> None:
-        deadline = asyncio.get_running_loop().time() + READY_TIMEOUT_SECONDS
-        async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
-            while asyncio.get_running_loop().time() < deadline:
-                try:
-                    response = await client.get(f"{base_url}/health")
-                    if response.is_success and response.json().get("ok") is True:
-                        return
-                except (httpx.HTTPError, ValueError):
-                    pass
-                await asyncio.sleep(0.5)
-        raise LaunchFailed("试装用的宿主容器起来以后一直没有就绪")
+        await wait_ready(base_url)
+
+
+async def wait_ready(base_url: str) -> None:
+    """等宿主的 /health 答 ok（Docker、K8s 两种起法共用）。"""
+    deadline = asyncio.get_running_loop().time() + READY_TIMEOUT_SECONDS
+    async with httpx.AsyncClient(timeout=3.0, trust_env=False) as client:
+        while asyncio.get_running_loop().time() < deadline:
+            try:
+                response = await client.get(f"{base_url}/health")
+                if response.is_success and response.json().get("ok") is True:
+                    return
+            except (httpx.HTTPError, ValueError):
+                pass
+            await asyncio.sleep(0.5)
+    raise LaunchFailed("试装用的宿主容器起来以后一直没有就绪")

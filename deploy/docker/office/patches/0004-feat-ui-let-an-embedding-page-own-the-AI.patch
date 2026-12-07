@@ -1747,10 +1747,10 @@ index 4adf9835..4355c8b7 100644
      },
    ]
 diff --git a/apps/shell/src/web/shim/client.ts b/apps/shell/src/web/shim/client.ts
-index d7659be8..f6b5744f 100644
+index ed039033..741d002f 100644
 --- a/apps/shell/src/web/shim/client.ts
 +++ b/apps/shell/src/web/shim/client.ts
-@@ -2,7 +2,12 @@ import { decodeFrame, encodeFrame } from '../serialize'
+@@ -3,7 +3,12 @@ import { decodeFrame, encodeFrame } from '../serialize'
  import { Outbox } from './outbox'
  import { installMenuShortcuts } from './menu-shortcuts'
  import { dialogResponseFrame, type DialogAnswer } from './dialog-answer'
@@ -1764,7 +1764,7 @@ index d7659be8..f6b5744f 100644
  import { downloadFile, pickFiles } from './embedded-files'
  
  /**
-@@ -117,6 +122,10 @@ function onMessage(data: string | ArrayBuffer): void {
+@@ -118,6 +123,10 @@ function onMessage(data: string | ArrayBuffer): void {
        tellHostSaved(String(args[0] ?? ''))
        return
      }

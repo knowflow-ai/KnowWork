@@ -30,13 +30,12 @@ const isChild = session => getSession(String(session.id)) === undefined && sessi
 
 /** @param {import('@deepseek-ai/cordis').Context} ctx */
 export function apply(ctx) {
-  const isGlobal = name => ctx.tools.get(name) !== undefined
   ctx.on('agent/created', ({ agent }) => {
     if (!isChild(agent.session)) return
     const root = resolveRootSession(agent.session)
     if (root === undefined) return
-    // 被拒的业务工具工具桥本就不注册（父子都不注册），这里只需收窄全局工具并加 guard
-    applyDeny(agent, denyOf(root), isGlobal)
+    // 官方作用域链不把父 agent 的收窄带给子 agent，这里照根会话的策略再收一次（官方工具、业务工具一样）
+    applyDeny(agent, denyOf(root))
     if (ctx.get('approval') !== undefined) setApprovalPolicy(agent.session, 'ask')
   })
 

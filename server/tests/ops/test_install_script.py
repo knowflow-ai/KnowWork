@@ -54,7 +54,7 @@ class _Ready(http.server.BaseHTTPRequestHandler):
 def sandbox(tmp_path):
     deploy = tmp_path / "deploy"
     deploy.mkdir()
-    for name in ("install.sh", "docker-compose.yml", "docker-compose.sandbox.yml", ".env.example"):
+    for name in ("install.sh", "docker-compose.yml", "docker-compose.sandbox.yml", "docker-compose.egress.yml", ".env.example"):
         shutil.copy(REPO / "deploy" / name, deploy / name)
     bin_dir = tmp_path / "bin"
     bin_dir.mkdir()
@@ -125,6 +125,23 @@ def test_no_sandbox_keeps_other_overlays(sandbox, ready_server):
     result, _ = _run(sandbox, "--no-sandbox", port=ready_server)
     assert result.returncode == 0, result.stderr
     assert _env(deploy)["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.local.yml"
+
+
+def test_egress_proxy_is_off_by_default_and_stays_once_turned_on(sandbox, ready_server):
+    """出网代理默认不带；--egress-proxy 叠在沙箱上、之后再跑不带也留着；--no-sandbox 连它一起去掉。"""
+    deploy = sandbox[0]
+    _run(sandbox, port=ready_server)
+    assert _env(deploy)["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.sandbox.yml"
+    result, _ = _run(sandbox, "--egress-proxy", port=ready_server)
+    assert result.returncode == 0, result.stderr
+    with_proxy = "docker-compose.yml:docker-compose.sandbox.yml:docker-compose.egress.yml"
+    assert _env(deploy)["COMPOSE_FILE"] == with_proxy
+    _run(sandbox, port=ready_server)
+    assert _env(deploy)["COMPOSE_FILE"] == with_proxy
+    _run(sandbox, "--no-sandbox", port=ready_server)
+    assert _env(deploy)["COMPOSE_FILE"] == "docker-compose.yml"
+    result, _ = _run(sandbox, "--egress-proxy", port=ready_server)
+    assert result.returncode != 0 and "会话沙箱" in result.stderr
 
 
 def test_utf8_locale_does_not_break_variables_next_to_chinese(sandbox, ready_server):

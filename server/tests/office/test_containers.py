@@ -29,7 +29,9 @@ from knowwork_server.office.containers import (
     office_location,
     office_mount,
 )
+from knowwork_server.sandbox.backend import Instance, State
 from knowwork_server.sandbox.contract import ExecResult, SandboxError
+from knowwork_server.sandbox.docker_backend import DockerBackend
 from knowwork_server.sandbox.docker_engine import DockerConflict
 from knowwork_server.sandbox.execution import RawExec
 from knowwork_server.workpath import ROOT, parse
@@ -169,10 +171,12 @@ async def make():
             return httpx.Response(401)  # 没带口令：网页服务答话了就算好
 
         http = httpx.AsyncClient(transport=httpx.MockTransport(answer))
-        editors = OfficeContainers(engine, spec(**spec_overrides), max_containers=max_containers, http=http,
-                                author_of=_author, clock=clock or Clock(), prewarm=prewarm,
-                                keep_stopped_seconds=keep_stopped_seconds,
-                                **({"run": run} if run else {}))
+        the_spec = spec(**spec_overrides)
+        editors = OfficeContainers(DockerBackend(engine, service_network=the_spec.network), the_spec,
+                                   max_containers=max_containers, http=http,
+                                   author_of=_author, clock=clock or Clock(), prewarm=prewarm,
+                                   keep_stopped_seconds=keep_stopped_seconds,
+                                   **({"run": run} if run else {}))
         built.append((editors, http))
         return engine, editors, hits
 
@@ -556,7 +560,7 @@ def test_keys_reject_odd_ids_and_names_are_stable():
 
 def test_endpoint_needs_a_token_and_an_address():
     with pytest.raises(SandboxError):
-        endpoint_of({"Config": {"Env": []}, "NetworkSettings": {}}, "kw-office")
+        endpoint_of(Instance(id="c1", name="kw-office-x", state=State.RUNNING, labels={}))
 
 
 MARKER = "/work/.knowwork/.active"

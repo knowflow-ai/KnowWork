@@ -12,6 +12,7 @@ from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from importlib.metadata import EntryPoint, entry_points
 from pathlib import Path
+from typing import Any
 
 from .contract import ENTRY_GROUP, VERIFIER_GROUP, Extension
 from .license import NO_LICENSE, LicenseState
@@ -49,6 +50,18 @@ class Extensions:
     @property
     def migration_dirs(self) -> tuple[Path, ...]:
         return tuple(ext.migrations for ext in self.installed if ext.migrations is not None)
+
+    @property
+    def sandbox_backends(self) -> dict[str, Any]:
+        """启用的扩展提供的沙箱后端（可选属性 sandbox_backends，sandbox/providers.py）。同名的两个扩展都提供时报错：
+        选哪个说不清，宁可启动失败。"""
+        found: dict[str, Any] = {}
+        for ext in self.active:
+            for name, provider in (getattr(ext, "sandbox_backends", None) or {}).items():
+                if name in found:
+                    raise ValueError(f"沙箱后端 {name} 有两个扩展都提供（{ext.name} 和之前的），只能有一个")
+                found[name] = provider
+        return found
 
     def without(self, extension: Extension, reason: str) -> "Extensions":
         """启动时扩展自己装配失败：从启用里去掉，记下原因。"""

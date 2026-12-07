@@ -28,6 +28,9 @@ class Conversation(Base):
     # 会话预设（照官方 Agent 预设，例如造插件的创造模式）：新开时定、之后不改；由宿主的环境层登记，这里只记名字。
     # 会话预设（例如造插件的创造模式），开会话时带进合同。空的是普通对话
     preset: Mapped[str] = mapped_column(String(48), default="", server_default="")
+    # 宿主的官方会话头（宿主开会话时报回来，conversations/host_log.py）：宿主的会话日志没了时随库里的事件写回。
+    # 还没在宿主上开过的、设备上执行的对话为空
+    host_header: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
 
 class RunEvent(Base):

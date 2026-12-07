@@ -12,6 +12,7 @@
  * 同一个根会话里同一版只落一次（root.skillFiles 记着进行中的），落不成的下次加载再试。
  */
 
+import { FileSystem } from '@deepseek-ai/dsh-fs'
 import { chmod, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix } from 'node:path'
 
@@ -135,9 +136,13 @@ async function placeInSession(skill, { fs, cwd, fetchFiles, signal }) {
   return dir
 }
 
-/** 我们的远程文件服务能按字节写；别的文件服务只能写文本，二进制的写不了就报错（整个技能这次落不成） */
+/**
+ * 按字节写（官方 DSH 0.2.3-alpha.3 的 writeBytes：我们的远程文件服务、官方本机与 SSH 都实现了）。官方基类自己带一个
+ * 一律拒绝的 writeBytes，没覆盖它的文件服务只能写文本，二进制的写不了就报错（整个技能这次落不成）。
+ */
 async function writeBytes(fs, target, bytes, signal) {
-  if (typeof fs.writeBytes === 'function') return fs.writeBytes(target, bytes, signal)
+  const canWriteBytes = typeof fs.writeBytes === 'function' && fs.writeBytes !== FileSystem.prototype.writeBytes
+  if (canWriteBytes) return fs.writeBytes(target, bytes, undefined, signal)
   let text
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)

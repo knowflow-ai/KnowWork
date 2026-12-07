@@ -188,6 +188,10 @@
 |---|---|---|
 | `COMPOSE_FILE` | 带上 `docker-compose.sandbox.yml` | 本机沙箱的开关，去掉第二个文件即关闭 |
 | `KNOWWORK_SANDBOX_ALLOW_INTERNET` | `true` | `false` 时沙箱完全断网 |
+| `KNOWWORK_SANDBOX_EGRESS_PROXY` | 空（`install.sh --egress-proxy` 叠上 `docker-compose.egress.yml` 后是 `egress-proxy:8080`） | 出网代理代填凭据：技能凭据不进沙箱，容器里只有占位符，代理只往凭据允许发往的域名代填真值；不配时凭据注入命令、输出打码 |
+| `KNOWWORK_SANDBOX_DIRECT_EGRESS` | `true` | 开了出网代理时：除了经代理，沙箱还能不能直连外面（数据库、SMTP、SSH 这类非网页连接）；`false` 只剩代理一条路 |
+| `KNOWWORK_SANDBOX_EGRESS_ALLOW` | 空 | 开了出网代理时：代理额外放行的内网域名或网段，逗号分隔（代理默认拦所有内网地址；云主机的 DNS 把公共软件源解析到内网镜像时要把它加进来） |
+| `KNOWWORK_SANDBOX_ENVIRONMENT_ENABLED` | `true` | 读写文件与命令经容器里的 DSH 官方守护进程；`false` 全部走业务服务的执行接口 |
 | `KNOWWORK_SANDBOX_RUNTIME` | 空 | 可选的 OCI runtime，例如已安装的 `runsc`（gVisor） |
 | `KNOWWORK_SANDBOX_DOCKER_HOST` | 空 | 远端 Docker，见[部署](deploy.md#会话沙箱) |
 | `KNOWWORK_SANDBOX_SSH_ENABLED` | `false` | 流式执行：宿主经业务服务的管道连进会话容器里的 sshd，执行中要来回通话的能力（程序化调用工具、终端、实时读写进程的输入输出）才用得了。要与宿主同版本的沙箱镜像；打开后沙箱容器多一项 `SYS_CHROOT` 能力，已有的会话容器按新配置重建（工作区不保留） |

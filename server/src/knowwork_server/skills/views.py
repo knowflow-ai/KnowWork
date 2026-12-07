@@ -5,6 +5,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
+from .env import injection
+from .manifest import INJECT_ENV
 from .models import Skill, SkillRelease, SkillSubmission
 
 Scope = Literal["personal", "workspace", "platform"]
@@ -37,6 +39,7 @@ class SkillView:
     updated_at: datetime | None
     audience: tuple[str, ...] | None = None  # 只有企业技能有：发给哪些空间，"*" 是全部
     env_filled: tuple[str, ...] = ()  # 已经填了值的环境变量（只有名字）
+    env_hosts: dict[str, list[str]] | None = None  # 管理员填的允许发往的域名（不是机密）
 
     def to_json(self) -> dict[str, Any]:
         raw = {"id": self.id, "scope": self.scope, "ownerId": self.owner_id, "name": self.name,
@@ -44,6 +47,7 @@ class SkillView:
                "draftDigest": self.draft_digest, "draftRevision": self.draft_revision,
                "hasUnpublishedChanges": self.has_unpublished_changes, "publishedVersion": self.published_version,
                "draft": self.draft, "published": self.published, "envFilled": list(self.env_filled),
+               "envHosts": dict(self.env_hosts or {}),
                "updatedAt": self.updated_at.isoformat() if self.updated_at else None}
         return raw if self.audience is None else {**raw, "audience": list(self.audience)}
 
@@ -81,6 +85,12 @@ class CatalogEntry:
     model_invocable: bool
     user_invocable: bool
     env: tuple[str, ...] = ()  # 发布版本声明的环境变量名（值不在这里，也不给宿主）
+    # 每个环境变量怎么交给命令：(名字, 代理代填 proxy 或进环境变量 env, 允许发往的域名)，见 env.injection
+    env_rules: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
+    # 填了值的凭据里有只能进环境变量的：宿主据此把这段对话切回老路（注入真值、输出打码），不走官方执行环境
+    env_fallback: bool = False
+    # 填了值的凭据里有出网代理代填的：宿主加载这个技能后让守护进程重连，拿到最新的占位符
+    env_proxied: bool = False
     # 除了 SKILL.md 还有别的文件（脚本、参考资料、模板）：宿主加载时把它们落到执行环境（方案 tech-design-skill-resources §4.1）
     resources: bool = False
     # 带脚本：宿主加载时在正文末尾追加「脚本的环境」一段（同上 §4.3）
@@ -92,7 +102,8 @@ class CatalogEntry:
                 "allowedTools": list(self.allowed_tools), "completionTools": list(self.completion_tools),
                 "unlocks": list(self.unlocks), "modelInvocable": self.model_invocable,
                 "userInvocable": self.user_invocable, "scope": self.scope,
-                "resources": self.resources, "scripts": self.scripts}
+                "resources": self.resources, "scripts": self.scripts, "envFallback": self.env_fallback,
+                "envProxied": self.env_proxied}
 
 
 @dataclass(frozen=True)
@@ -143,7 +154,7 @@ def skill_view(row: Skill) -> SkillView:
                      published=dict(row.published_manifest) if row.published_manifest else None,
                      updated_at=row.updated_at,
                      audience=tuple(row.audience or ()) if row.scope == "platform" else None,
-                     env_filled=tuple(row.env_filled or ()))
+                     env_filled=tuple(row.env_filled or ()), env_hosts=dict(row.env_hosts or {}))
 
 
 def release_view(row: SkillRelease) -> ReleaseView:
@@ -161,10 +172,15 @@ def file_flags(manifest: dict[str, Any]) -> tuple[bool, bool]:
     return bool(others), any(path.endswith(SCRIPT_SUFFIXES) for path in others)
 
 
-def catalog_entry(row: Skill) -> CatalogEntry:
-    """从已发布的技能行生成目录项。调用方保证 published_manifest 存在。"""
+def catalog_entry(row: Skill, *, proxied: bool = False) -> CatalogEntry:
+    """从已发布的技能行生成目录项。调用方保证 published_manifest 存在。
+
+    proxied：部署开了出网代理（默认关，12-07 定）。没开时代理代填不了，填了值的凭据都只能注入真值、输出打码，
+    宿主据 envFallback 让加载了它的对话走老路；开了才按每个凭据的声明分代填与后备。"""
     manifest = row.published_manifest or {}
     resources, scripts = file_flags(manifest)
+    rules = tuple((str(spec["name"]), *injection(spec, row.env_hosts)) for spec in manifest.get("env", ()) if spec.get("name"))
+    filled = set(row.env_filled or ())
     return CatalogEntry(
         skill_id=row.id, release_id=row.published_release_id or "", scope=row.scope, name=row.name,
         description=str(manifest.get("description", row.description)), version=row.published_version or "",
@@ -172,7 +188,9 @@ def catalog_entry(row: Skill) -> CatalogEntry:
         allowed_tools=tuple(manifest.get("allowedTools", ())), completion_tools=tuple(manifest.get("completionTools", ())),
         unlocks=tuple(manifest.get("unlocks", ())), model_invocable=bool(manifest.get("modelInvocable", True)),
         user_invocable=bool(manifest.get("userInvocable", True)),
-        env=tuple(str(spec.get("name")) for spec in manifest.get("env", ()) if spec.get("name")),
+        env=tuple(name for name, _, _ in rules), env_rules=rules,
+        env_fallback=any((inject == INJECT_ENV or not proxied) and name in filled for name, inject, _ in rules),
+        env_proxied=proxied and any(inject != INJECT_ENV and name in filled for name, inject, _ in rules),
         resources=resources, scripts=scripts)
 
 

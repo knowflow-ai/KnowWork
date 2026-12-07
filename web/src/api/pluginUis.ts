@@ -22,6 +22,8 @@ export interface PluginWithUi {
   readonly name: string;
   readonly title: string;
   readonly version: string;
+  /** 包的摘要：界面源码按它缓存，换了包就重新取、重新加载（同名装回去时版本号常常不变）；没有时按版本号认 */
+  readonly digest?: string;
   /** 插件清单里的全部工具（界面能调的） */
   readonly tools: readonly string[];
   readonly ui: readonly PluginUi[];
@@ -57,6 +59,7 @@ function parsePlugin(value: unknown): PluginWithUi | undefined {
     name,
     title: str(value.title) ?? name,
     version: str(value.version) ?? '',
+    ...(str(value.digest) ? { digest: str(value.digest) } : {}),
     tools: strings(value.tools),
     ui: listOf(value.ui, parsePluginUi),
   };

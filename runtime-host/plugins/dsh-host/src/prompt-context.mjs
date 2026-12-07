@@ -1,5 +1,5 @@
 /**
- * 发给模型的运行时上下文（排在提问之后的那条消息）：写本轮的语言规则；服务端宿主上还去掉工作目录。
+ * 发给模型的运行时上下文（排在提问之后的那条消息）：写本轮的语言规则；服务端宿主上还去掉工作目录与官方执行环境的当前主机。
  *
  * 工作目录（只在配置了 hideWorkingDirectory 时）：官方工作目录服务每轮追加「Current working directory: <宿主机路径>」。
  * 服务端宿主上那是宿主机的路径，对模型无用，还泄露服务器路径；服务本身不能停用（技能目录、子 Agent 都依赖它），只能让这段变空，
@@ -26,7 +26,9 @@ import { resolveRootSession } from './state.mjs'
 export const name = 'knowwork-prompt-context'
 export const inject = ['agents', 'systemPrompt']
 
-const SILENCED = 'working-directory:current'
+// 服务端宿主上清空的两段：官方工作目录（宿主机路径）、官方执行环境的当前主机（「工具调用在本机执行」或「在某主机执行」：
+// 两条路的路径都是 /sessions/<会话>，模型不用知道这次走哪条，说「本机」反而误导，见 session-environment.mjs）
+const SILENCED = new Set(['working-directory:current', 'tool-environment:current'])
 const LANGUAGE = 'knowwork:language'
 
 const LANGUAGE_RULES = {
@@ -48,7 +50,11 @@ export function apply(ctx, config = {}) {
     const prompt = agent.ctx.systemPrompt
     if (prompt === undefined) return
     const order = prompt.getContextOrder('WORKING_DIRECTORY')
-    if (hide) prompt.context({ name: SILENCED, order, required: true, interpolate: false, text: () => '' })
+    if (hide) {
+      for (const silenced of SILENCED) {
+        prompt.context({ name: silenced, order, required: true, interpolate: false, text: () => '' })
+      }
+    }
     prompt.context({
       name: LANGUAGE,
       order,
@@ -63,7 +69,7 @@ export function apply(ctx, config = {}) {
     const assembly = await next()
     return {
       ...assembly,
-      contexts: assembly.contexts.map(entry => (entry.name === SILENCED ? { ...entry, text: '' } : entry)),
+      contexts: assembly.contexts.map(entry => (SILENCED.has(entry.name) ? { ...entry, text: '' } : entry)),
     }
   }, { prepend: true })
 }

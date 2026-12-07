@@ -126,22 +126,25 @@ class KnowledgeCatalog(_Frozen):
 
 
 MENTION_KIND_PATTERN = r"^[a-z][a-z0-9_]{0,31}$"
+MENTION_TOOL_PATTERN = r"^[A-Za-z][A-Za-z0-9_-]{0,63}$"  # 同宿主 mentions.mjs 与 answer-mode 的工具名
 
 
 class TurnMention(_Frozen):
     """用户这一轮 @ 的一项，宿主写进这条消息（模型读得到，业务服务投影时取出来显示在气泡上，重新生成时照原样再发）。
-    type 是 knowledge_base、folder、document、tag、mcp、skill，或 extension（扩展登记的类型，conversations/mention_kinds.py）；
+    type 是 knowledge_base、folder、document、tag、mcp、skill、plugin，或 extension（扩展登记的类型，conversations/mention_kinds.py）；
+    plugin 的 id 是插件安装编号，tools 是它的工具名（业务服务按插件记录填，宿主写成「这一轮优先用这些插件的工具」）；
     id 同 conversations/mentions.py 的 Mention.id（技能就是技能名，宿主写成 /技能名，官方插件据此注入技能；mcp 是服务标识，
     宿主写成「这一轮优先用它的工具」）；base、base_name 是文件、标签所在的知识库；extension 另带 kind（扩展的类型标识）
     与 label（类型名，例如「数据源」，宿主写成「用户点名的数据源：…」）。"""
 
-    type: Literal["knowledge_base", "folder", "document", "tag", "mcp", "skill", "extension"]
+    type: Literal["knowledge_base", "folder", "document", "tag", "mcp", "skill", "plugin", "extension"]
     id: str = Field(min_length=1, max_length=300)
     name: str = Field(min_length=1, max_length=200)
     base: str | None = Field(default=None, max_length=200)
     base_name: str | None = Field(default=None, max_length=200)
     kind: str | None = Field(default=None, pattern=MENTION_KIND_PATTERN)
     label: str | None = Field(default=None, min_length=1, max_length=20)
+    tools: tuple[Annotated[str, Field(pattern=MENTION_TOOL_PATTERN)], ...] = Field(default=(), max_length=64)
 
 
 class TurnContext(_Frozen):
@@ -360,8 +363,25 @@ class ModelUnknown(KernelError):
     """宿主还没收到过这个模型（刚重启、还没推可选模型）。调用方推一次清单再发。"""
 
 
+class SessionLogExists(KernelError):
+    """写回会话日志时宿主上已经有这段会话的日志：不覆盖（宿主上那份更新）。"""
+
+
+class OpenedSession(_Frozen):
+    """宿主打开会话的结果。header 是官方会话头（宿主会话日志的第一行）：业务服务存一份，宿主的会话日志没了
+    （K8s 上宿主换了机器、单机丢了数据卷）时随库里的事件写回（restore_log），见 conversations/host_log.py。"""
+
+    epoch: str
+    header: dict[str, Any] | None = None
+
+
 class AgentKernel(Protocol):
-    async def open_session(self, spec: SessionSpec) -> str: ...
+    async def open_session(self, spec: SessionSpec) -> OpenedSession: ...
+
+    async def restore_log(self, session_id: str, header: Mapping[str, Any],
+                          events: AsyncIterator[Mapping[str, Any]]) -> int:
+        """把会话日志写回宿主（宿主经官方持久化服务写，先整份校验）；返回写了几条。宿主上已有日志抛 SessionLogExists。"""
+        ...
 
     async def send(self, session_id: str, turn: TurnInput) -> str: ...
 

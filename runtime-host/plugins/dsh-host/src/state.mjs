@@ -10,7 +10,8 @@
  */
 
 import { createHash, randomUUID } from 'node:crypto'
-import { appendPluginRecord } from '@deepseek-ai/dsh-session'
+// DSH 0.2.3-alpha.4 起 appendPluginRecord 随会话存储搬进 dsh-session-store（官方迁移指南 session-store-package）
+import { appendPluginRecord } from '@deepseek-ai/dsh-session-store'
 
 /** 本宿主进程的实例号，宿主重启后变化。业务服务只用它判断要不要补发令牌，不当续读的游标（游标是官方会话日志的序号）。 */
 export const EPOCH = randomUUID()
@@ -156,6 +157,8 @@ export function createSession(sessionId, policy) {
     answerMode: 'agent',
     answerModeSpec: undefined,
     modeMask: undefined,
+    modeMaskKey: undefined,
+    bridgeLoaders: undefined,
     answerModes: new Map(),
     owner: undefined,
     agent: undefined,
@@ -220,6 +223,23 @@ export function forgetLineage(sessionId) {
 
 const dropListeners = new Set()
 
+const skillListeners = new Set()
+
+/**
+ * 会话里加载了一个技能时回调（根会话状态, 清单里的这项技能）：官方执行环境据此判断要不要切回老路（技能带只能进环境
+ * 变量的凭据）、要不要让守护进程重连拿新的占位符（session-environment.mjs）。在加载的同一步同步调用。返回取消订阅的函数。
+ * @param {(root: object, skill: object) => void} listener
+ */
+export function onSkillLoaded(listener) {
+  skillListeners.add(listener)
+  return () => skillListeners.delete(listener)
+}
+
+/** skill-provider 加载技能后调用 */
+export function skillLoaded(root, skill) {
+  for (const listener of [...skillListeners]) listener(root, skill)
+}
+
 /**
  * 会话状态删除时回调（会话 id）。流式执行据此关掉这个会话的 SSH 执行环境。返回取消订阅的函数。
  * @param {(sessionId: string) => void} listener
@@ -270,7 +290,7 @@ export function publish(sessionId, kind, data) {
 export const publishLive = publish
 
 /**
- * 我们写进官方会话日志的记录用这个前缀：官方插件记录的写法（dsh-session 0.2.3-alpha.2 的 appendPluginRecord，类型名
+ * 我们写进官方会话日志的记录用这个前缀：官方插件记录的写法（dsh-session 0.2.3-alpha.2 的 appendPluginRecord，alpha.4 起在 dsh-session-store，类型名
  * 「plugin:」加小写分段），写进去带 ignorable，读日志的一方不认识也照样恢复。业务服务去掉前缀还原成原来的类型
  * （conversations/pump.py 的 _host_fact）。
  *

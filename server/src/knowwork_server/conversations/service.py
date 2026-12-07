@@ -17,7 +17,7 @@ import asyncio
 import logging
 import uuid
 import weakref
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, Protocol, TypeVar
@@ -51,7 +51,8 @@ from ..kernel.contract import (
 from ..profile.snapshot import NO_SELECTION, RuntimeProfile, TurnSelection
 from .answer_modes import AnswerModes, ModeContext
 from .constants import DEVICE_SOURCE
-from .mention_kinds import MentionKinds
+from .host_log import HostSessionLog
+from .mention_kinds import MentionKinds, MentionRejected
 from .models import Conversation, RunEvent
 from .pump import EventPump
 from .quota import QuotaPolicies, Trigger, TurnStart
@@ -85,8 +86,9 @@ class DeviceTurn:
 log = logging.getLogger(__name__)
 
 RESUME_RETRY_DELAYS = (0.1, 0.3, 1.0)
-# 宿主「接着记录」打开失败的错误码：DSH 第一轮跑起来才写会话记录，一轮都没开始过的会话也是这个错
-OPEN_FAILED = "session_open_failed"
+# （工作空间，用户，是否本机对话）→ 这个人在这种对话里生效的插件：插件安装编号 →（显示的名字，工具名）。
+# 由 app.py 按插件模块装配（会话层不直接引用插件模块），@ 插件时用
+PluginMentionsOf = Callable[[str, str, bool], Awaitable[Mapping[str, tuple[str, tuple[str, ...]]]]]
 CATALOG_TIMEOUT = 3.0  # 知识库目录最多等这么久（KnowFlow 要远程列库），超了这轮就不带，宿主沿用上一轮的
 # 本轮的知识库目录：按会话发起人与运行配置里的知识范围算
 KnowledgeCatalogOf = Callable[[Conversation, RuntimeProfile], Awaitable[KnowledgeCatalog]]
@@ -164,12 +166,14 @@ class ConversationService:
                  turn_state: TurnStateHook | None = None,
                  answer_modes: AnswerModes | None = None,
                  mention_kinds: MentionKinds | None = None,
+                 plugin_mentions: PluginMentionsOf | None = None,
                  scopes: ConversationScopes | None = None,
                  quota: QuotaPolicies | None = None,
                  models: TurnModels | None = None,
                  resume_retry_delays: tuple[float, ...] = RESUME_RETRY_DELAYS) -> None:
         self._kernel = kernel
         self._sessionmaker = sessionmaker
+        self._host_log = HostSessionLog(kernel, sessionmaker, settle=pump.settle)
         self._pump = pump
         self._feed = feed
         self._on_host_restart = on_host_restart
@@ -190,6 +194,7 @@ class ConversationService:
         # 后来登记的 @ 类型这里就看不到（@ 了数据源报「不认识这种 @」）
         self._answer_modes = answer_modes if answer_modes is not None else AnswerModes()
         self._mention_kinds = mention_kinds if mention_kinds is not None else MentionKinds()
+        self._plugin_mentions = plugin_mentions
         self._scopes = scopes if scopes is not None else ConversationScopes()
         self._quota = quota if quota is not None else QuotaPolicies()
         self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
@@ -257,7 +262,8 @@ class ConversationService:
             if scope is not None:
                 await self._scopes.claim(workspace_id, conversation.id, user_id, scope)
             profile = await self._profile(conversation, selection)
-            await self._kernel.open_session(await self._spec(conversation, resume=False, profile=profile))
+            opened = await self._kernel.open_session(await self._spec(conversation, resume=False, profile=profile))
+            await self._host_log.remember(conversation, opened)
             await self._bind(conversation, profile)
         except BaseException:
             if scope is not None:
@@ -466,6 +472,7 @@ class ConversationService:
             turn = turn.model_copy(update={"attachments": attachments})
         turn = await self._fixed_mode(conversation, turn)
         turn = await self._with_mentions(conversation, turn)
+        turn = await self._with_plugins(conversation, turn)
         return await self._with_answer_mode(conversation, turn)
 
     async def _packed(self, conversation: Conversation, turn: TurnInput, profile: RuntimeProfile | None) -> TurnInput:
@@ -527,6 +534,21 @@ class ConversationService:
             workspace_id=conversation.workspace_id, user_id=conversation.user_id, conversation_id=conversation.id,
             answer_mode=turn.answer_mode, mentions=turn.mentions)
         return turn if mentions == turn.mentions else turn.model_copy(update={"mentions": mentions})
+
+    async def _with_plugins(self, conversation: Conversation, turn: TurnInput) -> TurnInput:
+        """@ 的插件：核对对这个人在这种对话（云端、本机）里生效，名字与工具名按插件记录换上（前端给的只是编号）。
+        不生效的抛 MentionRejected，这一轮不发。"""
+        if not any(m.type == "plugin" for m in turn.mentions):
+            return turn
+        if self._plugin_mentions is None:
+            raise MentionRejected("这里用不了插件")
+        known = await self._plugin_mentions(conversation.workspace_id, conversation.user_id,
+                                            conversation.source == DEVICE_SOURCE)
+        if any(m.type == "plugin" and m.id not in known for m in turn.mentions):
+            raise MentionRejected("没有这个插件，或它在这段对话里用不了")
+        mentions = tuple(m.model_copy(update={"name": known[m.id][0], "tools": known[m.id][1]})
+                         if m.type == "plugin" else m for m in turn.mentions)
+        return turn.model_copy(update={"mentions": mentions})
 
     async def _with_answer_mode(self, conversation: Conversation, turn: TurnInput) -> TurnInput:
         """扩展登记的回答方式：核对这个人能不能用，现算这一轮放行的官方工具与指令随消息带上（answer_modes.py）。
@@ -672,23 +694,14 @@ class ConversationService:
         await self._bind(conversation, profile)
 
     async def _open_resumed(self, conversation: Conversation, profile: RuntimeProfile | None) -> None:
-        """以恢复方式打开宿主会话。DSH 第一轮跑起来才写会话记录，一轮都没开始过的会话恢复不了
-        （宿主日志里是 SessionPersistenceNotFoundError）：这时新开，宿主那边本来就没有东西可丢。
-        新会话第一条消息就 @ 文件、选技能时配置版本会变、要重开，原来这里必然失败（2026-10-26）。
-        跑过回合的会话打不开照旧报错，不悄悄新开、丢掉前面的上下文。"""
-        try:
-            await self._kernel.open_session(await self._spec(conversation, resume=True, profile=profile))
-        except KernelError as error:
-            if error.code != OPEN_FAILED or await self._has_turns(conversation.id):
-                raise
-            log.info("host has no record of %s yet (no turn has started); opening it fresh", conversation.id)
-            await self._kernel.open_session(await self._spec(conversation, resume=False, profile=profile))
+        """以恢复方式打开宿主会话（host_log.py）。DSH 第一轮跑起来才写会话记录，一轮都没开始过的会话恢复不了，这时新开
+        （新会话第一条消息就 @ 文件、选技能时配置版本会变、要重开，2026-10-26）；跑过回合的宿主日志没了（换了机器）先用库里
+        那份写回再续接，写不回照旧报错，不悄悄新开、丢掉前面的上下文。"""
+        await self._host_log.open_resumed(
+            conversation, lambda resume: self._spec(conversation, resume=resume, profile=profile))
 
     async def _has_turns(self, conversation_id: str) -> bool:
-        async with self._sessionmaker() as session:
-            found = await session.scalar(select(RunEvent.seq).where(
-                RunEvent.conversation_id == conversation_id, RunEvent.data["type"].astext == "turn/start").limit(1))
-        return found is not None
+        return await self._host_log.has_turns(conversation_id)
 
     async def _resume_and_send(self, conversation: Conversation, turn: TurnInput,
                                profile: RuntimeProfile | None = None) -> str:

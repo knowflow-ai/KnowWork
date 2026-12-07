@@ -14,6 +14,7 @@ from knowwork_server.kernel.contract import (
     OutlineEntry,
     QuestionAnswer,
     QuestionAnswerItem,
+    SessionLogExists,
     SessionNotFound,
     SessionOwner,
     SessionPolicy,
@@ -398,10 +399,57 @@ async def test_send_carries_extension_mentions_with_kind_and_label():
     kernel = HostKernel("http://h", "t" * 32, client=client)
     await kernel.send("s1", TurnInput(text="上月销售额", mentions=(
         TurnMention(type="extension", id="p1", name="销售库", kind="data_source", label="数据源"),
-        TurnMention(type="skill", id="weekly-report", name="周报"))))
+        TurnMention(type="skill", id="weekly-report", name="周报"),
+        TurnMention(type="plugin", id="pi_" + "a" * 32, name="报销台账", tools=("ledger_add",)))))
     assert seen[0]["mentions"] == [
         {"type": "extension", "id": "p1", "name": "销售库", "kind": "data_source", "label": "数据源"},
-        {"type": "skill", "id": "weekly-report", "name": "周报"}], "内置的不多带字段"
+        {"type": "skill", "id": "weekly-report", "name": "周报"},
+        {"type": "plugin", "id": "pi_" + "a" * 32, "name": "报销台账", "tools": ["ledger_add"]}], "内置的不多带字段，插件带工具名"
     await kernel.aclose()
 
 
+
+
+async def test_opening_returns_the_official_session_header():
+    """宿主开会话时报回官方会话头（业务服务存一份，宿主日志没了时写回）；老宿主不带就是空"""
+    header = {"version": 4, "id": "s1", "createdAt": 1, "cwd": "/sessions/s1", "isSeeded": False}
+    bodies = iter([{"sessionId": "s1", "status": "idle", "epoch": "e1", "header": header},
+                   {"sessionId": "s2", "status": "idle", "epoch": "e1"}])
+
+    def handler(request):
+        return httpx.Response(201, json=next(bodies))
+
+    client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
+    kernel = HostKernel("http://h", "t" * 32, client=client)
+    opened = await kernel.open_session(SessionSpec(session_id="s1"))
+    assert (opened.epoch, opened.header) == ("e1", header)
+    assert (await kernel.open_session(SessionSpec(session_id="s2"))).header is None
+    await kernel.aclose()
+
+
+async def test_restoring_a_log_streams_ndjson_and_maps_refusals():
+    """写回会话日志：NDJSON，第一行会话头、之后每行一个事件；宿主上已有日志抛 SessionLogExists"""
+    seen = []
+
+    async def handler(request):
+        seen.append((request.method, request.url.raw_path.decode(), request.headers["content-type"],
+                     (await request.aread()).decode()))
+        if len(seen) == 1:
+            return httpx.Response(201, json={"sessionId": "s1", "events": 2})
+        return httpx.Response(409, json={"error": {"code": "session_log_exists", "message": "已有"}})
+
+    async def events():
+        yield {"type": "turn/start", "seq": 0, "time": 1, "data": {"text": "中文"}}
+        yield {"type": "turn/end", "seq": 1, "time": 2, "data": {}}
+
+    client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
+    kernel = HostKernel("http://h", "t" * 32, client=client)
+    assert await kernel.restore_log("s/1", {"id": "s/1"}, events()) == 2
+    method, path, content_type, body = seen[0]
+    assert (method, path, content_type) == ("PUT", "/v1/sessions/s%2F1/log", "application/x-ndjson")
+    lines = [json.loads(line) for line in body.splitlines()]
+    assert lines[0] == {"header": {"id": "s/1"}} and [e["seq"] for e in lines[1:]] == [0, 1]
+    assert "中文" in body, "中文原样发，不转义"
+    with pytest.raises(SessionLogExists):
+        await kernel.restore_log("s/1", {"id": "s/1"}, events())
+    await kernel.aclose()

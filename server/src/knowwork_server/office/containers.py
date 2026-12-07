@@ -8,7 +8,8 @@
 起停、按名字找回、配置变了重建、空闲回收复用会话沙箱的容器管理（knowwork_server.sandbox 的 ManagedContainers、
 IdleSweeper），只换规格：镜像、参数、按人的名字与标记；活动按用到这个容器的流量算（每次用 touch 一下）。
 
-容器只在容器网络里（KNOWWORK_OFFICE_NETWORK）、只有业务服务连得到；不设网络时（本机开发）把两个端口发布到 127.0.0.1 的随机端口。
+容器只让业务服务连进来：Docker 上接在容器网络里（KNOWWORK_OFFICE_NETWORK），不设网络时（本机开发）把两个端口发布到
+127.0.0.1 的随机端口；K8s 上按 Pod 地址连、网络规则只放行业务服务（见沙箱后端）。
 口令（网页编辑器的、MCP 门卫的）建容器时随机生成、只放在容器环境变量里，用时从容器信息读回，不另存。
 
 每份文件「和对话里的版本一致」时的摘要也记在容器里（/work/.knowwork/<对话>/<路径>.sha256，放进去、存回成功时写）：
@@ -30,17 +31,15 @@ import re
 import secrets
 import tarfile
 import time
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field, replace
-from datetime import datetime
-from typing import Any
 
 import httpx
 
 from knowwork_server.sandbox import execution
+from knowwork_server.sandbox.backend import ContainerConfig, Instance, SandboxBackend, State
 from knowwork_server.sandbox.containers import LABEL_COMPONENT, LABEL_IDLE_TTL, LABEL_POSTURE, ManagedContainers
 from knowwork_server.sandbox.contract import SandboxError
-from knowwork_server.sandbox.docker_engine import DockerEngine
 from knowwork_server.sandbox.execution import ExecRequest, RawExec
 from knowwork_server.sandbox.sweeper import CLOCK_SKEW_SECONDS, IdleSweeper
 from knowwork_server.tools.mcp.client import Endpoint
@@ -56,7 +55,7 @@ MCP_GATE_PORT = 8932
 WORK_DIR = "/work"
 SPEC_VERSION = 1
 ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$")
-# 端点读回来后多久内直接用（转发层每个请求都要找上游，不能每次都问 Docker）
+# 端点读回来后多久内直接用（转发层每个请求都要找上游，不能每次都问后端）
 ENDPOINT_TTL_SECONDS = 30.0
 READY_TIMEOUT_SECONDS = 60.0
 # 等网页服务答话、等发布的端口出现时隔多久问一次：冷启动只有几秒，隔太久起来了人还要白等（以前 0.5 秒，平均多等 0.25 秒）
@@ -96,7 +95,7 @@ SHA256_HEX = re.compile(r"^[0-9a-f]{64}$")
 # 回收前存盘：（谁的, 编辑器 MCP, 按真实路径读容器里的文件）
 FileReader = Callable[[str, int], Awaitable[bytes | None]]
 ReclaimHook = Callable[["OfficeKey", Endpoint, FileReader], Awaitable[None]]
-Runner = Callable[[DockerEngine, str, ExecRequest], Awaitable[RawExec]]
+Runner = Callable[[SandboxBackend, str, ExecRequest], Awaitable[RawExec]]
 
 
 @dataclass(frozen=True)
@@ -142,7 +141,7 @@ class OfficeKey:
         return cls(workspace_id, user_id, author[:100])
 
     @classmethod
-    def from_labels(cls, labels: dict[str, str] | None) -> "OfficeKey | None":
+    def from_labels(cls, labels: Mapping[str, str] | None) -> "OfficeKey | None":
         labels = labels or {}
         try:
             return cls.of(labels.get(LABEL_WORKSPACE, ""), labels.get(LABEL_USER, ""))
@@ -168,7 +167,7 @@ class OfficeSpec:
     memory_bytes: int
     shm_bytes: int
     nano_cpus: int
-    network: str | None
+    network: str | None  # Docker 上接的容器网络（交给 DockerBackend）；留在规格里是为了配置摘要，改了网络就重建
     idle_ttl_seconds: int
     pids_limit: int = 1024
     noun: str = "编辑器"
@@ -186,52 +185,38 @@ class OfficeSpec:
     def labels(self, key: OfficeKey) -> dict[str, str]:
         return {LABEL_COMPONENT: COMPONENT, LABEL_WORKSPACE: key.workspace_id, LABEL_USER: key.user_id}
 
-    def options(self, key: OfficeKey) -> dict[str, Any]:
-        """docker-py containers.create 的参数。入口用镜像自己的（tini → entrypoint.sh），账号是镜像里的 office（uid 1000）。"""
-        options: dict[str, Any] = {
-            "image": self.image,
-            "environment": [f"GENOFFICE_WEB_TOKEN={secrets.token_urlsafe(32)}",
-                            f"KNOWWORK_OFFICE_MCP_TOKEN={secrets.token_urlsafe(32)}",
-                            f"KNOWWORK_OFFICE_AUTHOR={key.author}"],
-            "labels": {**self.labels(key), LABEL_POSTURE: self.digest, LABEL_IDLE_TTL: str(self.idle_ttl_seconds)},
-            "cap_drop": ["ALL"], "security_opt": ["no-new-privileges"],
+    def config(self, key: OfficeKey) -> ContainerConfig:
+        """容器描述。入口用镜像自己的（tini → entrypoint.sh），账号是镜像里的 office（uid 1000）。"""
+        return ContainerConfig(
+            image=self.image,
+            labels={**self.labels(key), LABEL_POSTURE: self.digest, LABEL_IDLE_TTL: str(self.idle_ttl_seconds)},
+            memory_bytes=self.memory_bytes, nano_cpus=self.nano_cpus, pids_limit=self.pids_limit,
+            env={"GENOFFICE_WEB_TOKEN": secrets.token_urlsafe(32), "KNOWWORK_OFFICE_MCP_TOKEN": secrets.token_urlsafe(32),
+                 "KNOWWORK_OFFICE_AUTHOR": key.author},
             # Chromium 用 /dev/shm，Docker 默认 64MB，转 PDF 时另起的实例会把它用满后崩溃（第 0 步实测）
-            "shm_size": self.shm_bytes,
-            "mem_limit": self.memory_bytes, "memswap_limit": self.memory_bytes,
-            "nano_cpus": self.nano_cpus, "pids_limit": self.pids_limit, "restart_policy": {"Name": "no"},
-        }
-        if self.network:
-            options["network"] = self.network
-        else:
-            # 本机开发：业务服务在宿主上，连不进容器网络，两个端口发布到 127.0.0.1 的随机端口
-            options["ports"] = {f"{WEB_PORT}/tcp": ("127.0.0.1", None), f"{MCP_GATE_PORT}/tcp": ("127.0.0.1", None)}
-        return options
+            shm_bytes=self.shm_bytes,
+            # 网页编辑器与 MCP 门卫两个端口只给业务服务连
+            ports=(WEB_PORT, MCP_GATE_PORT),
+            # 空闲先停、再用时拉起来：这个人放进来的文件要还在（K8s 挂起只留卷）
+            keep=(WORK_DIR,),
+        )
 
 
-def _env(info: dict[str, Any]) -> dict[str, str]:
-    pairs = ((item.split("=", 1) + [""])[:2] for item in (info.get("Config") or {}).get("Env") or [])
-    return {name: value for name, value in pairs}
+def _url(found: Instance, port: int) -> str:
+    """业务服务连这个端口的地址：有网络地址按它（Docker 的容器网络、K8s 的 Pod），否则看发布到本机的端口（本机开发）。"""
+    if found.address:
+        return f"http://{found.address}:{port}"
+    host_port = found.published.get(port)
+    return f"http://127.0.0.1:{host_port}" if host_port else ""
 
 
-def endpoint_of(info: dict[str, Any], network: str | None) -> OfficeEndpoint:
-    """从容器信息读出两个端口的地址与口令。"""
-    env = _env(info)
-    settings = info.get("NetworkSettings") or {}
-    if network:
-        address = ((settings.get("Networks") or {}).get(network) or {}).get("IPAddress") or ""
-        web, mcp = f"http://{address}:{WEB_PORT}", f"http://{address}:{MCP_GATE_PORT}"
-    else:
-        ports = settings.get("Ports") or {}
-
-        def published(port: int) -> str:
-            binding = (ports.get(f"{port}/tcp") or [{}])[0]
-            return f"http://127.0.0.1:{binding.get('HostPort', '')}"
-
-        web, mcp = published(WEB_PORT), published(MCP_GATE_PORT)
-    if not env.get("GENOFFICE_WEB_TOKEN") or web.endswith(":") or "//:" in web:
+def endpoint_of(found: Instance) -> OfficeEndpoint:
+    """从实例信息读出两个端口的地址与口令。"""
+    web, mcp = _url(found, WEB_PORT), _url(found, MCP_GATE_PORT)
+    if not found.env.get("GENOFFICE_WEB_TOKEN") or not web or not mcp:
         raise SandboxError("编辑器容器的地址或口令读不出来")
-    return OfficeEndpoint(web_url=web, web_token=env["GENOFFICE_WEB_TOKEN"], mcp_url=f"{mcp}/mcp",
-                          mcp_token=env.get("KNOWWORK_OFFICE_MCP_TOKEN", ""))
+    return OfficeEndpoint(web_url=web, web_token=found.env["GENOFFICE_WEB_TOKEN"], mcp_url=f"{mcp}/mcp",
+                          mcp_token=found.env.get("KNOWWORK_OFFICE_MCP_TOKEN", ""))
 
 
 def office_mount(conversation_id: str) -> Mount:
@@ -296,12 +281,12 @@ def _tar(files: dict[str, bytes], *, mtime: float | None = None) -> bytes:
 class OfficeContainers:
     """按人起的编辑器容器：endpoint() 拿到（必要时建好、等它能答话），touch() 记活动，place()/fetch() 搬文件。"""
 
-    def __init__(self, engine: DockerEngine, spec: OfficeSpec, *, max_containers: int, http: httpx.AsyncClient,
+    def __init__(self, backend: SandboxBackend, spec: OfficeSpec, *, max_containers: int, http: httpx.AsyncClient,
                  author_of: Callable[[str], Awaitable[str]] | None = None,
                  clock: Callable[[], float] = time.time, sweep_interval_seconds: float = 60.0,
                  run: Runner = execution.run, prewarm: bool = True,
                  keep_stopped_seconds: int | None = None) -> None:
-        self._engine = engine
+        self._backend = backend
         self._prewarm = prewarm
         self._run = run
         self._spec = spec
@@ -309,7 +294,7 @@ class OfficeContainers:
         self._http = http
         self._author_of = author_of  # 用户 id → 修订作者名，建容器时写进去
         self._clock = clock
-        self._containers: ManagedContainers[OfficeKey] = ManagedContainers(engine, spec)
+        self._containers: ManagedContainers[OfficeKey] = ManagedContainers(backend, spec)
         # 活动只记在进程里：重启后还没人来过的容器，从重启时算起给满一段空闲时间，不把别人正在用的当成空闲收掉
         self._started = clock()
         self._seen: dict[OfficeKey, float] = {}
@@ -322,27 +307,27 @@ class OfficeContainers:
         self._sweep_interval = sweep_interval_seconds
         # 回收前存盘（扩展装配时接上 sync.py 的 save_before_reclaim）；没接就直接回收
         self.before_reclaim: ReclaimHook | None = None
-        self.sweeper = IdleSweeper(engine, self._containers, default_ttl_seconds=spec.idle_ttl_seconds,
+        self.sweeper = IdleSweeper(backend, self._containers, default_ttl_seconds=spec.idle_ttl_seconds,
                                    min_interval_seconds=sweep_interval_seconds, clock=clock,
                                    labels={LABEL_COMPONENT: COMPONENT}, key_of=OfficeKey.from_labels,
                                    activity=self._activity, before_remove=self._before_remove,
                                    keep_stopped_seconds=keep_stopped_seconds, name="office-idle-sweep")
         self._containers.on_sweep = self.sweeper.trigger
 
-    async def _before_remove(self, item: dict[str, Any]) -> None:
+    async def _before_remove(self, item: Instance) -> None:
         """空闲要删了：在跑的编辑器交给 before_reclaim 存盘（清扫持着锁，这里不经容器池、不记活动）。"""
-        key = OfficeKey.from_labels(item.get("Labels"))
+        key = OfficeKey.from_labels(item.labels)
         if key is not None:
             self.forget(key)  # 要停或删了：缓存的地址不再能用（拉起来地址可能变）
-        if self.before_reclaim is None or key is None or str(item.get("State") or "").lower() != "running":
+        if self.before_reclaim is None or key is None or item.state is not State.RUNNING:
             return
-        container_id = str(item["Id"])
+        container_id = item.id
         found = await self._address(container_id)
         mcp = Endpoint(found.mcp_url, {"authorization": f"Bearer {found.mcp_token}"},
                        timeout_seconds=RECLAIM_MCP_TIMEOUT)
 
         async def read(physical: str, max_bytes: int) -> bytes | None:
-            return await self._engine.read_file(container_id, physical, max_bytes=max_bytes)
+            return await self._backend.read_file(container_id, physical, max_bytes=max_bytes)
 
         await asyncio.wait_for(self.before_reclaim(key, mcp, read), RECLAIM_SECONDS)
 
@@ -372,7 +357,7 @@ class OfficeContainers:
                 if container_id is None:
                     self._unmark(key, at)
                     return
-                await self._engine.put_archive(str(container_id), WORK_DIR, _tar({ACTIVE_MARKER: b""}, mtime=at))
+                await self._backend.put_archive(str(container_id), WORK_DIR, _tar({ACTIVE_MARKER: b""}, mtime=at))
         except SandboxError:
             log.debug("office activity marker not written", exc_info=True)
             self._unmark(key, at)
@@ -382,37 +367,30 @@ class OfficeContainers:
         if not self._mark_due(key, now):
             return
         try:
-            await self._engine.put_archive(container_id, WORK_DIR, _tar({ACTIVE_MARKER: b""}, mtime=now))
+            await self._backend.put_archive(container_id, WORK_DIR, _tar({ACTIVE_MARKER: b""}, mtime=now))
         except SandboxError:
             log.debug("office activity marker not written", exc_info=True)
             self._unmark(key, now)
 
     def _with_marker(self, key: OfficeKey, files: dict[str, bytes]) -> tuple[dict[str, bytes], float]:
-        """放文件时把活动标记并进同一个包（不多一次 Docker 调用）；到时候才带上。返回（要放的文件, 包里的时间）。"""
+        """放文件时把活动标记并进同一个包（不多一次后端调用）；到时候才带上。返回（要放的文件, 包里的时间）。"""
         now = self._clock()
         return ({**files, ACTIVE_MARKER: b""} if self._mark_due(key, now) else files), now
 
-    async def _activity(self, item: dict[str, Any]) -> float | None:
+    async def _activity(self, item: Instance) -> float | None:
         """最后一次用：本进程记的与容器里的活动标记，取晚的；都没有时按创建时间，重启后也至少从重启时算起
         （给满一段空闲时间，不把别人正在用的当成空闲收掉）。"""
-        key = OfficeKey.from_labels(item.get("Labels"))
+        key = OfficeKey.from_labels(item.labels)
         seen = self._seen.get(key) if key is not None else None
-        marked = await self._marker_time(str(item["Id"]))
+        marked = await self._marker_time(item.id)
         known = [moment for moment in (seen, marked) if moment is not None]
         if known:
             return max(known)
-        created = item.get("Created")
-        created = float(created) if isinstance(created, int | float) and created > 0 else 0.0
-        return max(created, self._started)
+        return max(item.created or 0.0, self._started)
 
     async def _marker_time(self, container_id: str) -> float | None:
-        stat = await self._engine.stat_path(container_id, f"{WORK_DIR}/{ACTIVE_MARKER}")
-        raw = (stat or {}).get("mtime")
-        if not isinstance(raw, str) or not raw:
-            return None
-        try:
-            moment = datetime.fromisoformat(raw).timestamp()
-        except ValueError:
+        moment = await self._backend.modified_at(container_id, f"{WORK_DIR}/{ACTIVE_MARKER}")
+        if moment is None:
             return None
         if moment > self._clock() + CLOCK_SKEW_SECONDS:  # 时钟不准或被改过：不认，免得容器永远收不掉
             log.warning("office activity marker is in the future, falling back to the creation time")
@@ -444,8 +422,8 @@ class OfficeContainers:
             flight.exception()  # 等它的请求都走了也不报「异常没人取」：各个请求自己已经拿到了
 
     async def _refresh(self, key: OfficeKey) -> OfficeEndpoint:
-        info = await self._engine.inspect_container(self._spec.name(key))
-        if not self._running_as_configured(info):
+        found = await self._backend.inspect(self._spec.name(key))
+        if not self._running_as_configured(found):
             # 上限只拦新建（或拉起停了的、按新配置重建的）：自己的已经在跑，别人的数到了上限也照常用
             await self._check_capacity(key)
             if not key.author and self._author_of is not None:
@@ -458,28 +436,26 @@ class OfficeContainers:
         return found
 
     async def _address(self, container_id: str) -> OfficeEndpoint:
-        """容器信息里的地址与口令。刚起来的容器，发布的端口可能还没出现在容器信息里（本机 Docker Desktop 上遇到过：
+        """实例信息里的地址与口令。刚起来的容器，发布的端口可能还没出现在容器信息里（本机 Docker Desktop 上遇到过：
         第一次打开报「地址或口令读不出来」，重开就好），等一会儿再读；一直读不出来把读到的记进日志（不含口令）。"""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + ADDRESS_TIMEOUT_SECONDS
         while True:
-            info = await self._engine.inspect_container(container_id) or {}
+            found = await self._backend.inspect(container_id)
             try:
-                return endpoint_of(info, self._spec.network)
+                if found is None:
+                    raise SandboxError("编辑器容器的地址或口令读不出来")
+                return endpoint_of(found)
             except SandboxError:
                 if loop.time() >= deadline:
-                    settings = info.get("NetworkSettings") or {}
-                    log.warning("office editor %s has no usable address: ports=%s networks=%s", container_id[:12],
-                                settings.get("Ports"), list((settings.get("Networks") or {}).keys()))
+                    log.warning("office editor %s has no usable address: address=%s published=%s", container_id[:12],
+                                found.address if found else None, dict(found.published) if found else None)
                     raise
             await asyncio.sleep(READY_POLL_SECONDS)
 
-    def _running_as_configured(self, info: dict[str, Any] | None) -> bool:
-        if info is None:
-            return False
-        status = str((info.get("State") or {}).get("Status") or "").lower()
-        labels = (info.get("Config") or {}).get("Labels") or {}
-        return status == "running" and labels.get(LABEL_POSTURE) == self._spec.digest
+    def _running_as_configured(self, found: Instance | None) -> bool:
+        return (found is not None and found.state is State.RUNNING
+                and found.labels.get(LABEL_POSTURE) == self._spec.digest)
 
     def forget(self, key: OfficeKey) -> None:
         """转发失败（容器被回收、重建过）：下次重新读地址与口令。"""
@@ -495,10 +471,10 @@ class OfficeContainers:
             raise OfficeBusy(f"同时在用编辑器的人数到了上限（{self._max}），请稍后再试")
 
     async def _others_running(self, key: OfficeKey) -> int:
-        listed = await self._engine.list_containers({LABEL_COMPONENT: COMPONENT})
+        listed = await self._backend.list_by_labels({LABEL_COMPONENT: COMPONENT})
         mine = self._spec.labels(key)
-        return sum(1 for item in listed if str(item.get("State") or "").lower() in ("running", "created", "restarting")
-                   and any((item.get("Labels") or {}).get(name) != value for name, value in mine.items()))
+        return sum(1 for item in listed if item.state in (State.RUNNING, State.CREATED, State.STARTING)
+                   and any(item.labels.get(name) != value for name, value in mine.items()))
 
     async def _sweep_now(self) -> None:
         """等一次清扫，最多 CAPACITY_SWEEP_SECONDS；没跑完的接着在后台跑，不中途打断（回收前在替人存盘）。"""
@@ -545,7 +521,7 @@ class OfficeContainers:
 
     async def mcp(self, key: OfficeKey) -> Endpoint | None:
         """这个人编辑器的 MCP（经容器里的门卫，带口令）；编辑器没在跑是 None，不为此起一个。"""
-        found = self._fresh(key)  # 刚查过就直接用：智能体一轮几十次调用，不每次问 Docker
+        found = self._fresh(key)  # 刚查过就直接用：智能体一轮几十次调用，不每次问后端
         if found is None:
             async with self._containers.using(key, create=False, revive=False) as container_id:
                 if container_id is None:
@@ -566,9 +542,9 @@ class OfficeContainers:
         if not self._prewarm:
             return False
         if self._fresh(key) is None:
-            info = await self._engine.inspect_container(self._spec.name(key))
+            found = await self._backend.inspect(self._spec.name(key))
             reserve = max(1, int(self._max * PREWARM_RESERVE_FRACTION))
-            if not self._running_as_configured(info) and await self._others_running(key) >= self._max - reserve:
+            if not self._running_as_configured(found) and await self._others_running(key) >= self._max - reserve:
                 return False
         await self.endpoint(key)
         return True
@@ -580,7 +556,7 @@ class OfficeContainers:
         files, now = self._with_marker(key, {target[len(WORK_DIR) + 1:]: data, record: sync_value(data).encode()})
         async with self._containers.using(key) as container_id:
             # 包相对 /work 展开：上级目录跟着建出来（put_archive 要求目标目录已经存在）
-            await self._engine.put_archive(str(container_id), WORK_DIR, _tar(files, mtime=now))
+            await self._backend.put_archive(str(container_id), WORK_DIR, _tar(files, mtime=now))
         self.touch(key)
         return target
 
@@ -589,7 +565,7 @@ class OfficeContainers:
         record = sync_record(conversation_id, path)
         async with self._containers.using(key, create=False, revive=False) as container_id:
             if container_id is not None:
-                await self._engine.put_archive(str(container_id), WORK_DIR, _tar({record: value.encode()}))
+                await self._backend.put_archive(str(container_id), WORK_DIR, _tar({record: value.encode()}))
 
     async def copies(self, key: OfficeKey, conversation_id: str,
                      paths: list[WorkPath]) -> dict[str, OfficeCopy] | None:
@@ -601,7 +577,7 @@ class OfficeContainers:
                 return None
             request = ExecRequest(argv=("sh", "-c", COPIES_SCRIPT, "kw", *args), user=OFFICE_USER, workdir=WORK_DIR,
                                   timeout_seconds=COPIES_TIMEOUT, max_output_bytes=200 * max(1, len(paths)))
-            result = await self._run(self._engine, str(container_id), request)
+            result = await self._run(self._backend, str(container_id), request)
         if result.exit_code != 0 or result.timed_out or result.truncated:
             raise SandboxError("编辑器里的文件读不出来")
         return copies_of(result.stdout, paths)
@@ -612,16 +588,16 @@ class OfficeContainers:
         async with self._containers.using(key, create=False, revive=False) as container_id:
             if container_id is None:
                 return None
-            return await self._engine.read_file(str(container_id), target, max_bytes=max_bytes)
+            return await self._backend.read_file(str(container_id), target, max_bytes=max_bytes)
 
     async def erase(self, key: OfficeKey, conversation_id: str) -> None:
         """删对话时清掉这个人编辑器里这段对话的目录与一致记录。没有编辑器就没事；停着的拉起来删，删完再停回去（这期间有人
         用起来就不停）。删不掉抛 SandboxError：对话留着可以再删，不留下对话删了、文件还在编辑器里的情况。"""
         mount = office_mount(conversation_id)
-        info = await self._engine.inspect_container(self._spec.name(key))
-        if info is None:
+        found = await self._backend.inspect(self._spec.name(key))
+        if found is None:
             return
-        was_running = self._running_as_configured(info)
+        was_running = self._running_as_configured(found)
         began = self._clock()
         async with self._containers.using(key, create=False) as container_id:
             if container_id is None:
@@ -629,12 +605,12 @@ class OfficeContainers:
             request = ExecRequest(argv=("rm", "-rf", "--", mount.root, f"{WORK_DIR}/{SYNC_DIR}/{conversation_id}"),
                                   user=OFFICE_USER, workdir=WORK_DIR, timeout_seconds=ERASE_TIMEOUT,
                                   max_output_bytes=4096)
-            result = await self._run(self._engine, str(container_id), request)
+            result = await self._run(self._backend, str(container_id), request)
             if result.exit_code != 0 or result.timed_out:
                 raise SandboxError("编辑器里这段对话的文件没能删掉，请稍后重试")
             if not was_running and self._seen.get(key, 0.0) < began:
                 self.forget(key)
-                await self._engine.stop_container(str(container_id))
+                await self._backend.stop(str(container_id))
 
     async def aclose(self) -> None:
         for task in [self._timer, *self._background]:

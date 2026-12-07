@@ -5,6 +5,7 @@ import asyncio
 from knowwork_server.kernel.contract import (
     CancelResult,
     KernelEvent,
+    OpenedSession,
     PendingApproval,
     PendingQuestion,
     Question,
@@ -20,6 +21,12 @@ def frame(cursor: int, kind: str = "session/event", data=None, *, epoch: str = "
 
 def session_event(cursor: int, type_: str, data=None, *, epoch: str = "host") -> KernelEvent:
     return frame(cursor, "session/event", {"type": type_, "seq": cursor, "time": 1, "data": data or {}}, epoch=epoch)
+
+
+def host_header(session_id: str) -> dict:
+    """宿主开会话时报回的官方会话头（替身里的样子）"""
+    return {"version": 4, "id": session_id, "createdAt": 1, "cwd": f"/sessions/{session_id}", "isSeeded": False,
+            "agentPreset": "kw-none"}
 
 
 def status(cursor: int, value: str) -> KernelEvent:
@@ -41,6 +48,8 @@ class FakeKernel:
         self.retitled: list = []
         self.sent: list = []
         self.open_effects: list = []  # 依次作用于 open_session：异常则抛出
+        self.restored: list[tuple[str, dict, list]] = []  # restore_log 收到的（会话、会话头、事件）
+        self.restore_effects: list = []  # 依次作用于 restore_log：异常则抛出
         self.send_effects: list = []  # 依次作用于 send：异常则抛出
         self.rotated: list[str] = []
         self.tool_rotations: list[tuple[str, str]] = []
@@ -72,7 +81,15 @@ class FakeKernel:
         if isinstance(effect, BaseException):
             raise effect
         self.opened.append(spec)
-        return "e1"
+        return OpenedSession(epoch="e1", header=host_header(spec.session_id))
+
+    async def restore_log(self, session_id, header, events):
+        effect = self.restore_effects.pop(0) if self.restore_effects else None
+        received = [event async for event in events]
+        if isinstance(effect, BaseException):
+            raise effect
+        self.restored.append((session_id, dict(header), received))
+        return len(received)
 
     async def send(self, session_id, turn):
         effect = self.send_effects.pop(0) if self.send_effects else None

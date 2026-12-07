@@ -1,17 +1,20 @@
 /**
  * 输入框 @ 的候选与发送格式（server conversations/mention_api.py、conversations/mentions.py）。
  *
- * 六种：知识库、目录（发送时展开成目录下的知识库）、文件、标签（都带所在知识库）、MCP 服务、技能；
+ * 七种：知识库、目录（发送时展开成目录下的知识库）、文件、标签（都带所在知识库）、MCP 服务、技能、插件；
  * 另外是扩展登记的类型（例如数据源，type 是 extension，kind 是它的类型），选了的效果由扩展做，发消息时服务端核对权限。
- * 限定检索只认 id，名字只用来显示和告诉模型。@ 的 MCP 服务只是「这一轮优先用它的工具」，不代表授权。
+ * 限定检索只认 id，名字只用来显示和告诉模型。@ 的 MCP 服务、插件只是「这一轮优先用它的工具」，不代表授权（插件的名字与
+ * 工具名发消息时服务端按插件记录换上）。插件不在这个接口里：输入框按这段对话的插件清单列（plugin-ui/surface.ts、
+ * plugins/newChatMenu.ts），有界面的 @ 时还打开界面。
  */
 import { request } from './http';
 import { bool, isRecord, listOf, num, str, strings, text } from './parse';
 import { workspacePath } from './workspace';
 
-export type MentionType = 'knowledge_base' | 'folder' | 'document' | 'tag' | 'mcp' | 'skill' | 'extension';
+export type MentionType =
+  'knowledge_base' | 'folder' | 'document' | 'tag' | 'mcp' | 'skill' | 'plugin' | 'extension';
 
-/** 选中的一个 @。id 按类型：知识库全局 id、目录路径、文档引用、标签、MCP 服务标识、技能名。 */
+/** 选中的一个 @。id 按类型：知识库全局 id、目录路径、文档引用、标签、MCP 服务标识、技能名、插件安装编号。 */
 export interface Mention {
   readonly type: MentionType;
   readonly id: string;

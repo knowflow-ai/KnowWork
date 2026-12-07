@@ -36,13 +36,23 @@ def host_env(settings: Settings) -> dict[str, str]:
     }
 
 
-def build_launcher(settings: Settings, *, docker_engine: Any | None) -> HostLauncher:
-    """按 KNOWWORK_PLUGIN_TRIAL 起试装用的宿主：process 直接起进程（只给本机开发，插件代码没有隔离），docker 起容器。"""
+def build_launcher(settings: Settings, *, docker_engine: Any | None, sandbox: Any | None = None) -> HostLauncher:
+    """按 KNOWWORK_PLUGIN_TRIAL 起试装用的宿主：process 直接起进程（只给本机开发，插件代码没有隔离），docker 起容器；
+    别的名字是扩展提供的沙箱后端，试装宿主起在会话沙箱用的那个后端上（sandbox 是 SandboxModule，要是同一种后端）。"""
     if settings.plugin_trial == "process":
         if not settings.plugin_host_runtime_dir:
             raise ValueError("KNOWWORK_PLUGIN_TRIAL=process 要给 KNOWWORK_PLUGIN_HOST_RUNTIME_DIR（runtime-host 的目录）")
         return ProcessLauncher(runtime_dir=settings.plugin_host_runtime_dir, root=settings.plugin_host_dir,
                                env=host_env(settings), node_bin=settings.plugin_host_node_bin)
+    if settings.plugin_trial != "docker":
+        provider = getattr(sandbox, "provider", None)
+        if provider is None or sandbox.backend_name != settings.plugin_trial:
+            raise ValueError(f"KNOWWORK_PLUGIN_TRIAL={settings.plugin_trial} 要会话沙箱也用这种后端"
+                             f"（KNOWWORK_SANDBOX_BACKEND={settings.plugin_trial}，并装了提供它的扩展）")
+        if not settings.plugin_host_image:
+            raise ValueError(f"KNOWWORK_PLUGIN_TRIAL={settings.plugin_trial} 要给 KNOWWORK_PLUGIN_HOST_IMAGE")
+        return provider.trial_launcher(sandbox.backend, image=settings.plugin_host_image,
+                                       memory_bytes=settings.plugin_host_memory_mb * 1024 * 1024, env=host_env(settings))
     from .docker_launcher import DockerLauncher, HostPosture
 
     if docker_engine is None:

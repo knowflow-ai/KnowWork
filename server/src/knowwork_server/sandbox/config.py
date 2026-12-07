@@ -1,20 +1,25 @@
 """沙箱配置（环境变量前缀 KNOWWORK_SANDBOX_）。
 
-- 默认关闭：`KNOWWORK_SANDBOX_DOCKER_ENABLED=true` 才开。
+- 默认关闭：`KNOWWORK_SANDBOX_DOCKER_ENABLED=true` 才开（单机部署，容器跑在 Docker 上）。
   能创建容器就等于能控制这个 daemon，本机 docker.sock 等同宿主机 root，所以要部署方明确打开；
+- 别的后端由扩展提供（扩展的 sandbox_backends，见 providers.py）：`KNOWWORK_SANDBOX_BACKEND=<后端名>` 选它，
+  选了就是要用沙箱；它自己的配置由扩展读；
 - daemon 地址留空时按 DOCKER_HOST → 当前 docker context → unix:///var/run/docker.sock 检测；
   远端 tcp:// 必须配 TLS 证书目录（ca.pem、cert.pem、key.pem）；
 - 网络只允许 bridge（可出网）或 none（断网），默认 bridge；allow_internet=false 时一律 none；
 - 流式执行（ssh_enabled，默认关）：宿主的官方 SSH 执行环境经 ssh_pipe 连进会话容器里的 `sshd -i`，
   执行中能来回通话的官方能力（PTC 控制管道、终端、stdin/stdout 管道）才用得了。要沙箱镜像带 sshd 与
   和宿主同一 DSH 版本的 dsh-ssh 辅助程序；打开后容器多加 SYS_CHROOT（sshd 的权限分离必须 chroot）。
+- 出网代理代填凭据（egress_proxy，默认不配，sandbox/egress/）：配了代理地址，会话容器的
+  HTTP(S)_PROXY 指向它（带这个容器的口令），技能凭据在容器里只是占位符，代理往绑定的域名代填真值；容器启动后把部署的
+  出网 CA（egress_ca_file）装进系统信任库。没配就和以前一样（凭据真值注入命令、输出打码）。
 """
 
 import hashlib
 import json
 from dataclasses import asdict, dataclass
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from .docker_host import validate_docker_host, validate_remote_tls
@@ -25,12 +30,16 @@ MIB = 1024 * 1024
 POSTURE_VERSION = "4"  # 3：入口建 /sessions/<会话 id> 链接；4：预建 tmp、output
 DEFAULT_IMAGE = "ghcr.io/knowwork/knowwork-sandbox:latest"
 NETWORK_MODES = ("bridge", "none")
+DOCKER = "docker"
+BACKEND_NAME = r"^[a-z][a-z0-9_-]{0,31}$"
 
 
 class SandboxSettings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="KNOWWORK_SANDBOX_", extra="ignore", hide_input_in_errors=True)
 
     docker_enabled: bool = False
+    # docker 是自带的；别的名字由扩展提供（providers.py）
+    backend: str = Field(default=DOCKER, pattern=BACKEND_NAME)
     image: str = DEFAULT_IMAGE
     docker_host: str = ""
     docker_tls_cert_path: str = ""
@@ -57,8 +66,27 @@ class SandboxSettings(BaseSettings):
     max_concurrent_execs: int = Field(default=32, ge=1, le=512)
 
     ssh_enabled: bool = False
+
+    # 出网代理：会话容器连它的地址（主机:端口），空是不用；CA 证书（PEM）交给容器装进信任库；
+    # egress_secret 是代理来要规则时带的服务口令（不填由主密钥派生，部署时由 bootstrap 写给代理同一个派生）；
+    # egress_allow 是代理额外放行的内网域名或网段（逗号分隔）
+    egress_proxy: str = Field(default="", pattern=r"^([A-Za-z0-9][A-Za-z0-9.-]{0,252}:[0-9]{1,5})?$")
+    egress_ca_file: str = ""
+    egress_secret: SecretStr = SecretStr("")
+    egress_allow: str = ""
+    # 直连（12-07 定默认开）：会话容器除了经代理，还能直接连外面（数据库、SMTP 这类非网页连接）；关掉只剩代理一条路。
+    # 没配代理时关掉直连就是断网
+    direct_egress: bool = True
+    # Docker 上只通出网代理的那张内部网络（compose 里 internal: true 的那张，代理也接在上面）
+    egress_network: str = "knowwork_sandbox-egress"
+    # 官方执行环境（读写文件与命令经容器里的官方守护进程，environment_pipe.py）：默认提供，
+    # 和出网代理无关（12-07 解绑）。要注入真值、输出打码的凭据只有老路做得到：没开代理时加载了填过值的技能的对话、开了代理时
+    # 加载了带后备凭据的技能的对话，宿主切回老路。同时开着的守护进程管道上限，一段活跃会话一条
+    environment_enabled: bool = True
+    environment_max_pipes: int = Field(default=256, ge=1, le=4096)
     # 同时开着的流式执行管道上限：每条占两个读写线程，一个打开的执行环境用一条
     ssh_max_pipes: int = Field(default=64, ge=1, le=1024)
+
 
     @field_validator("network_mode")
     @classmethod
@@ -78,13 +106,21 @@ class SandboxSettings(BaseSettings):
         if self.exec_default_timeout_seconds > self.exec_max_timeout_seconds:
             raise ValueError("exec_default_timeout_seconds 不能大于 exec_max_timeout_seconds")
         validate_remote_tls(self.docker_host, self.docker_tls_cert_path)
-        if self.docker_enabled and not self.image.strip():
-            raise ValueError("启用 Docker 沙箱时必须配置镜像 KNOWWORK_SANDBOX_IMAGE")
+        if self.enabled and not self.image.strip():
+            raise ValueError("启用沙箱时必须配置镜像 KNOWWORK_SANDBOX_IMAGE")
+        if self.egress_proxy and not self.egress_ca_file:
+            raise ValueError("配了出网代理 KNOWWORK_SANDBOX_EGRESS_PROXY 就要配 KNOWWORK_SANDBOX_EGRESS_CA_FILE")
         return self
 
     @property
+    def enabled(self) -> bool:
+        """Docker 要显式打开；选了扩展提供的后端就是要用沙箱。"""
+        return self.backend != DOCKER or self.docker_enabled
+
+    @property
     def effective_network_mode(self) -> str:
-        return self.network_mode if self.allow_internet else "none"
+        """会话容器能不能直连外面：不许上网、或者关了直连（只剩出网代理）时都是 none。"""
+        return self.network_mode if self.allow_internet and self.direct_egress else "none"
 
 
 @dataclass(frozen=True)
@@ -98,17 +134,24 @@ class ContainerPosture:
     network_mode: str
     runtime: str
     ssh: bool = False
+    # 出网代理的地址与 CA 证书的摘要：换了代理或证书，容器的环境变量、信任库都要跟着换，按姿态重建
+    egress_proxy: str = ""
+    egress_ca: str = ""
+    egress_network: str = ""
 
     @classmethod
-    def of(cls, settings: SandboxSettings) -> "ContainerPosture":
+    def of(cls, settings: SandboxSettings, *, egress_ca_pem: str = "") -> "ContainerPosture":
         return cls(image=settings.image.strip(), memory_bytes=settings.memory_bytes,
                    nano_cpus=int(settings.cpus * 1_000_000_000), pids_limit=settings.pids_limit,
                    network_mode=settings.effective_network_mode, runtime=settings.runtime,
-                   ssh=settings.ssh_enabled)
+                   ssh=settings.ssh_enabled, egress_proxy=settings.egress_proxy,
+                   egress_network=settings.egress_network if settings.egress_proxy else "",
+                   egress_ca=hashlib.sha256(egress_ca_pem.encode()).hexdigest()[:16] if egress_ca_pem else "")
 
     @property
     def digest(self) -> str:
-        # 没开流式执行时不写进摘要：摘要和以前一样，已有容器不因为多了这个字段而重建
-        fields = {key: value for key, value in asdict(self).items() if key != "ssh" or value}
+        # 没开流式执行、出网代理时不写进摘要：摘要和以前一样，已有容器不因为多了这几个字段而重建
+        fields = {key: value for key, value in asdict(self).items()
+                  if key not in ("ssh", "egress_proxy", "egress_ca", "egress_network") or value}
         payload = json.dumps({"v": POSTURE_VERSION, **fields}, sort_keys=True)
         return hashlib.sha256(payload.encode()).hexdigest()[:32]

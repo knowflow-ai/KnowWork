@@ -36,8 +36,9 @@ import { createScope } from '@deepseek-ai/dsh-scope'
 import { bundledFor } from './bundled-skills.mjs'
 import { skillClient, currentCatalog, ensureCatalog, lockedTools, watchCatalog } from './skill-catalog.mjs'
 import { filesConfigOf, placeSkillFiles } from './skill-files.mjs'
+import { gateSkillsByMode } from './answer-mode.mjs'
 import { lockTools, unlockSkill } from './skill-unlock.mjs'
-import { recordFact, resolveRootSession } from './state.mjs'
+import { recordFact, resolveRootSession, skillLoaded } from './state.mjs'
 
 export const name = 'knowwork-skill-provider'
 export const inject = ['agents', 'tools', 'skills']
@@ -167,6 +168,7 @@ export function apply(ctx, config = {}) {
     if (skill === undefined) return
     unlockSkill(agent, skillName)
     root.loadedSkills.add(skillName)  // 之后这个会话跑的命令带上它的环境变量（云端由业务服务注入、宿主不经手值；本机见 deliverEnv）
+    skillLoaded(root, skill)
     const unlocked = [...skill.unlocks]
     const sessionId = String(agent.session.id)
     // 只有声明了完成判据的技能才进技能门；子 Agent 加载的不约束根会话的最终回答
@@ -199,7 +201,8 @@ export function apply(ctx, config = {}) {
         const unwatch = watchCatalog(root, () => control.invalidate())
         control.signal?.addEventListener('abort', unwatch, { once: true })
       }
-      return providerFor(root, settings)
+      // 不能用技能的回答方式下一个不给（官方 alpha.3 起目录不跟着 skill 工具被收窄而藏掉，见 answer-mode）
+      return gateSkillsByMode(root, providerFor(root, settings), control)
     })
     if (root.id === String(agent.session.id)) rootAgents.set(root.id, agent)
   })

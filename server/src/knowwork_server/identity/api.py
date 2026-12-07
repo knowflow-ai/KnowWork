@@ -15,6 +15,7 @@ from fastapi.responses import PlainTextResponse
 
 from ..audit.context import annotate
 from ..auth.principal import Principal
+from ..net import client_ip
 from .container import Identity, unauthorized
 from .errors import EmailTaken, InvalidInput, InvalidInvitation, NotAllowed, SsoFailure
 from .hooks import Placement
@@ -41,8 +42,6 @@ def set_session_cookie(response: Response, identity: Identity, issued: IssuedSes
                         httponly=True, secure=config.cookie_secure, samesite="lax")
 
 
-def _client_ip(request: Request) -> str:
-    return request.client.host if request.client else "unknown"
 
 
 def _user_view(user) -> dict:
@@ -77,7 +76,7 @@ def build_router(identity: Identity, *, is_admin: WorkspaceCheck = _no_workspace
     @router.post("/login")
     async def login(body: LoginBody, request: Request, response: Response):
         """账号密码登录"""
-        keys = (account_key(body.email), ip_key(_client_ip(request)))
+        keys = (account_key(body.email), ip_key(client_ip(request) or "unknown"))
         annotate(account=body.email.strip().lower()[:320])  # 登录失败时审计据此知道是哪个账号被试
         if identity.throttle.blocked(keys):
             raise HTTPException(status_code=429, detail=TOO_MANY_ATTEMPTS)
@@ -98,7 +97,7 @@ def build_router(identity: Identity, *, is_admin: WorkspaceCheck = _no_workspace
         账号密码类的外部登录（LDAP / AD 等，由扩展提供）。失败一律「账号或密码错误」，按（登录方式 + 账号）与 IP 限流。
         """
         account = f"{method_id}:{body.username.strip().lower()}"
-        keys = (account_key(account), ip_key(_client_ip(request)))
+        keys = (account_key(account), ip_key(client_ip(request) or "unknown"))
         annotate(account=account[:320])
         if identity.throttle.blocked(keys):
             raise HTTPException(status_code=429, detail=TOO_MANY_ATTEMPTS)

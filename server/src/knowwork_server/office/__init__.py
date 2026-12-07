@@ -9,8 +9,13 @@ from typing import Any, Protocol
 
 import httpx
 
+from ..sandbox import SandboxSettings, build_backend
+from ..sandbox.backend import SandboxBackend
+from ..sandbox.config import DOCKER
+from ..sandbox.docker_backend import DockerBackend
 from ..sandbox.docker_engine import DockerEngine
 from ..sandbox.docker_host import client_factory
+from ..sandbox.providers import NO_PROVIDERS, Providers
 from .config import OfficeSettings
 from .containers import OfficeContainers, OfficeKey, OfficeSpec
 from .files import LocalOfficeFiles, OfficeFiles
@@ -61,19 +66,27 @@ def author_names(get_many: Callable[[Sequence[str]], Awaitable[Mapping[str, Any]
     return author_of
 
 
-def build_office(settings: OfficeSettings, *, engine: DockerEngine | None = None,
+def build_office(settings: OfficeSettings, *, engine: DockerEngine | None = None, backend: SandboxBackend | None = None,
                  author_of: Callable[[str], Awaitable[str]] | None = None) -> OfficeRuntime | None:
     """按配置建 Office 容器池；没配置（没设镜像、也没有本机开发的固定 GenOffice）时是 None。
-    author_of：用户 id → 修订作者名，建容器时写进去（author_names）。"""
+    backend：容器跑在哪（K8s 部署时和会话沙箱同一个命名空间、同一套网络规则，见 office_backend）；不给就在 Docker 上，
+    engine 是那个 Docker（测试用）。author_of：用户 id → 修订作者名，建容器时写进去（author_names）。"""
     if settings.local:
         assert settings.files_root is not None
         return OfficeRuntime(files=LocalOfficeFiles(settings.files_root, settings.upstream_mcp_url))
     if not settings.per_user:
         return None
     closers: list[Callable[[], Awaitable[None]]] = []
-    if engine is None:
-        engine = DockerEngine(client_factory(settings.docker_host, settings.docker_tls_cert_path, timeout_seconds=30.0))
-        closers.append(engine.aclose)
+    if backend is not None:
+        closers.append(backend.aclose)
+    else:
+        own_engine = engine is None
+        if engine is None:
+            engine = DockerEngine(client_factory(settings.docker_host, settings.docker_tls_cert_path, timeout_seconds=30.0))
+        # Office 编辑器只有两个端口给业务服务连，不用流式执行；业务服务经这张容器网络连进去（不设时发布到本机回环口）
+        backend = DockerBackend(engine, service_network=settings.network, max_pipes=1)
+        if own_engine:
+            closers.append(backend.aclose)
     # 文档、图片可能很大、导出要几秒：不设读超时；连接超时短一点，容器没起来时尽快知道
     http = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=10), follow_redirects=False, trust_env=False)
     closers.append(http.aclose)
@@ -81,6 +94,14 @@ def build_office(settings: OfficeSettings, *, engine: DockerEngine | None = None
                       shm_bytes=settings.shm_mb * 1024 * 1024, nano_cpus=int(settings.cpus * 1e9),
                       network=settings.network, idle_ttl_seconds=settings.idle_minutes * 60)
     keep_stopped = settings.keep_stopped_days * 24 * 3600 if settings.keep_stopped_days > 0 else None
-    containers = OfficeContainers(engine, spec, max_containers=settings.max_containers, http=http, author_of=author_of,
+    containers = OfficeContainers(backend, spec, max_containers=settings.max_containers, http=http, author_of=author_of,
                                   prewarm=settings.prewarm, keep_stopped_seconds=keep_stopped)
     return OfficeRuntime(files=containers, containers=containers, _closers=closers)
+
+
+def office_backend(sandbox: SandboxSettings, providers: Providers = NO_PROVIDERS) -> SandboxBackend | None:
+    """会话沙箱用扩展提供的后端时，Office 编辑器也建在同一种后端上（和会话沙箱同一套隔离与网络规则，只给业务服务连进来）；
+    单机部署（Docker）返回 None，照旧在 Docker 上。"""
+    if not sandbox.enabled or sandbox.backend == DOCKER:
+        return None
+    return build_backend(sandbox, providers=providers)

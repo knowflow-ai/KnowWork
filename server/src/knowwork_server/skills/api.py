@@ -47,6 +47,10 @@ class EnvBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     values: dict[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")], str | None] = Field(max_length=32)
+    # 允许发往的域名（出网代理只往这些域名代填）：名字 → 域名列表，空列表或 null 是清掉（回到技能作者写的）
+    hosts: dict[Annotated[str, Field(pattern=r"^[A-Z][A-Z0-9_]{0,63}$")],
+                Annotated[list[Annotated[str, Field(max_length=253)]], Field(max_length=16)] | None] = Field(
+        default_factory=dict, max_length=32)
 
 
 def _http(error: SkillError) -> HTTPException:
@@ -185,10 +189,11 @@ def _items(router: APIRouter, service: SkillService, base: str, scope: str, perm
     @router.put(f"{item}/env")
     async def set_env(workspace_id: IdPath, skill_id: IdPath, body: EnvBody, who: Owner):
         """填写技能的环境变量
-        值只写不读，接口只回已经填了哪些名字（envFilled）；空串或 null 是清掉。技能在对话里加载以后，它跑的命令才带上。"""
+        值只写不读，接口只回已经填了哪些名字（envFilled）；空串或 null 是清掉。填了允许发往的域名（或技能作者写了）的凭据
+        不进沙箱，由出网代理往这些域名代填；其余的在技能加载以后注入它跑的命令、输出打码。"""
         annotate(resource_id=skill_id, envNames=sorted(body.values))  # 只记名字，不记值
         view = await call_service(service.set_env(actor_of(who, workspace_id, write=True), skill_id, body.values,
-                                                  scope=scope))
+                                                  hosts=body.hosts, scope=scope))
         return view.to_json()
 
     @router.delete(item, status_code=204)

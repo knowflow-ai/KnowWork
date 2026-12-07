@@ -1,12 +1,12 @@
 /**
  * @ 的各种东西各叫什么、用什么图标、选了会怎样。菜单分组、输入框里的小标签、气泡上的小标签都从这里取，
  * 用户分得清的关键是：每一处都写出类型名，并且说清选了之后的效果（只在哪里找，或者按什么做法来做）。
- * 前四种都是「在哪里找」，MCP 是「优先用什么工具」，技能是「怎么做」，排序上也分开。
+ * 前四种都是「在哪里找」，MCP、插件是「优先用什么工具」（有界面的插件 @ 时还打开界面），技能是「怎么做」，排序上也分开。
  * 扩展登记的类型（例如数据源）名字和效果由扩展给（@ 菜单的接口里带着），图标统一用一个。
  * 知识库用带底块的书本（ui/KnowledgeBaseIcon），和不带底块的目录（文件夹）一眼分开。
  */
 import type { ReactNode } from 'react';
-import { Bolt, Cube, FileDocument, Folder, Tag, Tools } from '@openai/apps-sdk-ui/components/Icon';
+import { Bolt, Cube, FileDocument, Folder, Plugin, Tag, Tools } from '@openai/apps-sdk-ui/components/Icon';
 import type { Mention, MentionExtension, MentionType } from '../../../api/mentions';
 import { KnowledgeBaseIcon } from '../../../ui/KnowledgeBaseIcon';
 
@@ -26,6 +26,7 @@ export const MENTION_KINDS: Record<BuiltInType, MentionKind> = {
   document: { label: '文件', icon: <FileDocument />, effect: '只在这份文件里找' },
   tag: { label: '标签', icon: <Tag />, effect: '只在带这个标签的文件里找' },
   mcp: { label: 'MCP', icon: <Tools />, effect: '这一轮优先用这个服务的工具' },
+  plugin: { label: '插件', icon: <Plugin />, effect: '这一轮优先用这个插件的工具' },
   skill: { label: '技能', icon: <Bolt />, effect: '按这个技能的做法来完成' },
 };
 
@@ -44,7 +45,7 @@ export function kindOf(mention: Mention, extensions: readonly MentionExtension[]
  * 看得到文件夹时有，例如本机对话），选中的不是小标签，是写进这一问的 @路径（官方 @file 语法）。
  */
 export type MentionGroup =
-  'workspace' | 'bases' | 'documents' | 'tags' | 'services' | 'skills' | `ext:${string}`;
+  'workspace' | 'bases' | 'documents' | 'tags' | 'services' | 'plugins' | 'skills' | `ext:${string}`;
 
 export const MENTION_GROUPS: readonly {
   readonly group: MentionGroup;
@@ -57,6 +58,12 @@ export const MENTION_GROUPS: readonly {
   { group: 'documents', label: '文件', icon: <FileDocument />, effect: '只在选中的文件里找' },
   { group: 'tags', label: '标签', icon: <Tag />, effect: '只在带这个标签的文件里找' },
   { group: 'services', label: 'MCP', icon: <Tools />, effect: '这一轮优先用选中服务的工具' },
+  {
+    group: 'plugins',
+    label: '插件',
+    icon: <Plugin />,
+    effect: '这一轮优先用它的工具；有界面的同时在右边打开',
+  },
   { group: 'skills', label: '技能', icon: <Bolt />, effect: '按这个技能的做法来完成' },
 ];
 
@@ -77,5 +84,6 @@ export const KIND_ORDER: readonly MentionType[] = [
   'document',
   'tag',
   'extension',
+  'plugin',
   'skill',
 ];

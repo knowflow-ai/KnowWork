@@ -108,3 +108,19 @@ def test_data_dirs_rejects_bad_format(monkeypatch, raw):
     monkeypatch.setenv("KNOWWORK_BOOTSTRAP_DATA_DIRS", raw)
     with pytest.raises(BootstrapError):
         layout_from_env()
+
+
+def test_egress_secret_and_ca_only_when_the_sandbox_overlay_asks(layout, tmp_path):
+    """沙箱叠加给了出网目录才生成：代理的服务口令（派生，和业务服务自己派生的一致）与出网 CA（缺了才生成、之后不动）。"""
+    run(layout)
+    assert not (tmp_path / "egress").exists()
+    egress = Layout(secrets_dir=layout.secrets_dir, host_dir=layout.host_dir, db_dir=layout.db_dir,
+                    egress_dir=tmp_path / "egress")
+    master = run(egress)
+    assert (tmp_path / "egress" / "proxy_secret").read_text() == derive_secret(master, "egress-proxy-secret")
+    assert _mode(tmp_path / "egress" / "proxy_secret") == 0o400
+    cert = (tmp_path / "egress" / "mitmproxy-ca-cert.pem").read_text()
+    assert "BEGIN CERTIFICATE" in cert and "PRIVATE KEY" not in cert
+    assert "PRIVATE KEY" in (tmp_path / "egress" / "mitmproxy-ca.pem").read_text()
+    run(egress)
+    assert (tmp_path / "egress" / "mitmproxy-ca-cert.pem").read_text() == cert, "再跑不换 CA"

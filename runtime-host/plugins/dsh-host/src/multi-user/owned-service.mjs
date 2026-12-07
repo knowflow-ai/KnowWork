@@ -43,7 +43,8 @@ export function ownedService(Base, spec) {
     static inject = withOwners(Base.inject)
   }
   const owners = service => service.ctx.get(OWNERS)
-  const owns = (service, caller, id) => id !== undefined && sameOwner(owners(service).ownerOf(kind, id), caller.owner)
+  // 账本是存储领域（owners.mjs），读要等它打开
+  const owns = async (service, caller, id) => id !== undefined && sameOwner(await owners(service).ownerOf(kind, id), caller.owner)
   const prepared = (method, args, caller) => spec.prepare?.[method]?.(args, caller) ?? args
 
   const define = (method, around) => {
@@ -65,19 +66,21 @@ export function ownedService(Base, spec) {
     define(method, async function (official, args, caller) {
       const result = await official.apply(this, prepared(method, args, caller))
       const id = rule.id(result)
-      if (id !== undefined) owners(this).claim(kind, id, caller)
+      if (id !== undefined) await owners(this).claim(kind, id, caller)
       return result
     })
   }
   for (const [method, rule] of Object.entries(spec.list ?? {})) {
     define(method, async function (_official, args, caller) {
       const all = await rule.all.call(this, args)
-      return rule.page(args, all.filter(item => owns(this, caller, rule.id(item))))
+      const mine = []
+      for (const item of all) if (await owns(this, caller, rule.id(item))) mine.push(item)
+      return rule.page(args, mine)
     })
   }
   for (const [method, rule] of Object.entries(spec.guard ?? {})) {
     define(method, async function (official, args, caller) {
-      return owns(this, caller, rule.id(...args))
+      return await owns(this, caller, rule.id(...args))
         ? official.apply(this, prepared(method, args, caller))
         : rule.notFound(...args)
     })

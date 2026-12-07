@@ -44,16 +44,17 @@ def build_plugin_ui_router(uis: PluginUis, conversations: ConversationService,
 
     @router.get("/conversations/{conversation_id}/plugin-uis")
     async def list_plugin_uis(conversation_id: str, who: Who) -> dict[str, Any]:
-        """这段对话里能用的插件界面
+        """这段对话里能用的插件
 
-        云端对话列试装通过、进共享宿主的空间插件；在你电脑上执行的列本机对话用的插件（操作由桌面端交本机宿主）。"""
+        云端对话列试装通过、进共享宿主的空间插件；在你电脑上执行的列本机对话用的插件（操作由桌面端交本机宿主）。
+        有界面的带上界面，没界面的 ui 是空的（输入框 @ 插件时列出来，这一问优先用它的工具）。"""
         personal(who)
         conversation = await conversation_of(conversation_id, who)
         on_device = conversation.source == DEVICE_SOURCE
         plugins = await uis.listing(who.workspace_id, who.user_id, TARGET_DEVICE if on_device else TARGET_CLOUD)
         return {"onDevice": on_device,
                 "plugins": [{"id": item.id, "name": item.name, "title": item.title, "version": item.version,
-                             "tools": list(item.tools), "ui": list(item.ui)} for item in plugins]}
+                             "digest": item.digest, "tools": list(item.tools), "ui": list(item.ui)} for item in plugins]}
 
     @router.get("/plugin-uis/{plugin_id}/{ui_id}")
     async def plugin_ui_app(plugin_id: str, ui_id: str, who: Who) -> dict[str, Any]:

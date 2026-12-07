@@ -10,8 +10,9 @@
  *   工具是不是这个插件自己登记的，官方工具登记表不记，本机宿主里插件代码本来就以用户身份运行，借清单调别的工具不会多出能力。
  * - callIn：按对话（服务端共享宿主；桌面端本机对话也走这里，两端一致）。空间插件按会话装在官方预设里（uploaded-plugins.mjs），
  *   不在全局登记表里：带这段对话的智能体执行（官方 ToolBatchInput.agent：作用域里的工具，一轮之外也行），工具在不在按这段会话
- *   看到的查（官方 tools.get(名字, 智能体)），没装这个插件的会话调不到。工具里拿得到 exec.agent 和这段对话此刻的工具集
- *   exec.toolSet（admitted），能用这段对话的知识库、MCP、派子智能体，和智能体在对话里调它时一样。配置档里插件只给界面的操作
+ *   看到的查（官方 tools.get(名字, 智能体)），没装这个插件的会话调不到。工具里拿得到 exec.agent，能用这段对话的知识库、
+ *   MCP、派子智能体，和智能体在对话里调它时一样（不在模型的某一步里，不带 toolStep：官方 DSH 0.2.3-alpha.3 起按智能体
+ *   此刻看得到的工具执行，不用再先算一份工具集）。配置档里插件只给界面的操作
  *   对智能体收窄掉了，这段会话看不到：这种不带智能体执行，调用者照这段对话设上（插件数据照样按人存）。
  *
  * 返回 MCP 的 CallToolResult：content 是文字块，isError；成功且值是对象时另给 structuredContent。
@@ -22,6 +23,7 @@ import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
 import { HostError, requireString } from './intake.mjs'
 import { runAsCallerOf } from './multi-user/caller.mjs'
 import { isAppOnly } from './plugin-app-only.mjs'
+import { getSession } from './state.mjs'
 import { asUiCall } from './ui-calls.mjs'
 
 const TIMEOUT_MS = 120_000
@@ -32,7 +34,7 @@ const isRecord = value => typeof value === 'object' && value !== null && !Array.
 export function createPluginTools(ctx) {
   /** 插件包（或它的子路径模块）在这个宿主里激活了没有 */
   async function active(plugin) {
-    const { entries } = await readPluginInventory(ctx)
+    const { entries } = await readPluginInventory(ctx, (specifier, parentURL) => ctx.get('pluginPackages')?.metaOf(specifier, parentURL))
     return entries.some(entry => (entry.moduleName === plugin || entry.moduleName.startsWith(`${plugin}/`))
       && entry.fiberPhase === 'active')
   }
@@ -64,23 +66,20 @@ export function createPluginTools(ctx) {
     if (isAppOnly(tool) && tools?.get(tool) !== undefined && (await active(plugin))) {
       return runAsCallerOf(agent, () => execute(tools, tool, raw))
     }
-    throw new HostError(404, 'tool_unavailable', `这段对话里没有 ${tool}`)
+    // 快速问答、扩展的回答方式会把插件的工具收掉（answer-mode 的收窄，DSH 0.2.3-alpha.3 起预设里的工具也管得到），
+    // 界面调用跟着这段对话的智能体走，同样用不了：说清楚换回智能体，别让人以为插件没装上
+    const mode = getSession(String(agent.session.id))?.answerMode ?? 'agent'
+    throw new HostError(404, 'tool_unavailable', mode === 'agent'
+      ? `这段对话里没有 ${tool}`
+      : `当前回答方式下用不了插件的操作 ${tool}：切到智能体模式再试`)
   }
 
   async function execute(tools, tool, raw, agent) {
-    const signal = AbortSignal.timeout(TIMEOUT_MS)
-    const toolSet = await admitted(tools, agent, signal)
-    let batch
-    try {
-      batch = await asUiCall(() => tools.execute({
-        calls: [{ type: 'tool-call', id: `ui_${randomUUID()}`, name: tool, arguments: raw }],
-        signal,
-        ...agent === undefined ? {} : { agent },
-        ...toolSet === undefined ? {} : { toolSet },
-      }))
-    } finally {
-      toolSet?.dispose()
-    }
+    const batch = await asUiCall(() => tools.execute({
+      calls: [{ type: 'tool-call', id: `ui_${randomUUID()}`, name: tool, arguments: raw }],
+      signal: AbortSignal.timeout(TIMEOUT_MS),
+      ...agent === undefined ? {} : { agent },
+    }))
     const result = batch.results[0]?.result
     if (result === undefined) throw new HostError(502, 'tool_failed', '工具没有返回结果')
     const content = (result.content ?? []).filter(block => block.type === 'text').map(block => ({ type: 'text', text: block.text }))
@@ -92,16 +91,4 @@ export function createPluginTools(ctx) {
   }
 
   return { call, callIn }
-}
-
-/**
- * 这段对话此刻能用的工具（官方 tools.resolve，照 dsh-agent-loop 每一步前的算法）：界面点按钮不在模型的某一步里，没有这一步的
- * 工具集；官方规定带条件登记的工具（工具桥按回答方式登记的知识库、MCP 等业务工具）只能在算好的工具集里执行。先算一份带给插件
- * 工具（exec.toolSet），它里面再调对话里的工具时传下去（造插件说明 host.md「用这段对话的能力」），用完照官方收掉。
- * 智能体还没选过模型（官方条件要拿到模型选择）时不算，插件工具照旧能用，只是调不到带条件的工具。
- */
-async function admitted(tools, agent, signal) {
-  const modelSelection = agent?.model?.current()
-  if (modelSelection === undefined || typeof tools.resolve !== 'function') return undefined
-  return tools.resolve({ agent, modelSelection, signal })
 }

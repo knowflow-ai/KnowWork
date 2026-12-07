@@ -17,7 +17,7 @@ import { fullscreenKey, useFullscreen } from './fullscreen';
 import { PluginFrame, type DisplayMode } from './PluginFrame';
 import type { FramePolicy } from './sandbox';
 import { usePluginRuntime } from './runtime';
-import { pluginTitle, usePluginApp, type PluginSurface } from './surface';
+import { pluginBuildOf, pluginTitle, usePluginApp, type PluginSurface } from './surface';
 
 interface Props {
   readonly surface: PluginSurface;
@@ -64,6 +64,8 @@ function PluginApp({ surface, plugin, ui, displayMode }: Props & { readonly disp
     );
   return (
     <PluginFrame
+      // 换了包（摘要变了）就整个重建 iframe：开着的标签也换上新代码，不用刷新页面
+      key={pluginBuildOf(plugin)}
       app={source.data}
       policy={policyOf(ui)}
       runtime={runtime.data}

@@ -7,7 +7,8 @@ from datetime import UTC, datetime
 import pytest
 
 from knowwork_server.sandbox.containers import LABEL_IDLE_TTL, LABEL_POSTURE, SandboxKey
-from knowwork_server.sandbox.sweeper import IdleSweeper, _timestamp
+from knowwork_server.sandbox.docker_backend import timestamp as _timestamp
+from knowwork_server.sandbox.sweeper import IdleSweeper
 
 from .fake_docker import api_error
 from .helpers import SID, WS
@@ -79,7 +80,7 @@ async def test_busy_sandbox_is_not_deleted(make):
 
 
 def hooked(module, before_remove):
-    return IdleSweeper(module.sweeper._engine, module.containers, default_ttl_seconds=1800, clock=lambda: NOW,
+    return IdleSweeper(module.sweeper._backend, module.containers, default_ttl_seconds=1800, clock=lambda: NOW,
                        before_remove=before_remove)
 
 
@@ -91,9 +92,9 @@ async def test_before_remove_runs_under_the_lock_and_a_comeback_keeps_the_contai
     seen: list[tuple[str, bool]] = []
 
     async def before_remove(item):
-        key = SandboxKey.from_labels(item["Labels"])
-        seen.append((item["Id"], module.containers.lock(key).locked()))
-        if item["Id"] == back["Id"]:
+        key = SandboxKey.from_labels(item.labels)
+        seen.append((item.id, module.containers.lock(key).locked()))
+        if item.id == back["Id"]:
             fake.markers[back["Id"]] = iso(NOW)
 
     assert await hooked(module, before_remove).sweep() == 1

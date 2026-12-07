@@ -1346,8 +1346,17 @@ a.kw-source-item:hover {
 /* 回答方式下拉里每项的说明：比模式名小一号、灰一档，一眼分得开名字和说明；选中项的名字加粗，说明不跟着加粗 */
 /* 输入框右下角的对话模型下拉：不抢输入区的地方，名字太长省略 */
 .kw-model-select {
+  display: flex;
+  flex: 0 1 auto;
   min-width: 0;
-  max-width: 40%;
+  max-width: 60%;
+}
+
+/* 组件库的 Select 在按钮外还包了一层：这层也要能收窄，按钮的 100% 才有个限度，名字才省略；不然窄的时候
+   （右边开着插件标签）名字溢出按钮、压到停止按钮上 */
+.kw-model-select > * {
+  min-width: 0;
+  max-width: 100%;
 }
 
 .kw-model-select button {

@@ -6,6 +6,7 @@
  * multiple 时可以选多个（「给谁用」挑部门、用户组、成员）：点一下选上或取消、浮层不收，框里列出选中项的名字。
  * 选上级即含下级：选了上级，下级显示「已包含」、不能再单独选；先选了下级再选上级，下级从已选里去掉。
  * 「全部知识库」这类项（coversSiblings）同理包含同组的其他项。
+ * independent 时不算包含：上级、下级各选各的（带档位的「给谁用」要能「全体成员使用 + 财务部编辑」，见 TieredUsersDialog）。
  */
 import { useRef, useState, type ReactNode } from 'react';
 import { Popover } from 'radix-ui';
@@ -47,6 +48,8 @@ interface Multiple extends Common {
   readonly multiple: true;
   readonly value: readonly string[];
   readonly onChange: (keys: string[]) => void;
+  /** 上级不包含下级，各选各的（各自还要定一档时用） */
+  readonly independent?: boolean;
 }
 
 type Props = Single | Multiple;
@@ -161,7 +164,13 @@ export function TreeSelect(props: Props) {
       toggle(false);
       return;
     }
-    props.onChange(toggleKey(nodes, props.value, key));
+    props.onChange(
+      props.independent
+        ? props.value.includes(key)
+          ? props.value.filter((k) => k !== key)
+          : [...props.value, key]
+        : toggleKey(nodes, props.value, key),
+    );
   };
   return (
     <Popover.Root open={open} onOpenChange={toggle}>
@@ -209,7 +218,7 @@ export function TreeSelect(props: Props) {
               nodes={toTree(shown)}
               selected={props.value}
               multiple={props.multiple}
-              covered={props.multiple ? coveredBy(nodes, props.value) : undefined}
+              covered={props.multiple && !props.independent ? coveredBy(nodes, props.value) : undefined}
               onSelect={pick}
             />
           )}

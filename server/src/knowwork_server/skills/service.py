@@ -32,7 +32,7 @@ from ..access.rules import RuleChange
 from ..access.workspaces import PLATFORM_WORKSPACE_ID
 from .blobstore import BlobStore
 from .claims import DEFAULT_BASIC_TOOLS, check_claims
-from .env import EnvBox
+from .env import EnvBox, change_hosts
 from .errors import BlobIntegrityError, PackageInvalid, SkillConflict, SkillError, SkillForbidden, SkillNotFound
 from .manifest import VERSION
 from .models import Skill, SkillRelease, SkillSubmission
@@ -385,14 +385,17 @@ class SkillService:
         await self._access.settle(change)
 
     async def set_env(self, actor: Actor, skill_id: str, changes: dict[str, str | None], *,
-                      scope: str | None = None) -> SkillView:
-        """填或清技能的环境变量（值只写不读）。要对技能有 owner：企业技能系统管理员、空间技能空间管理员、个人技能本人。"""
+                      hosts: dict[str, Sequence[str] | None] | None = None, scope: str | None = None) -> SkillView:
+        """填或清技能的环境变量（值只写不读）与允许发往的域名。要对技能有 owner：企业技能系统管理员、空间技能空间管理员、
+        个人技能本人。"""
         if self._env is None:
             raise StorageUnavailable()
         async with self._tx(actor.workspace_id) as session:
             row = await self._load(session, actor, skill_id, scope, lock=True)
             self._authorize(actor, row, "owner")
             self._env.change(row, changes)
+            if hosts:
+                change_hosts(row, hosts)
             await session.flush()
             await session.refresh(row)
             return skill_view(row)

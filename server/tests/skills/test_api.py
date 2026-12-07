@@ -295,6 +295,13 @@ async def test_env_values_over_http(client):
     assert "sk-live" not in done.text
     bad = await client.put(path, json={"values": {"lower": "x"}}, headers=who("bob"))
     assert bad.status_code == 422
+    # 允许发往的域名：只填域名不动值；不是机密，接口照样回来
+    hosts = await client.put(path, json={"values": {}, "hosts": {"REPORT_API_KEY": ["api.report.example.com"]}},
+                             headers=who("bob"))
+    assert hosts.status_code == 200 and hosts.json()["envHosts"] == {"REPORT_API_KEY": ["api.report.example.com"]}
+    assert hosts.json()["envFilled"] == ["REPORT_API_KEY"], "只改域名，值不动"
+    wrong = await client.put(path, json={"values": {}, "hosts": {"REPORT_API_KEY": ["http://x"]}}, headers=who("bob"))
+    assert wrong.status_code == 422
     mine = (await install(client, "dave", buffer.getvalue(), base="/api/workspaces/ws1/me/skills")).json()
     personal = await client.put(f"/api/workspaces/ws1/me/skills/{mine['id']}/env",
                                 json={"values": {"REPORT_API_KEY": "dave-key"}}, headers=who("dave"))

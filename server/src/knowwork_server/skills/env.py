@@ -7,13 +7,18 @@
   声明的变量的值加到这条命令的环境里；同名时上层技能的优先。宿主里不经手这些值（DSH 里不放密钥）；
 - 命令的输出交回给模型之前，把这些值替换成 ******：模型 echo、printenv 看到的不是原文。写进文件的挡不住，
   技能作者要自己别把凭据写进产物。
+- 出网代理代填（v0.1.6，sandbox/egress/）：知道发往哪些域名的凭据（技能作者写的 hosts=，
+  或管理员填的）不再进容器，容器里只有按会话派生的占位符，出网代理往绑定的域名代填真值；上面「注入、打码」只留给
+  只能进环境变量的（inject=env）和谁都没写域名的（后备）。
 """
 
 import json
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..knowledge.crypto import SecretBox, SecretError
 from .errors import PackageInvalid
+from .manifest import INJECT_ENV, INJECT_PROXY, parse_hosts
 from .models import Skill
 
 PURPOSE = "skill-env-secret"
@@ -68,3 +73,34 @@ class EnvBox:
                                      field="env")
             values[name] = value
         self.write(row, values)
+
+
+def change_hosts(row: Skill, changes: Mapping[str, Sequence[str] | None]) -> None:
+    """管理员填的「允许发往」域名：名字 → 域名列表，空列表或 None 是清掉（回到技能作者写的）。
+    域名不是机密，明文存 env_hosts；只能填技能声明过、而且不是「只能进环境变量」的名字。"""
+    specs = {str(spec.get("name")): spec for manifest in (row.draft_manifest, row.published_manifest or {})
+             for spec in manifest.get("env", ()) if spec.get("name")}
+    unknown = [name for name in changes if name not in specs]
+    if unknown:
+        raise PackageInvalid("env_undeclared", f"技能没有声明环境变量 {min(unknown)}", field="env")
+    hosts = dict(row.env_hosts or {})
+    for name, value in changes.items():
+        if not value:
+            hosts.pop(name, None)
+            continue
+        if specs[name].get("inject") == INJECT_ENV:
+            raise PackageInvalid("invalid_env_hosts", f"{name} 只能进环境变量，不经出网代理，不用填域名", field="env")
+        try:
+            hosts[name] = list(parse_hosts(",".join(value)))
+        except ValueError as error:
+            raise PackageInvalid("invalid_env_hosts", f"{name} 的域名不合法：{error}", field="env") from None
+    row.env_hosts = hosts or None
+
+
+def injection(spec: dict[str, Any], row_hosts: dict[str, list[str]] | None) -> tuple[str, tuple[str, ...]]:
+    """一个凭据怎么交给命令：(代理代填, 域名) 或 (进环境变量, ())。
+    管理员填的域名优先，其次技能作者写的；声明了只能进环境变量的、或者谁都没写域名的（升级上来的老技能），走后备。"""
+    if spec.get("inject") == INJECT_ENV:
+        return INJECT_ENV, ()
+    hosts = tuple((row_hosts or {}).get(str(spec.get("name")), ()) or spec.get("hosts", ()))
+    return (INJECT_PROXY, hosts) if hosts else (INJECT_ENV, ())

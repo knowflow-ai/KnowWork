@@ -75,20 +75,18 @@ function uploadStatus(upload: MyUpload): string {
   return join(upload.enabled ? '可用' : '没开', update, upload.submitted ? '已提交到空间' : undefined);
 }
 
+/** 能在云端对话里用（输入框 @ 里列）：同 openableInCloud，但不要求有界面（没界面的 @ 了这一问优先用它的工具） */
+export function usableInCloud(upload: MyUpload, cloudAvailable: boolean): boolean {
+  const usable = upload.enabled && !upload.blocked && upload.status === 'ready';
+  return PLUGIN_RUNTIME_BUILT && usable && cloudAvailable && upload.targets.includes('cloud');
+}
+
 /**
  * 能在云端对话里打开它的界面：这次构建带了插件界面运行时（扩展提供，plugin-ui/runtime.ts）、开着、没被禁用、试装通过、
- * 适用于云端、部署开了试装（空间插件试装通过才进共享宿主；个人插件只给本机，不会适用于云端）。插件页的「打开」和新对话页
- * 输入框的「+」都按这个算
+ * 适用于云端、部署开了试装（空间插件试装通过才进共享宿主；个人插件只给本机，不会适用于云端）。插件页的「打开」按这个算
  */
 export function openableInCloud(upload: MyUpload, cloudAvailable: boolean): boolean {
-  const usable = upload.enabled && !upload.blocked && upload.status === 'ready';
-  return (
-    PLUGIN_RUNTIME_BUILT &&
-    usable &&
-    upload.ui.length > 0 &&
-    cloudAvailable &&
-    upload.targets.includes('cloud')
-  );
+  return usableInCloud(upload, cloudAvailable) && upload.ui.length > 0;
 }
 
 function uploadRow(upload: MyUpload, cloudAvailable: boolean, uiNetwork: boolean): PluginRow {

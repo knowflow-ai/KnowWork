@@ -232,11 +232,15 @@ def build_router(signer: TokenSigner, upstream: httpx.AsyncClient, upstream_mode
         try:
             body, alias = parse_request(await request.body())
         except InvalidRequest as error:
-            return _error(400, str(error))
-        built = await forwarder.build(claims.workspace_id, body, alias)
-        if isinstance(built, JSONResponse):
-            return built
-        return await forwarder.send(built)
+            response = _error(400, str(error))
+        else:
+            built = await forwarder.build(claims.workspace_id, body, alias)
+            response = built if isinstance(built, JSONResponse) else await forwarder.send(built)
+        # 每次调模型都让宿主新建连接，不复用长连接：K8s 上一个网关副本所在的机器停了，宿主复用的长连接连着已经没了的 Pod，
+        # 请求不报错、一直挂到内核放弃重传（约 15 分钟，12-05 停机演练）；新建连接碰上没了的副本几秒内连不上，官方重试换一个。
+        # 集群内多一次握手不到一毫秒
+        response.headers["connection"] = "close"
+        return response
 
     return router
 

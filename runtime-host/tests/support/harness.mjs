@@ -33,7 +33,8 @@ export function freshDshHome() {
 /**
  * @param {{ sequence: string[], toolName?: string, toolArguments?: string, chunkDelayMs?: number, successText?: string }} mock
  * @param {Record<string, string>} [env]
- * @param {{ stdin?: 'pipe' | 'ignore', home?: string }} [options]
+ * @param {{ stdin?: 'pipe' | 'ignore', home?: string, token?: string }} [options]
+ *   token：宿主令牌（不给就随机）；测试桩要事先知道它时给（宿主带它回调业务服务，例如宿主存储）
  */
 export async function startHost(mock, env = {}, options = {}) {
   const llm = await startMockLlmServer({
@@ -45,7 +46,7 @@ export async function startHost(mock, env = {}, options = {}) {
     chunkSize: mock.chunkSize,
     successText: mock.successText,
   })
-  const token = randomBytes(24).toString('hex')
+  const token = options.token ?? randomBytes(24).toString('hex')
   const home = options.home ?? freshDshHome()
   // options.patches：再叠加几份测试配置（例如工作流试点），按顺序跟在测试工具配置后面
   const patches = (options.patches ?? []).flatMap(file => ['--patch', file])

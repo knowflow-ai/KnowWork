@@ -35,13 +35,14 @@
 
 # 官方文件工具（读、写、编辑、读图），读写的是会话容器里的文件。read_image 把读到的图存进宿主私有的附件
 # 存储再交给模型，Office 技能用它看渲染出的页面；模型不支持图片输入时它会如实拒绝，技能里有用 pdftotext 核对的退路。
-# apply_patch 不开，同官方 0.2.2-rc.1 自己的组合（dsh-base 与网页版 standard、ptc、cordis 都写 applyPatch: false）：
-# 官方说明里写明它的补丁格式是给专门练过这种格式的模型用的。实测我们的模型反复把 `*** End Patch` 写成
-# `*** End of Patch`，一次改文件走了 20 步。改文件用 edit、write。knowwork-remote-fs 照样实现补丁、删除、移动
-# （官方文件系统接口要求），测试里叠加 tests/overlays/apply-patch.yml 打开它验证
+# apply_patch 不开，要写明 false：DSH 0.2.3-alpha.3 起不写时跟着 edit 走（官方为了几个预设的文件编辑工具一致，改成默认开，
+# 见官方设计说明 2026-11-23-apply-patch-follows-edit；alpha.2 及以前默认关）。官方说明里写明它的补丁格式是给专门练过这种
+# 格式的模型用的，实测我们的模型反复把 `*** End Patch` 写成 `*** End of Patch`，一次改文件走了 20 步。改文件用 edit、write。
+# knowwork-remote-fs 照样实现补丁、删除、移动（官方文件系统接口要求），测试里叠加 tests/overlays/apply-patch.yml 打开它验证
 - id: tool-fs
   config:
     readImage: true
+    applyPatch: false
 
 # 模型直连、往 DeepSeek 发东西的插件、MCP 资源、会话标题这几项停用是产品决定，两种宿主一样，在通用那份（common.patch.yml）
 
@@ -104,6 +105,10 @@
       config:
         thresholds: [3, 5, 8]
         argumentsPreviewChars: 500
+        # 同官方 DSH 0.2.3-alpha.3 的 dsh-base（插件自己的默认值是空的，最小组合拿不到）：记账类更新夹在重复调用之间
+        # 不算打断循环；等子智能体、后台任务、用户回答之后再调同样的不算循环（原来会误报重复调用）
+        exclude: [todo_write, update_goal]
+        restartCountAfter: [wait_agent, job_output, ask_user_question]
 
     # 执行世界：会话容器（/sessions/<会话 id> 对到容器的 /workspace），经业务服务的内部沙箱接口
     - id: knowwork-remote-fs
@@ -161,9 +166,20 @@
     - id: fs-observation-policy
       name: '@deepseek-ai/dsh-fs-observation-policy'
 
-    # 官方文件交付：声明要交给用户的文件，业务服务据此收成产物
+    # 官方文件交付：声明要交给用户的文件，业务服务据此收成产物。官方原样，只补「与执行环境无关」的声明（alpha.4 没声明，
+    # 会话选了官方执行环境以后会报错，见 @knowwork/dsh-host/tool-present）
     - id: tool-present
-      name: '@deepseek-ai/dsh-tool-present'
+      name: '@knowwork/dsh-host/tool-present'
+
+    # 官方执行环境（v0.1.6，dsh-host/src/session-environment.mjs）：会话第一次用容器之后，读写文件与命令改经
+    # 会话容器里的官方守护进程（一整段操作打成一个函数送过去），不再每个操作新起一次 docker exec。切换风格、不给模型 change_host，
+    # 选哪个、什么时候选由 knowwork-session-environment 定；业务服务没配出网代理时它只走老路（remote-fs、remote-subprocess）
+    - id: environment
+      name: '@deepseek-ai/dsh-environment'
+    - id: tool-environment
+      name: '@deepseek-ai/dsh-tool-environment'
+    - id: knowwork-session-environment
+      name: '@knowwork/dsh-host/session-environment'
 
     # 官方时钟：模型每走一步前（同一会话一分钟内只记一次）在消息末尾追加当前时间和距上一条消息过了多久，
     # 模型不用调工具也知道今天几号、隔了多久。时区取用户消息来源上的 clientTimeZone（官方网页客户端也这么带），
@@ -233,25 +249,34 @@
       config:
         allowParallelInProgress: true
 
-    # 多用户适配层（dsh-host/src/multi-user/）：DSH 一个宿主只有一个属主，KnowWork 一个宿主服务所有空间、所有人。
-    # 属主服务：工具执行时带上调用者（哪个空间的哪个人），属主账本记下属主级资源和发起它的对话归谁；
-    # 适配过的属主级插件（下面的定时任务）都依赖它。账本和会话记录一样放在 DSH 数据目录下
-    - id: knowwork-owners
-      name: '@knowwork/dsh-host/owners'
-      config:
-        ledgerPath: !!js dshHomePath('knowwork-owners.json')
-
-    # 官方键值存储（照 dsh-base 的三行）：定时任务的任务表存在这里，放在 DSH 数据目录下，和会话记录一样持久
+    # 官方键值存储（照 dsh-base 的三行）：定时任务的任务表、属主账本存在这里，默认放在 DSH 数据目录下。
+    # 共享宿主（设了 KNOWWORK_HOST_STORAGE_BASE_URL）把这两个领域路由到业务服务（dsh-host/src/remote-storage.mjs）：
+    # 宿主换机器、重启都不丢，数据目录只剩缓存（K8s 上宿主随便挪）；第一次打开时把本地的老数据导过去。
+    # 一次性的试装宿主、测试不设，照旧存本地（它们不能写共享宿主的那份）
     - id: storage
       name: '@deepseek-ai/dsh-storage'
     - id: storage-json
       name: '@deepseek-ai/dsh-storage-json'
       config:
         root: !!js dshHomePath('storages')
+    - id: storage-remote
+      name: '@knowwork/dsh-host/remote-storage'
+      config:
+        baseUrl: !!js process.env.KNOWWORK_HOST_STORAGE_BASE_URL ?? ''
+        importRoot: !!js dshHomePath('storages')
     - id: storage-domain
       name: '@deepseek-ai/dsh-storage-domain'
       config:
         backend: json
+        routes: !!js "process.env.KNOWWORK_HOST_STORAGE_BASE_URL ? { schedule: 'knowwork', knowwork_owners: 'knowwork' } : {}"
+
+    # 多用户适配层（dsh-host/src/multi-user/）：DSH 一个宿主只有一个属主，KnowWork 一个宿主服务所有空间、所有人。
+    # 属主服务：工具执行时带上调用者（哪个空间的哪个人），属主账本记下属主级资源和发起它的对话归谁；
+    # 适配过的属主级插件（下面的定时任务）都依赖它。账本是存储领域（见上），ledgerPath 是以前的账本文件，打开时导入一次
+    - id: knowwork-owners
+      name: '@knowwork/dsh-host/owners'
+      config:
+        ledgerPath: !!js dshHomePath('knowwork-owners.json')
 
     # 官方定时任务：服务换成多用户适配过的（multi-user/schedule.mjs：建任务记属主、只看得到自己的、到点经业务服务激活），
     # 工具原样用官方的 schedule_create / list / view / edit

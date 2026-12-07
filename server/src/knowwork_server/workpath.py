@@ -138,7 +138,7 @@ def check_name(name: str) -> str:
     return name
 
 
-# 放在最后导入：sandbox 包初始化时（containers.py、docker_sandbox.py）要从这里取 SANDBOX、INPUT 等，先导入本模块的一方
+# 放在最后导入：sandbox 包初始化时（containers.py、container_sandbox.py）要从这里取 SANDBOX、INPUT 等，先导入本模块的一方
 # （例如单独跑事件投影的测试）若在开头就导入 sandbox，会绕回这个还没定义完的模块。上面的函数都是调用时才用 InvalidPath
 from .sandbox.contract import SandboxError
 

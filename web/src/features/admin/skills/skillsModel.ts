@@ -1,5 +1,5 @@
 /** 技能列表的显示规则：状态（同一含义全站同一颜色）与搜索。 */
-import { missingEnv, type Skill } from '../../../api/skills';
+import { missingEnv, type Skill, type SkillEnv } from '../../../api/skills';
 
 export type SkillState = 'published' | 'draft' | 'disabled';
 
@@ -42,6 +42,35 @@ export function envNote(skill: Skill): string | undefined {
 }
 
 /** 要交给服务端的改动：填了的给新值，勾了清空的给 null，其余不交。 */
+/** 对话框里「允许发往」一栏打开时的内容：管理员填过的优先，其次技能作者写的；只进环境变量的没有这一栏。 */
+export function initialHosts(
+  env: readonly SkillEnv[],
+  filled: Readonly<Record<string, readonly string[]>>,
+): Record<string, string> {
+  return Object.fromEntries(
+    env
+      .filter((spec) => spec.inject !== 'env')
+      .map((spec) => [spec.name, (filled[spec.name] ?? spec.hosts).join(', ')]),
+  );
+}
+
+/** 只交改了的域名：逗号（中英文都行）或空白分隔、转小写；清空交 null（回到作者写的）。 */
+export function hostsChanges(
+  typed: Readonly<Record<string, string>>,
+  initial: Readonly<Record<string, string>>,
+): Record<string, string[] | null> {
+  const changes: Record<string, string[] | null> = {};
+  for (const [name, value] of Object.entries(typed)) {
+    if (value === (initial[name] ?? '')) continue;
+    const hosts = value
+      .split(/[\s,，]+/)
+      .map((host) => host.trim().toLowerCase())
+      .filter(Boolean);
+    changes[name] = hosts.length > 0 ? hosts : null;
+  }
+  return changes;
+}
+
 export function envChanges(
   typed: Readonly<Record<string, string>>,
   cleared: ReadonlySet<string>,

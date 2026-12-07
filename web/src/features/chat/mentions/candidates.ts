@@ -1,5 +1,5 @@
 /**
- * @ 菜单的候选，全是纯函数：从接口给的知识库、技能与搜到的文件，排成各组的候选；按输入的字筛；
+ * @ 菜单的候选，全是纯函数：从接口给的知识库、技能、搜到的文件与这段对话的插件，排成各组的候选；按输入的字筛；
  * 找出输入框里光标前正在打的 @。
  */
 import type {
@@ -17,6 +17,18 @@ import { extensionGroup, type MentionGroup } from './kinds';
 export interface Candidate {
   readonly mention: Mention;
   readonly detail: string;
+  /** 菜单里显示的名字，不给是 @ 的名字（有界面的插件一个界面一项，显示界面名，小标签上是插件名） */
+  readonly title?: string;
+  /** 选了同时打开的插件界面 */
+  readonly open?: { readonly plugin: string; readonly ui: string };
+}
+
+/** 能 @ 的插件（这段对话里生效的，plugin-ui/surface.ts 或新对话页的清单）：没界面的 ui 是空的 */
+export interface MentionPlugin {
+  readonly id: string;
+  readonly title: string;
+  readonly tools: readonly string[];
+  readonly ui: readonly { readonly id: string; readonly title: string }[];
 }
 
 export interface Section {
@@ -94,6 +106,22 @@ function skillCandidates(skills: readonly MentionSkill[]): Candidate[] {
   }));
 }
 
+/** 插件：没界面的一项；有界面的一个界面一项（选了打开它），小标签都是插件名 */
+function pluginCandidates(plugins: readonly MentionPlugin[]): Candidate[] {
+  return plugins.flatMap((plugin): Candidate[] => {
+    const mention: Mention = { type: 'plugin', id: plugin.id, name: plugin.title };
+    if (plugin.ui.length === 0) {
+      return [{ mention, detail: plugin.tools.length > 0 ? `${plugin.tools.length} 个工具` : '插件' }];
+    }
+    return plugin.ui.map((ui) => ({
+      mention,
+      title: ui.title,
+      detail: ui.title === plugin.title ? '打开界面' : `${plugin.title} · 打开界面`,
+      open: { plugin: plugin.id, ui: ui.id },
+    }));
+  });
+}
+
 function extensionCandidates(extension: MentionExtension | undefined): Candidate[] {
   if (!extension) return [];
   return extension.items.map((item) => ({
@@ -112,6 +140,7 @@ export function groupCandidates(
   group: MentionGroup,
   options: MentionOptions,
   documents: readonly MentionDocument[],
+  plugins: readonly MentionPlugin[] = [],
 ): readonly Candidate[] {
   if (group.startsWith('ext:'))
     return extensionCandidates(options.extensions.find((e) => extensionGroup(e.kind) === group));
@@ -124,6 +153,8 @@ export function groupCandidates(
       return tagCandidates(options.bases);
     case 'services':
       return serviceCandidates(options.services);
+    case 'plugins':
+      return pluginCandidates(plugins);
     case 'skills':
       return skillCandidates(options.skills);
     default:
@@ -131,7 +162,7 @@ export function groupCandidates(
   }
 }
 
-/** 所有分组的先后：「在哪里找」（知识库、文件、标签、扩展登记的）在前，MCP、技能在后。 */
+/** 所有分组的先后：「在哪里找」（知识库、文件、标签、扩展登记的）在前，MCP、插件、技能在后。 */
 export function groupOrder(options: MentionOptions): readonly MentionGroup[] {
   return [
     'bases',
@@ -139,6 +170,7 @@ export function groupOrder(options: MentionOptions): readonly MentionGroup[] {
     'tags',
     ...options.extensions.map((e) => extensionGroup(e.kind)),
     'services',
+    'plugins',
     'skills',
   ];
 }
@@ -148,7 +180,10 @@ export function matching(items: readonly Candidate[], query: string): readonly C
   const needle = query.trim().toLowerCase();
   if (!needle) return items;
   return items.filter(
-    (item) => item.mention.name.toLowerCase().includes(needle) || item.detail.toLowerCase().includes(needle),
+    (item) =>
+      item.mention.name.toLowerCase().includes(needle) ||
+      item.detail.toLowerCase().includes(needle) ||
+      (item.title ?? '').toLowerCase().includes(needle),
   );
 }
 
@@ -158,10 +193,11 @@ export function sections(
   documents: readonly MentionDocument[],
   query: string,
   group: MentionGroup | null,
+  plugins: readonly MentionPlugin[] = [],
 ): readonly Section[] {
   const groups: readonly MentionGroup[] = group ? [group] : groupOrder(options);
   return groups.flatMap((name) => {
-    const all = groupCandidates(name, options, documents);
+    const all = groupCandidates(name, options, documents, plugins);
     const found = name === 'documents' ? all : matching(all, query);
     if (found.length === 0) return [];
     return [{ group: name, items: group ? found : found.slice(0, FLAT_LIMIT), total: found.length }];

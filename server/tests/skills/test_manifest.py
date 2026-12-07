@@ -57,6 +57,42 @@ env:
     ]
 
 
+def test_env_attributes_bind_hosts_or_force_environment():
+    """凭据发往哪些域名（出网代理只往这些域名代填）、只能进环境变量的（数据库密码这类代理填不了的）。"""
+    text = skill_md("""
+name: crm-sync
+description: 同步客户
+env:
+  CRM_TOKEN required hosts=api.crm.example.com,*.crm.example.com 访问 CRM 的令牌
+  DB_PASSWORD required inject=env 直连数据库的密码
+  WEBHOOK hosts=Hooks.Example.com 没写标记也能带属性
+  CRM_REGION optional 区域，默认华东
+""")
+    env = parse_skill_md(text).env
+    assert [(e.name, e.required, e.hosts, e.inject, e.description) for e in env] == [
+        ("CRM_TOKEN", True, ("api.crm.example.com", "*.crm.example.com"), "proxy", "访问 CRM 的令牌"),
+        ("DB_PASSWORD", True, (), "env", "直连数据库的密码"),
+        ("WEBHOOK", False, ("hooks.example.com",), "proxy", "没写标记也能带属性"),
+        ("CRM_REGION", False, (), "proxy", "区域，默认华东"),
+    ]
+    described = parse_skill_md(text).describe()["env"]
+    assert described[0]["hosts"] == ["api.crm.example.com", "*.crm.example.com"]
+    assert described[1]["inject"] == "env"
+
+
+@pytest.mark.parametrize("line", [
+    "TOKEN required hosts=https://api.example.com 带了协议",
+    "TOKEN required hosts=api.example.com:8443 带了端口",
+    "TOKEN required hosts= 空的",
+    "TOKEN required inject=proxy 只认 env",
+    "TOKEN required hosts=a.com inject=env 只进环境变量就不该绑域名",
+])
+def test_env_attribute_rejections(line):
+    with pytest.raises(PackageInvalid) as caught:
+        parse_skill_md(skill_md(f"name: ok\ndescription: x\nenv:\n  {line}"))
+    assert caught.value.code == "invalid_env"
+
+
 def test_env_block_followed_by_other_keys():
     text = skill_md("name: crm-sync\nenv:\n  CRM_TOKEN required 令牌\ndescription: 同步客户")
     manifest = parse_skill_md(text)

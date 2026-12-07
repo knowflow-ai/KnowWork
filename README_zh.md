@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.1.5-2b7de9" alt="Version: v0.1.5"></a>
+  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.1.6-2b7de9" alt="Version: v0.1.6"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License: Apache 2.0"></a>
   <a href="https://www.npmjs.com/package/@deepseek-ai/dsh"><img src="https://img.shields.io/badge/built%20on-DeepSeek%20Harness-4D6BFE" alt="Built on DeepSeek Harness"></a>
 </p>
@@ -74,7 +74,7 @@ https://github.com/user-attachments/assets/e4ac1c88-32c2-4976-8381-e954add99ef6
 ## 开源版与商业版
 
 开源版就是这个仓库，Apache 2.0。商业版在开源版之上以扩展的形式加上内置知识库、多个工作空间、企业一层的技能与 MCP、
-组织同步、长期记忆和智能问数，按授权文件启用对应模块；另有用量配额，以及 Windows、mac 桌面端。商业版镜像以开源版镜像为底座
+组织同步、长期记忆和智能问数，按授权文件启用对应模块；另有用量配额、三台机器的高可用部署，以及 Windows、mac 桌面端。商业版镜像以开源版镜像为底座
 构建，开源版里的能力商业版都有。
 
 > **商业版的两大模块，带截图的使用文档已经上线：** [内置知识库文档](https://www.knowflowchat.cn/work/docs/category/%E7%9F%A5%E8%AF%86%E5%BA%93) · [智能问数文档](https://www.knowflowchat.cn/work/docs/category/%E6%99%BA%E8%83%BD%E9%97%AE%E6%95%B0)
@@ -118,6 +118,7 @@ https://github.com/user-attachments/assets/e4ac1c88-32c2-4976-8381-e954add99ef6
 | 运营与审计 | 问答大盘、运行记录、用量与费用、审计 | ✓ | ✓ |
 | | 用量配额：系统管理员给各空间定每月 token 总额，空间管理员按部门、用户组、个人分配，可临时加额，给参考用量与建议值；网页、桌面端、IM、网页嵌入、定时任务统一生效，超了拦截或只提醒 | — | ✓ |
 | 部署 | Docker Compose 一条命令安装，镜像在阿里云，启动时自动升级数据库 | ✓ | ✓ |
+| | 高可用：三台机器组成 K8s 集群，数据库一主两备、文件存储与向量库多副本，挂任意一台约 2 分钟内自动恢复，旧对话接着聊；带集群安装脚本与部署文档 | — | ✓ |
 | 许可 | | Apache 2.0 | 商业授权 |
 
 企业技能、企业 MCP 要有多个空间才用得上，所以放在商业版；开源版只有一个默认空间，企业这一层只有内置的 Word、Excel、PPT
@@ -238,7 +239,7 @@ cd server && uv sync && uv run python ../scripts/dev_stack.py
 
 **持续兼容 DSH。** KnowWork 不 fork DSH，具体做法有三条。
 
-- 所有 `@deepseek-ai/*` 包锁在同一个版本（当前 `0.2.3-alpha.2`）；
+- 所有 `@deepseek-ai/*` 包锁在同一个版本（当前 `0.2.3-alpha.4`）；
 - 升级前先跑预检和准入测试（建会话、执行、取消、恢复、技能加载、子 Agent、工具桥等），通过才换版本；
 - DSH 发新版本后跟进升级，DSH 自带的新能力直接用上。
 
@@ -349,7 +350,7 @@ cd server && uv sync && uv run python ../scripts/dev_stack.py
 
 ## 现状与路线图
 
-当前版本 v0.1.5，接口和数据结构在 1.0 之前还可能变。已知限制见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 v0.1.6，接口和数据结构在 1.0 之前还可能变。已知限制见 [CHANGELOG.md](CHANGELOG.md)。
 
 接下来要做：技能验证台（用例、结构断言、草稿版对比发布版）、场景包、固定工作流的界面、备份与恢复、修改密码与禁用账号。
 

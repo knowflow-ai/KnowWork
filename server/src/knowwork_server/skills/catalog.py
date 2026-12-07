@@ -50,10 +50,12 @@ Skipped = dict[str, tuple[str, str]]
 
 
 class SkillCatalog:
-    def __init__(self, sessionmaker, access: AccessChecker, blobs: BlobStore) -> None:
+    def __init__(self, sessionmaker, access: AccessChecker, blobs: BlobStore, *, proxied: bool = False) -> None:
+        """proxied：部署开了出网代理，决定清单里哪些凭据算代填、哪些算后备（views.catalog_entry）。"""
         self._sessionmaker = sessionmaker
         self._access = access
         self._blobs = blobs
+        self._proxied = proxied
 
     async def for_session(self, workspace_id: str, user_id: str) -> tuple[CatalogEntry, ...]:
         entries, _ = await self._compile(workspace_id, user_id)
@@ -89,7 +91,7 @@ class SkillCatalog:
             upper = await platform_rows_in(session, workspace_id)
         visible = self._access.visible_resources(user_id, workspace_id, "skill", "use")
         allowed = [row for row in rows if row.scope == "personal" or visible.allows(row.id)]
-        return _deduplicate([*self._kept(upper, settings, workspace_id, user_id), *allowed])
+        return _deduplicate([*self._kept(upper, settings, workspace_id, user_id), *allowed], proxied=self._proxied)
 
     async def _platform(self, workspace_id: str, user_id: str | None) -> list[Skill]:
         """本空间没停用的企业技能；给了人时再按收窄过滤（None 是不分人的管理视角）。"""
@@ -171,13 +173,13 @@ async def _published_in(session, workspace_id: str, user_id: str) -> list[Skill]
     return sorted(rows, key=lambda row: (row.scope != "workspace", row.name))
 
 
-def _deduplicate(rows: list[Skill]) -> tuple[tuple[CatalogEntry, ...], Skipped]:
+def _deduplicate(rows: list[Skill], *, proxied: bool = False) -> tuple[tuple[CatalogEntry, ...], Skipped]:
     names: set[str] = set()
     claimed: dict[str, str] = {}
     entries: list[CatalogEntry] = []
     skipped: Skipped = {}
     for row in rows:
-        entry = catalog_entry(row)
+        entry = catalog_entry(row, proxied=proxied)
         clash = next((tool for tool in entry.unlocks if tool in claimed), None)
         if entry.name in names or clash is not None or not entry.content_digest:
             log.warning("skill %s skipped from session catalog (name or claimed tool %s already taken)",

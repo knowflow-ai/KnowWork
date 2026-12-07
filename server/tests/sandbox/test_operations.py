@@ -130,7 +130,7 @@ async def test_exec_timeout_kills_process_group(make):
 
 async def test_exec_stream_that_survives_the_kill_is_closed(make, monkeypatch):
     monkeypatch.setattr("knowwork_server.sandbox.execution.DRAIN_SECONDS", 0.1)
-    monkeypatch.setattr("knowwork_server.sandbox.execution.SETTLE_SECONDS", 0.05)
+    monkeypatch.setattr("knowwork_server.sandbox.docker_backend.SETTLE_SECONDS", 0.05)
     _fake, module = make(FakeDocker(responder=lambda argv, user: Behavior(hang=True, ignore_kill=True)))
     started = asyncio.get_running_loop().time()
     result = await module.sandbox.exec(WS, SID, ["sleep", "100"], timeout_seconds=0.2, max_output_bytes=100)

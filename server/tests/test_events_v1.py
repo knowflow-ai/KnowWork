@@ -495,7 +495,8 @@ def test_mention_block_becomes_chips_not_text():
              {"type": "mcp", "id": "context7", "name": "Context7"},
              {"type": "skill", "id": "weekly-report", "name": "周报"}, {"type": "unknown", "id": "x", "name": "x"},
              {"type": "tag", "name": "没有 id"},
-             {"type": "extension", "id": "p1", "name": "销售库", "kind": "data_source", "label": "数据源"}]
+             {"type": "extension", "id": "p1", "name": "销售库", "kind": "data_source", "label": "数据源"},
+             {"type": "plugin", "id": "pi_1", "name": "报销台账", "tools": ["ledger_add"]}]
     block = "[用户这一轮 @ 点名的范围] " + json.dumps(items, ensure_ascii=False) + "\nknowledge_search 已由系统限定……\n用户点名的技能： /weekly-report "
     message = {"source": {"kind": "user"}, "id": "u1",
                "content": [{"type": "text", "text": "报销标准"}, {"type": "text", "text": block}]}
@@ -504,7 +505,8 @@ def test_mention_block_becomes_chips_not_text():
     assert event["data"]["mentions"] == [
         {"type": "document", "id": "kb1/d1", "name": "差旅办法.pdf", "base": "builtin.kb1", "base_name": "制度库"},
         {"type": "mcp", "id": "context7", "name": "Context7"}, {"type": "skill", "id": "weekly-report", "name": "周报"},
-        {"type": "extension", "id": "p1", "name": "销售库", "kind": "data_source", "label": "数据源"}]
+        {"type": "extension", "id": "p1", "name": "销售库", "kind": "data_source", "label": "数据源"},
+        {"type": "plugin", "id": "pi_1", "name": "报销台账"}]
 
 
 def _todo_reminder(turn=1):

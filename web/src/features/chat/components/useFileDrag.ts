@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef, type DragEvent } from 'react';
 import { toast } from '../../../ui/toastStore';
+import { randomHex } from '../../../utils/randomId';
 import { mediaTypeOf, shellFileDrag, type ShellFileDrag } from '../../../utils/shellFileDrag';
 
 export interface FileDragProps {
@@ -52,7 +53,8 @@ export function useFileDrag(
   };
   const prepare = () => {
     if (prepared.current) return;
-    const entry: Preparation = { requestId: crypto.randomUUID(), failed: false, settled: false };
+    // 不用 crypto.randomUUID：桌面端连着纯 HTTP 的服务地址时没有它（见 utils/randomId.ts）
+    const entry: Preparation = { requestId: randomHex(), failed: false, settled: false };
     prepared.current = entry;
     read()
       .then((buffer) =>

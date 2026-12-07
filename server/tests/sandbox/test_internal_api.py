@@ -6,8 +6,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from knowwork_server.sandbox.container_sandbox import FileChunk, PathStat, SandboxFileError
 from knowwork_server.sandbox.contract import ExecResult, SandboxError
-from knowwork_server.sandbox.docker_sandbox import FileChunk, PathStat, SandboxFileError
 from knowwork_server.sandbox.internal_api import build_internal_router
 from knowwork_server.tools.service import ToolAccessError
 from knowwork_server.tools.tokens import ToolTokenClaims
@@ -142,9 +142,13 @@ async def test_exec_adds_env_of_loaded_skills_and_masks_their_values_in_output()
 
     asked: list[tuple] = []
 
-    async def skill_env(workspace_id, user_id, loaded):
-        asked.append((workspace_id, user_id, tuple(loaded)))
-        return {"REPORT_API_KEY": "sk-live-123456", "SHORT": "x1"}
+    async def skill_env(workspace_id, user_id, session_id, loaded):
+        # 代填凭据给占位符（不打码），后备凭据只给加载过的技能、给真值（要打码）
+        asked.append((workspace_id, user_id, session_id, tuple(loaded)))
+        if not loaded:
+            return {"CRM_TOKEN": "kwph_placeholder"}, ()
+        return {"CRM_TOKEN": "kwph_placeholder", "REPORT_API_KEY": "sk-live-123456", "SHORT": "x1"}, \
+            ("sk-live-123456", "x1")
 
     sandbox = Echoing()
     app = FastAPI()
@@ -156,7 +160,9 @@ async def test_exec_adds_env_of_loaded_skills_and_masks_their_values_in_output()
         loaded = await client.post(f"{PREFIX}/exec", headers=_auth(), json={**body, "skills": ["report-sync"]})
         bad = await client.post(f"{PREFIX}/exec", headers=_auth(), json={**body, "skills": ["../x"]})
     assert plain.json()["stdout"] == "key=None\n"
-    assert asked == [("ws1", "u1", ("report-sync",))], "没报技能时不去取环境变量"
+    assert sandbox.calls[0][5]["CRM_TOKEN"] == "kwph_placeholder", "没加载技能也带占位符：代填凭据对会话能用的技能都生效"
+    assert [item[3] for item in asked] == [(), ("report-sync",)]
+    assert asked[0][:3] == ("ws1", "u1", "s1")
     assert sandbox.calls[1][5]["REPORT_API_KEY"] == "sk-live-123456", "命令里带上了值"
     assert loaded.json()["stdout"] == "key=******\n", "交回去的输出里不能有原文"
     assert loaded.json()["stderr"] == "x1 9", "太短的值不替换"

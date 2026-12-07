@@ -543,3 +543,73 @@ describe('输入框 /', () => {
     );
   });
 });
+
+describe('@ 插件（原来在「+」里，有界面、没界面的都用 @ 启动）', () => {
+  const PLUGINS = [
+    { id: 'pi_ledger', name: 'ledger', title: '报销台账', version: '1.0.0', tools: ['ledger_add'], ui: [] },
+    {
+      id: 'pi_desk',
+      name: 'desk',
+      title: '合同审查台',
+      version: '1.0.0',
+      tools: ['desk_status'],
+      ui: [{ id: 'desk', title: '审查台' }],
+    },
+  ];
+
+  it('没界面的插件 @ 了是小标签，发出去带插件点名；有界面的同时打开界面，草稿连同刚 @ 的插件交出去', async () => {
+    routeFetch({ 'GET /api/workspaces/default/conversations/mention-options': jsonResponse(OPTIONS) });
+    const onSend = vi.fn(async () => undefined);
+    const open = vi.fn();
+    renderWithApp(<Composer running={false} onSend={onSend} plugins={{ plugins: PLUGINS, open }} />);
+    const input = screen.getByRole('textbox', { name: '消息' });
+    await userEvent.type(input, '@');
+    await userEvent.click(await screen.findByRole('option', { name: /插件/ }));
+    expect(await screen.findByRole('option', { name: '插件 报销台账' })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: '插件 报销台账' }));
+    expect(within(chips()).getByText('报销台账')).toBeInTheDocument();
+    expect(open).not.toHaveBeenCalled();
+    // 选中后输入框在下一帧把光标放回原处：等这一帧过去再接着打（真人打字跟不上这一帧）
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    await userEvent.type(input, '@审查');
+    await userEvent.click(await screen.findByRole('option', { name: '插件 审查台' }));
+    expect(open).toHaveBeenCalledWith(
+      { plugin: 'pi_desk', ui: 'desk' },
+      {
+        text: '',
+        attachments: [],
+        mentions: [
+          { type: 'plugin', id: 'pi_ledger', name: '报销台账' },
+          { type: 'plugin', id: 'pi_desk', name: '合同审查台' },
+        ],
+      },
+    );
+    await userEvent.type(input, '录一笔打车费');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        '录一笔打车费',
+        'followup',
+        [],
+        [
+          { type: 'plugin', id: 'pi_ledger', name: '报销台账' },
+          { type: 'plugin', id: 'pi_desk', name: '合同审查台' },
+        ],
+      ),
+    );
+    // 「+」只管添加文件
+    expect(screen.queryByRole('button', { name: '添加文件或打开插件' })).not.toBeInTheDocument();
+  });
+
+  it('快速问答用不了插件的工具：@ 里不列插件', async () => {
+    routeFetch({ 'GET /api/workspaces/default/conversations/mention-options': jsonResponse(OPTIONS) });
+    act(() => useAnswerMode.setState({ mode: 'quick', options: BUILT_IN_ANSWER_MODES }));
+    renderWithApp(
+      <Composer running={false} onSend={vi.fn()} plugins={{ plugins: PLUGINS, open: vi.fn() }} />,
+    );
+    await userEvent.type(screen.getByRole('textbox', { name: '消息' }), '@报销');
+    await waitFor(() => expect(screen.getByRole('listbox', { name: '@ 点名' })).toBeInTheDocument());
+    expect(screen.queryByRole('option', { name: /插件/ })).not.toBeInTheDocument();
+    act(() => useAnswerMode.setState({ mode: 'agent', options: BUILT_IN_ANSWER_MODES }));
+  });
+});

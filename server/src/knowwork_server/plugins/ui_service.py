@@ -94,6 +94,8 @@ class PluginWithUi:
     version: str
     tools: tuple[str, ...]  # 界面能调的（清单里的全部工具）
     ui: tuple[dict[str, Any], ...]
+    # 包的摘要：页面按它缓存界面源码、换了就重新加载（创造模式里同名装回去时版本号常常不变，按版本认会一直用旧的）
+    digest: str = ""
 
 
 class PluginUis:
@@ -104,13 +106,14 @@ class PluginUis:
         self._cached = 0  # 缓存里界面包的内容总量（字符数）
 
     async def listing(self, workspace_id: str, user_id: str, target: str) -> tuple[PluginWithUi, ...]:
-        """target 这种对话（cloud、device）里对他生效、带界面的插件。云端的只列云端真装着的（UploadService.cloud_rows）。"""
+        """target 这种对话（cloud、device）里对他生效的插件，有界面的带上界面（没界面的 ui 是空的：输入框 @ 插件要列它们，
+        @ 了这一问优先用它的工具）。云端的只列云端真装着的（UploadService.cloud_rows）。"""
         rows = await self._rows_for(workspace_id, user_id, target)
-        found = (PluginWithUi(id=row.id, name=row.plugin, title=row.title or row.plugin, version=row.version,
-                              tools=tuple(row.declared_tools or ()),
-                              ui=tuple(self._network.ui(item) for item in (row.ui or ()) if item.get("app")))
-                 for row in rows)
-        return tuple(item for item in found if item.ui)
+        return tuple(PluginWithUi(id=row.id, name=row.plugin, title=row.title or row.plugin, version=row.version,
+                                  tools=tuple(row.declared_tools or ()),
+                                  ui=tuple(self._network.ui(item) for item in (row.ui or ()) if item.get("app")),
+                                  digest=row.archive_digest or "")
+                     for row in rows)
 
     async def _rows_for(self, workspace_id: str, user_id: str, target: str) -> tuple[PluginInstallation, ...]:
         if target == TARGET_CLOUD:

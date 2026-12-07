@@ -1,13 +1,13 @@
-"""SessionSandbox 的 Docker 实现，外加给沙箱工具用的工作区文件操作。
+"""SessionSandbox 的长驻容器实现（容器跑在 Docker 还是 K8s 上由沙箱后端决定），外加给沙箱工具用的工作区文件操作。
 
 执行身份：容器的 PID 1 以 root 运行，命令与文件操作默认也是 root（exec_user 可改成 uid[:gid]，
 单次调用也可指定 user，例如镜像里保留的 uid 1000）。一个沙箱只属于一个会话，容器里没有第二个需要内核替它
 隔开的账号；跨会话、跨租户与宿主机的隔离在容器边界，不靠工作目录的文件权限。
 
-- 读文件、列目录、收产物都经 exec 在容器里跑（带执行账号、超时与活动标记）；
-- 写入内容（附件、宿主文件工具的写入）经 Docker 的 archive 接口放进去：docker-py 接管的 exec 连接在 TLS 上
-  没法可靠地半关闭写端，stdin 送不完整。archive 由 daemon
-  以 root 身份解包，与默认执行账号相同，不改变权限口径；写之前先用 exec 以执行账号确认目标可写；
+- 读文件、列目录、收产物都经 exec 在容器里跑（带执行账号、超时与活动标记）；这组脚本各后端共用；
+- 写入内容（附件、宿主文件工具的写入）经后端的「放 tar」放进去（Docker 用 archive 接口：docker-py 接管的 exec
+  连接在 TLS 上没法可靠地半关闭写端，stdin 送不完整；K8s 经 exec 按字节数送 tar）。tar 以 root 身份展开，
+  与默认执行账号相同，不改变权限口径；写之前先用 exec 以执行账号确认目标可写；
 - 产物是模型用 present 交付的文件，只收普通文件（最后一级不跟随符号链接）。
 """
 
@@ -16,6 +16,7 @@ import secrets
 from dataclasses import dataclass
 
 from ..workpath import INPUT, ROOT, SANDBOX, WorkPath, check_name, writable
+from .backend import SandboxBackend
 from .containers import ContainerManager, SandboxKey
 from .contract import (
     ExecResult,
@@ -26,7 +27,6 @@ from .contract import (
     SandboxNotStarted,
     SandboxTooLarge,
 )
-from .docker_engine import DockerEngine
 from .execution import ExecRequest, RawExec, run
 from .scripts import (
     CONVERT_OFFICE,
@@ -119,7 +119,7 @@ def _file_error(result: RawExec) -> SandboxError:
 
 
 def owner_of(user: str) -> tuple[int, int]:
-    """archive 写入的文件属主跟执行账号一致：root 为 0:0，数字账号按 uid[:gid]。"""
+    """放 tar 写入的文件属主跟执行账号一致：root 为 0:0，数字账号按 uid[:gid]。"""
     if user == "root":
         return 0, 0
     uid, _, gid = user.partition(":")
@@ -131,10 +131,10 @@ def _check_command(command: list[str]) -> None:
         raise SandboxError("命令不合法")
 
 
-class DockerSessionSandbox:
-    def __init__(self, engine: DockerEngine, containers: ContainerManager, *, user: str, max_input_bytes: int,
+class ContainerSandbox:
+    def __init__(self, backend: SandboxBackend, containers: ContainerManager, *, user: str, max_input_bytes: int,
                  max_write_bytes: int, max_timeout_seconds: float) -> None:
-        self._engine = engine
+        self._backend = backend
         self._containers = containers
         self._user = user
         self._owner = owner_of(user)
@@ -150,7 +150,7 @@ class DockerSessionSandbox:
                    cap: int = LIST_OUTPUT_BYTES, workdir: str = SANDBOX.root, user: str | None = None) -> RawExec:
         request = ExecRequest(argv=tuple(argv), user=user or self._user, workdir=workdir, timeout_seconds=timeout,
                               max_output_bytes=cap)
-        return await run(self._engine, container_id, request)
+        return await run(self._backend, container_id, request)
 
     async def _script(self, workspace_id: str, session_id: str, script: str, args: list[str], *,
                       create: bool = True, cap: int = LIST_OUTPUT_BYTES) -> RawExec | None:
@@ -175,7 +175,7 @@ class DockerSessionSandbox:
         # 0444：附件由系统放入，约定只读（root 不受文件权限约束，这不是隔离手段）
         tar = build([Entry(SANDBOX.at(INPUT.child(name)).lstrip("/"), uid, gid, 0o444, data)])
         async with self._containers.using(SandboxKey.of(workspace_id, session_id)) as container_id:
-            await self._engine.put_archive(str(container_id), "/", tar)
+            await self._backend.put_archive(str(container_id), "/", tar)
         return SandboxFile(name=name, size=len(data))
 
     async def read_delivered(self, workspace_id: str, session_id: str, path: WorkPath, *, max_bytes: int) -> bytes:
@@ -236,7 +236,7 @@ class DockerSessionSandbox:
         directory = f"/tmp/kw-convert-{secrets.token_hex(8)}"
         tar = build([Entry(f"{directory.lstrip('/')}/in.{source}", 0, 0, 0o600, data)])
         async with self._containers.using(SandboxKey.of(workspace_id, session_id)) as container_id:
-            await self._engine.put_archive(str(container_id), "/", tar)
+            await self._backend.put_archive(str(container_id), "/", tar)
             result = await self._run(str(container_id), ["sh", "-c", CONVERT_OFFICE, "kw", directory, SOFFICE,
                                                          source, str(max_bytes), target],
                                      timeout=timeout_seconds, cap=max_bytes, workdir="/", user="root")
@@ -261,7 +261,7 @@ class DockerSessionSandbox:
         directory = f"/tmp/kw-recalc-{secrets.token_hex(8)}"
         tar = build([Entry(f"{directory.lstrip('/')}/in.xlsx", 0, 0, 0o600, data)])
         async with self._containers.using(SandboxKey.of(workspace_id, session_id)) as container_id:
-            await self._engine.put_archive(str(container_id), "/", tar)
+            await self._backend.put_archive(str(container_id), "/", tar)
             result = await self._run(str(container_id), ["sh", "-c", RECALC_XLSX, "kw", directory, RECALC,
                                                          str(max(1, int(timeout_seconds) - 5)), str(max_bytes)],
                                      timeout=timeout_seconds, cap=max_bytes, workdir="/", user="root")
@@ -287,7 +287,7 @@ class DockerSessionSandbox:
         directory = f"/tmp/kw-extract-{secrets.token_hex(8)}"
         tar = build([Entry(f"{directory.lstrip('/')}/in.{extension}", 0, 0, 0o600, data)])
         async with self._containers.using(SandboxKey.of(workspace_id, session_id)) as container_id:
-            await self._engine.put_archive(str(container_id), "/", tar)
+            await self._backend.put_archive(str(container_id), "/", tar)
             result = await self._run(str(container_id), ["sh", "-c", EXTRACT_TEXT, "kw", directory, extension,
                                                          str(max_bytes)],
                                      timeout=timeout_seconds, cap=max_bytes, workdir="/", user="root")
@@ -379,5 +379,5 @@ class DockerSessionSandbox:
             prepared = await self._run(str(container_id), ["sh", "-c", PREPARE_WRITE, "kw", target])
             if prepared.exit_code != 0:
                 raise _file_error(prepared)
-            await self._engine.put_archive(str(container_id), parent, tar)
+            await self._backend.put_archive(str(container_id), parent, tar)
         return True

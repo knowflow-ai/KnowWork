@@ -18,11 +18,13 @@ ENTRYPOINT = ["/bin/sh", "-c", _ENTRY]
 
 # 流式执行（SSH 执行环境）用的几样东西，镜像见 deploy/docker/sandbox.Dockerfile：
 # - 主机密钥在容器启动时现生成：镜像里不带私钥（开源镜像是公开的），每个容器各一把；
-# - sshd 只以 `sshd -i` 方式读写 docker exec 的管道，不监听端口；
+# - sshd 只以 `sshd -i` 方式读写 exec 的管道（Docker 的 exec、K8s 的 exec），不监听端口；
+# - `-e`：日志走标准错误（管道只把标准输出交给宿主，标准错误留尾巴备查）。K8s 上实测不带 -e 时，sshd 收到客户端的
+#   密钥交换报文后不再回应，握手卡死；带上就正常（2026-12-05，容器里没有 /dev/log、/dev/console，卡死的确切原因没再深究）；
 # - 登录用公钥：宿主为每个执行环境现生成一对，业务服务连接前把公钥写进 AUTHORIZED_KEYS_DIR/<账号>。
 SSH_HOST_KEY = "/etc/ssh/ssh_host_ed25519_key"
 SSHD_CONFIG = "/etc/ssh/sshd_config_kw"
-SSHD_ARGV = ("/usr/sbin/sshd", "-i", "-f", SSHD_CONFIG)
+SSHD_ARGV = ("/usr/sbin/sshd", "-i", "-e", "-f", SSHD_CONFIG)
 AUTHORIZED_KEYS_DIR = "/etc/ssh/kw_authorized_keys"
 ENTRYPOINT_SSH = ["/bin/sh", "-c",
                   (f'if command -v ssh-keygen >/dev/null 2>&1 && [ ! -s {SSH_HOST_KEY} ]; then '

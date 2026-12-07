@@ -12,8 +12,8 @@ from dataclasses import dataclass
 from ..artifacts.collector import ArtifactView
 from ..artifacts.service import ArtifactService
 from ..conversations.models import Conversation
+from ..sandbox.container_sandbox import CONVERTIBLE
 from ..sandbox.contract import SessionSandbox
-from ..sandbox.docker_sandbox import CONVERTIBLE
 from ..sessionfiles.names import extension
 
 MIB = 1024 * 1024

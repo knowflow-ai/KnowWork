@@ -9,6 +9,7 @@ import {
   replaceDraft,
   setSkillEnabled,
   setSkillEnv,
+  type EnvChanges,
   submitSkill,
   withdrawSubmission,
   type Skill,
@@ -70,8 +71,7 @@ export function useMySkillActions() {
       failure: '没能撤回',
     }),
     env: useAction(
-      ({ skill, values }: { skill: Skill; values: Record<string, string | null> }) =>
-        setSkillEnv(skill, values),
+      ({ skill, changes }: { skill: Skill; changes: EnvChanges }) => setSkillEnv(skill, changes),
       { invalidate, success: '已保存，新对话里加载这个技能后生效', failure: '环境变量没能保存' },
     ),
   };

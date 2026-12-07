@@ -28,6 +28,7 @@ from .contract import (
     KernelError,
     KernelEvent,
     ModelUnknown,
+    OpenedSession,
     PendingApproval,
     PendingQuestion,
     PluginsUnavailable,
@@ -36,6 +37,7 @@ from .contract import (
     QuestionAnswer,
     QuestionOption,
     SessionBusy,
+    SessionLogExists,
     SessionNotFound,
     SessionSpec,
     TurnInput,
@@ -46,8 +48,11 @@ log = logging.getLogger(__name__)
 
 _ERRORS = {"session_not_found": SessionNotFound, "session_busy": SessionBusy,
            "model_unknown": ModelUnknown, "command_unknown": CommandUnknown,
-           "plugin_unavailable": PluginsUnavailable, "tool_unavailable": PluginsUnavailable}
+           "plugin_unavailable": PluginsUnavailable, "tool_unavailable": PluginsUnavailable,
+           "session_log_exists": SessionLogExists}
 COMMAND_TIMEOUT = httpx.Timeout(75.0)  # 宿主那边一行命令最多跑 60 秒
+# 写回会话日志：长对话几千条事件，宿主整份读完、校验、分批落盘才回
+RESTORE_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
 
 CONTROL_TIMEOUT = httpx.Timeout(30.0)
 PLUGIN_TOOL_TIMEOUT = httpx.Timeout(130.0)  # 宿主那边单个插件操作最多跑 120 秒
@@ -175,10 +180,25 @@ class HostKernel:
         await self._client.aclose()
         await self._stream_client.aclose()
 
-    async def open_session(self, spec: SessionSpec) -> str:
+    async def open_session(self, spec: SessionSpec) -> OpenedSession:
         response = await self._client.post("/v1/sessions", json=session_body(spec))
         _raise_for(response)
-        return str(response.json()["epoch"])
+        body = response.json()
+        header = body.get("header")
+        return OpenedSession(epoch=str(body["epoch"]), header=header if isinstance(header, dict) else None)
+
+    async def restore_log(self, session_id: str, header: Mapping[str, Any],
+                          events: AsyncIterator[Mapping[str, Any]]) -> int:
+        """NDJSON 请求体：第一行 {"header": 会话头}，之后每行一个事件，边从库里读边发（长对话不整份进内存）。"""
+        async def lines() -> AsyncIterator[bytes]:
+            yield json.dumps({"header": header}, ensure_ascii=False).encode() + b"\n"
+            async for event in events:
+                yield json.dumps(event, ensure_ascii=False).encode() + b"\n"
+
+        response = await self._client.put(f"/v1/sessions/{_segment(session_id)}/log", content=lines(),
+                                          headers={"content-type": "application/x-ndjson"}, timeout=RESTORE_TIMEOUT)
+        _raise_for(response)
+        return int(response.json()["events"])
 
     async def send(self, session_id: str, turn: TurnInput) -> str:
         response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/messages", json=turn_body(turn))

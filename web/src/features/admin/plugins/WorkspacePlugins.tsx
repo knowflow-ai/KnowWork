@@ -131,7 +131,7 @@ export function WorkspacePlugins({
               key: 'delete',
               label: '删除',
               danger: true,
-              confirm: `删除「${p.name}」？用着它的成员新开的对话里就没有了`,
+              confirm: `删除「${pluginTitle(p, p.ui[0]?.title)}」？用着它的成员新开的对话里就没有了`,
               onClick: () => void remove.run(p.id),
             },
           ]}

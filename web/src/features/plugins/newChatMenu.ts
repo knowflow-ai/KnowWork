@@ -1,7 +1,7 @@
 /**
- * 新对话页输入框「+」里的插件界面。云端：这时还没有对话，按「我的插件」列出能在云端打开的（同插件页的「打开」，见 rows.ts 的
- * openableInCloud）。本机：新对话页备着空白对话（来源的 useDraft），按它列（同会话页，列这台电脑上的插件）。
- * 选了由新对话页先建对话（本机在空白对话上开始），再进去在右边打开（ChatPage）。
+ * 新对话页输入框 @ 里的插件。云端：这时还没有对话，按「我的插件」列出能在云端用的（rows.ts 的 usableInCloud，有没有界面都列）。
+ * 本机：新对话页备着空白对话（来源的 useDraft），按它列（同会话页，列这台电脑上的插件）。
+ * 选了有界面的由新对话页先建对话（本机在空白对话上开始），再进去在右边打开（ChatPage）；没界面的只是 @，发出去才建对话。
  */
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -14,13 +14,13 @@ import { myUploadsKey } from '../admin/plugins/queries';
 import type { ComposerDraft, PluginMenu } from '../chat/components/Composer';
 import type { PluginTarget } from '../chat/hooks/fileTabs';
 import { useEmbedMode } from '../embed/embedMode';
-import { openableInCloud } from './rows';
+import { usableInCloud } from './rows';
 
 /** 选了一个界面：title 是界面的名字（新建的对话用它当标题），draft 是输入框里此刻的草稿 */
 export type OpenFromNewChat = (target: PluginTarget, title: string, draft: ComposerDraft) => void;
 
 /**
- * 不给 onOpen（来源还不能发）就没有；没有能打开的界面也没有（「+」就是添加文件）。draft 是本机新对话页备着的空白对话：
+ * 不给 onOpen（来源还不能发）就没有；没有能用的插件也没有。draft 是本机新对话页备着的空白对话：
  * 给了按它列，不给按「我的插件」列云端能打开的
  */
 export function useNewChatPluginMenu(
@@ -46,9 +46,9 @@ export function useNewChatPluginMenu(
   const plugins = useMemo(
     () =>
       local
-        ? local.plugins.filter((plugin) => plugin.ui.length > 0)
+        ? local.plugins
         : (data?.plugins ?? [])
-            .filter((upload) => openableInCloud(upload, data?.cloudAvailable ?? false))
+            .filter((upload) => usableInCloud(upload, data?.cloudAvailable ?? false))
             .map((upload): PluginWithUi => ({
               id: upload.id,
               name: upload.name,

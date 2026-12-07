@@ -2,7 +2,8 @@
  * 提问卡片：Agent 执行中途向用户要信息、要决定。形态照审批卡片：中性边框、图标、问题、底部左侧说明右侧动作。
  * - 一次提问可以有几题，一起提交；单选用单选框，多选用复选框，「其他」填文字；
  * - 单选题填了文字就以文字为准（官方约定：单选的 custom 替代选项），选了选项就清掉文字；
- * - 模型按官方约定在推荐选项的标签末尾加「(Recommended)」，显示时换成「推荐」标记，提交时用原标签（questionText）。
+ * - 模型按官方约定在推荐选项的标签末尾加「(Recommended)」，显示时换成「推荐」标记，提交时照官方去掉标记（questionText）；
+ *   官方页面还会默认勾上推荐项，那是界面交互，我们照 ChatGPT 规范不默认勾选。
  */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -12,7 +13,7 @@ import { RadioGroup } from '@openai/apps-sdk-ui/components/RadioGroup';
 import { Textarea } from '@openai/apps-sdk-ui/components/Textarea';
 import { MAX_ANSWER_LENGTH, type QuestionAnswer } from '../../../api/conversations';
 import type { QuestionAnswerView, QuestionItemView, QuestionOptionView, QuestionView } from '../events/types';
-import { answerText, displayLabel, SKIPPED } from './questionText';
+import { answerText, displayLabel, SKIPPED, submittedLabel } from './questionText';
 
 interface Props {
   readonly question: QuestionView;
@@ -54,7 +55,8 @@ function filled(draft: Draft): boolean {
 function toAnswer(item: QuestionItemView, draft: Draft): QuestionAnswer {
   const custom = draft.custom.trim();
   // 单选题填了文字时 selected 必须为空（官方约定），选项与文字在界面上本就互斥，这里再兜一次
-  const selected = !item.multiSelect && custom ? [] : draft.selected;
+  const selected =
+    !item.multiSelect && custom ? [] : draft.selected.map((label) => submittedLabel(item.options, label));
   return custom ? { id: item.id, selected, custom } : { id: item.id, selected };
 }
 

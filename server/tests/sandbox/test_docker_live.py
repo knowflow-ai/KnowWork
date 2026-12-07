@@ -92,7 +92,7 @@ async def test_posture_root_by_default_with_the_added_back_capabilities(factory)
     assert marker.stdout.strip() == "yes"
     with pytest.raises(SandboxTooLarge):
         await sandbox.put_input(ws, sid, "big.bin", b"x" * 2048)
-    info = await module.engine.inspect_container(SandboxKey.of(ws, sid).name)
+    info = await module.backend.engine.inspect_container(SandboxKey.of(ws, sid).name)
     host = info["HostConfig"]
     assert host["Memory"] == host["MemorySwap"] == 256 * 1024 * 1024 and host["Init"] is True
     assert host["NetworkMode"] == "bridge" and info["Mounts"] == []
@@ -160,11 +160,11 @@ async def test_idle_sweep_deletes_container_and_next_use_recreates(factory):
     key = SandboxKey.of(ws, sid)
     module.sweeper._clock = lambda: time.time() + 4000  # 超过 1800 秒 TTL
     assert await module.sweeper.sweep() >= 1
-    assert await module.engine.inspect_container(key.name) is None
+    assert await module.backend.engine.inspect_container(key.name) is None
     again = await _sh(sandbox, ws, sid, "cat /workspace/k 2>/dev/null || echo gone")
     assert again.stdout.strip() == "gone" and recreated == [sid, sid]  # 工作区不保留，钩子负责重放附件
     await sandbox.destroy(ws, sid)
-    assert await module.engine.inspect_container(key.name) is None
+    assert await module.backend.engine.inspect_container(key.name) is None
 
 
 async def test_stopped_container_keeps_files_and_is_restarted(factory):

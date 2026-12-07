@@ -16,6 +16,16 @@ export interface SkillEnv {
   readonly name: string;
   readonly required: boolean;
   readonly description: string;
+  /** 技能作者写的允许发往的域名（出网代理只往这些域名代填，管理员可改） */
+  readonly hosts: readonly string[];
+  /** proxy：容器里只有占位符、出网代理代填；env：只能进环境变量（数据库密码这类），注入命令、输出打码 */
+  readonly inject: 'proxy' | 'env';
+}
+
+/** 保存环境变量：值（null 是清掉）与允许发往的域名（null 是清掉、回到作者写的）；没列出的不变 */
+export interface EnvChanges {
+  readonly values: Readonly<Record<string, string | null>>;
+  readonly hosts: Readonly<Record<string, readonly string[] | null>>;
 }
 
 export interface SkillFile {
@@ -71,6 +81,8 @@ export interface Skill {
   readonly updatedAt: string | null;
   /** 已经填了值的环境变量（只有名字，值只写不读） */
   readonly envFilled: readonly string[];
+  /** 管理员填的允许发往的域名（不是机密）：名字 → 域名 */
+  readonly envHosts: Readonly<Record<string, readonly string[]>>;
   /** 只有「我的技能」列表带：最近一次提交与没生效的原因 */
   readonly submission?: SkillSubmission | null;
   readonly inactive?: InactiveReason | null;
@@ -94,7 +106,13 @@ function parseManifest(value: unknown): SkillManifest | null {
     unlocks: strings(value.unlocks),
     env: listOf(value.env, (item) =>
       isRecord(item) && text(item.name)
-        ? { name: text(item.name)!, required: bool(item.required), description: str(item.description) ?? '' }
+        ? {
+            name: text(item.name)!,
+            required: bool(item.required),
+            description: str(item.description) ?? '',
+            hosts: strings(item.hosts),
+            inject: item.inject === 'env' ? ('env' as const) : ('proxy' as const),
+          }
         : undefined,
     ),
     files: listOf(value.files, (item) =>
@@ -147,6 +165,7 @@ export function parseSkill(value: unknown): Skill | undefined {
     published: parseManifest(value.published),
     updatedAt: text(value.updatedAt) ?? null,
     envFilled: strings(value.envFilled),
+    envHosts: hostsMap(value.envHosts),
     submission: parseSubmission(value.submission) ?? null,
     inactive: INACTIVE.find((r) => r === value.inactive) ?? null,
   };
@@ -213,14 +232,19 @@ export async function setSkillEnabled(skill: Skill, enabled: boolean): Promise<S
   );
 }
 
-/** 填或清技能的环境变量：名字 → 新值，null 是清掉，没列出的不变。返回的技能只带已填了哪些名字。 */
-export async function setSkillEnv(
-  skill: Skill,
-  values: Readonly<Record<string, string | null>>,
-): Promise<Skill> {
+/** 填或清技能的环境变量与允许发往的域名。返回的技能只带已填了哪些名字（值只写不读）与域名。 */
+export async function setSkillEnv(skill: Skill, changes: EnvChanges): Promise<Skill> {
   return required(
-    await request<unknown>(base(skill.scope, `/${seg(skill.id)}/env`), { method: 'PUT', body: { values } }),
+    await request<unknown>(base(skill.scope, `/${seg(skill.id)}/env`), {
+      method: 'PUT',
+      body: { values: changes.values, hosts: changes.hosts },
+    }),
   );
+}
+
+function hostsMap(value: unknown): Record<string, readonly string[]> {
+  if (!isRecord(value)) return {};
+  return Object.fromEntries(Object.entries(value).map(([name, hosts]) => [name, strings(hosts)]));
 }
 
 /** 技能声明为必填、还没填值的环境变量（看发布版本，没发布过看草稿）。 */

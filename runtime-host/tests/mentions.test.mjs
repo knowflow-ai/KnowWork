@@ -40,3 +40,17 @@ test('扩展登记的 @ 类型：带类型标识与类型名，写成「用户�
       /mentions\.(kind|label)/, JSON.stringify(bad))
   }
 })
+
+test('@ 的插件：写成「这一轮优先用这些插件」，带它的工具名；工具名格式不对拒收', () => {
+  const mentions = mentionsOf([
+    { type: 'plugin', id: 'pl_ledger', name: '报销台账', tools: ['ledger_add', 'ledger_list', 'ledger_add'] },
+    { type: 'plugin', id: 'pl_ui_only', name: '看板' },
+  ])
+  assert.deepEqual(mentions[0], { type: 'plugin', id: 'pl_ledger', name: '报销台账', tools: ['ledger_add', 'ledger_list'] })
+  assert.deepEqual(mentions[1].tools, [])
+  const [block] = mentionBlocks(mentions)
+  assert.match(block.text, /优先用这些插件：「报销台账」（工具：ledger_add、ledger_list）、「看板」/)
+  assert.ok(!block.text.includes('knowledge_search'), '不提知识检索的限定')
+  assert.throws(() => mentionsOf([{ type: 'plugin', id: 'p', name: '坏', tools: ['bad name'] }]), /工具名/)
+  assert.throws(() => mentionsOf([{ type: 'plugin', id: 'p', name: '坏', tools: 'ledger_add' }]), /工具名/)
+})

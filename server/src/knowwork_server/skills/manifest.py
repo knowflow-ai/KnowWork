@@ -38,11 +38,20 @@ _FALSE = {"false", "no", "off", "0"}
 FILE = "SKILL.md"
 
 
+HOST = re.compile(r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+MAX_HOSTS = 16
+INJECT_PROXY = "proxy"  # 容器里只放占位符，出网代理往绑定的域名代填（sandbox/egress/）
+INJECT_ENV = "env"  # 只能进环境变量（数据库密码、放在请求体里、要签名的），走后备：注入真值、输出打码
+
+
 @dataclass(frozen=True)
 class EnvSpec:
     name: str
     required: bool
     description: str
+    # 作者写的「只能发往哪些域名」（管理员可改）；空的由管理员填，都没填的凭据按后备处理
+    hosts: tuple[str, ...] = ()
+    inject: str = INJECT_PROXY
 
 
 @dataclass(frozen=True)
@@ -61,7 +70,8 @@ class SkillManifest:
         """可落库、可返回给前端的 JSON 形态（不含正文）。"""
         return {"name": self.name, "description": self.description, "version": self.version,
                 "allowedTools": list(self.allowed_tools), "completionTools": list(self.completion_tools),
-                "env": [{"name": e.name, "required": e.required, "description": e.description} for e in self.env],
+                "env": [{"name": e.name, "required": e.required, "description": e.description,
+                         "hosts": list(e.hosts), "inject": e.inject} for e in self.env],
                 "modelInvocable": self.model_invocable, "userInvocable": self.user_invocable}
 
 
@@ -97,20 +107,52 @@ def _take_env(front: list[str]) -> tuple[list[str], list[str] | None]:
     return front[:start] + front[stop:], [line[2:].strip() if line.startswith("- ") else line for line in block]
 
 
+def parse_hosts(text: str) -> tuple[str, ...]:
+    """逗号分隔的域名（可带 `*.` 通配，不带协议与端口），转小写；不合法抛 ValueError。管理员填的也走这里。"""
+    hosts = tuple(dict.fromkeys(part.strip().lower() for part in text.split(",") if part.strip()))
+    if not hosts or len(hosts) > MAX_HOSTS or not all(HOST.match(host) and len(host) <= 253 for host in hosts):
+        raise ValueError(f"域名要写成 api.example.com 或 *.example.com，逗号分隔，最多 {MAX_HOSTS} 个")
+    return hosts
+
+
+def _env_attributes(words: list[str], line: str) -> tuple[tuple[str, ...], str, int]:
+    """名字与标记之后打头的 `hosts=…`、`inject=env`；返回（域名、注入方式、用掉几个词）。"""
+    hosts: tuple[str, ...] = ()
+    inject = INJECT_PROXY
+    used = 0
+    for word in words:
+        key, sep, value = word.partition("=")
+        if not sep or key not in ("hosts", "inject"):
+            break
+        try:
+            if key == "hosts":
+                hosts = parse_hosts(value)
+            elif value != INJECT_ENV:
+                raise ValueError("inject 只能写 env")
+            else:
+                inject = INJECT_ENV
+        except ValueError as error:
+            raise _invalid("invalid_env", f"环境变量声明不合法：{line[:80]}（{error}）", "env") from None
+        used += 1
+    if hosts and inject == INJECT_ENV:
+        raise _invalid("invalid_env", f"只进环境变量的凭据不经代理，不用写 hosts：{line[:80]}", "env")
+    return hosts, inject, used
+
+
 def _env_specs(lines: list[str]) -> tuple[EnvSpec, ...]:
     specs: list[EnvSpec] = []
     for line in lines:
-        parts = line.split(None, 2)
-        marker = parts[1].lower() if len(parts) > 1 else ""
-        if marker in ("required", "optional"):
-            description = parts[2].strip() if len(parts) > 2 else ""
-        else:
-            description = line[len(parts[0]):].strip()
-        if not ENV_NAME.match(parts[0]) or len(description) > 200:
+        words = line.split()
+        marker = words[1].lower() if len(words) > 1 else ""
+        rest = words[2:] if marker in ("required", "optional") else words[1:]
+        hosts, inject, used = _env_attributes(rest, line)
+        description = " ".join(rest[used:])
+        if not ENV_NAME.match(words[0]) or len(description) > 200:
             raise _invalid("invalid_env", f"环境变量声明不合法：{line[:80]}", "env")
-        if parts[0] in RESERVED_ENV:
-            raise _invalid("env_reserved", f"环境变量 {parts[0]} 是沙箱自己要用的，技能不能声明", "env")
-        specs.append(EnvSpec(name=parts[0], required=marker == "required", description=description))
+        if words[0] in RESERVED_ENV:
+            raise _invalid("env_reserved", f"环境变量 {words[0]} 是沙箱自己要用的，技能不能声明", "env")
+        specs.append(EnvSpec(name=words[0], required=marker == "required", description=description,
+                             hosts=hosts, inject=inject))
     if len(specs) > MAX_ENV or len({s.name for s in specs}) != len(specs):
         raise _invalid("invalid_env", f"环境变量最多 {MAX_ENV} 个且不能重名", "env")
     return tuple(specs)

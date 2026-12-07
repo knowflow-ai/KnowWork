@@ -19,8 +19,8 @@ from dataclasses import dataclass
 from ..artifacts.service import ArtifactService
 from ..conversations.constants import DEVICE_SOURCE
 from ..conversations.models import Conversation
+from ..sandbox.container_sandbox import CONVERTIBLE
 from ..sandbox.contract import SandboxFileError, SandboxNotStarted, SessionSandbox
-from ..sandbox.docker_sandbox import CONVERTIBLE
 from ..sessionfiles.names import extension
 from ..workpath import INPUT, InvalidPath, WorkPath, parse
 from .preview import DEFAULT_LIMITS, PreviewLimits, PreviewService, PreviewUnsupported

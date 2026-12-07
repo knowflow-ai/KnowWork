@@ -16,6 +16,7 @@ const skill = (patch: Partial<Skill> = {}): Skill => ({
   published: null,
   updatedAt: null,
   envFilled: [],
+  envHosts: {},
   submission: null,
   inactive: null,
   ...patch,
@@ -47,7 +48,7 @@ describe('我的技能的状态', () => {
       completionTools: [],
       unlocks: [],
       files: [],
-      env: [{ name: 'REPORT_API_KEY', required: true, description: '' }],
+      env: [{ name: 'REPORT_API_KEY', required: true, description: '', hosts: [], inject: 'proxy' as const }],
     };
     expect(mySkillState(skill({ published })).note).toBe('还没填环境变量 REPORT_API_KEY，用到时会出错');
     expect(mySkillState(skill({ published, envFilled: ['REPORT_API_KEY'] }))).toEqual({ text: '已启用' });

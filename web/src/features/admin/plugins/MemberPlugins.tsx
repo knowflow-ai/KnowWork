@@ -103,7 +103,7 @@ export function MemberPlugins({
             {
               key: 'adopt',
               label: '转成空间插件',
-              confirm: `把「${p.name}」转成空间插件？转完默认启用、全体成员都能用，之后可以在「空间插件」里改启用方式和给谁用`,
+              confirm: `把「${pluginTitle(p, p.ui[0]?.title)}」转成空间插件？转完默认启用、全体成员都能用，之后可以在「空间插件」里改启用方式和给谁用`,
               disabled: adopt.pending,
               onClick: () => void adopt.run(p.id),
             },
@@ -113,7 +113,7 @@ export function MemberPlugins({
                   key: 'block',
                   label: '禁用',
                   danger: true,
-                  confirm: `禁用「${p.name}」？所有成员装的这个插件都不再生效`,
+                  confirm: `禁用「${pluginTitle(p, p.ui[0]?.title)}」？所有成员装的这个插件都不再生效`,
                   onClick: () => void block(p.name, true),
                 },
           ]}

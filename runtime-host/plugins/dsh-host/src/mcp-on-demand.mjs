@@ -2,21 +2,19 @@
  * MCP 工具按需加载：管理员给某个 MCP 服务开了「按需加载」，它的工具不随每次请求发给模型，系统提示里只列名字和描述的
  * 第一行，模型用 `mcp__<服务名>__load_tools` 把要用的加进自己的工具清单，工具多、描述长的服务因此不常驻上下文。
  *
- * 照官方 @deepseek-ai/dsh-mcp-client 0.2.3-alpha.2 的按需加载（`toolLoading: on-demand`；src/tool-loading.ts 的
- * McpToolLoader 与 src/server-context.ts 的目录段）：加载器的名字、说明与参数，目录段的名字、位置、标题与写法，
+ * 照官方 @deepseek-ai/dsh-mcp-client 0.2.3-alpha.3 的按需加载（`toolLoading: on-demand`；src/tool-loading.ts 的
+ * McpToolLoader）：加载器的名字、说明与参数，目录段的名字、位置、标题与写法，
  * 描述截到 160 字，加载结果与报错的文字，都照官方。官方的只管它自己连的 MCP 服务；我们的 MCP 连接与凭据在业务服务
  * （DSH 里不放密钥），工具经工具桥进来，所以在工具桥这边照它的形态做一份：哪些工具按需、属于哪个服务，由业务服务在
  * 工具清单里标（`onDemand.server`）。
  *
- * 和官方一样：加载的工具只注册进调用方 Agent 自己的作用域；子 Agent、宿主重启后恢复的会话开始时都没有已加载的工具；
+ * 和官方一样：加载的工具只给调用方 Agent；子 Agent、宿主重启后恢复的会话开始时都没有已加载的工具；
  * 服务自己叫 load_tools 的工具不列进目录、记一条警告。
  * 我们多的几条（工具桥本来的规矩）：被会话策略 deny 的、被技能认领的（等技能加载了再给，见 skill-unlock）不进目录；
- * 目录与加载器按这一步的回答方式筛（answer-mode），快速问答下没有可用的按需工具时加载器也不出现。
+ * 目录与加载器按这一步的回答方式筛（answer-mode 的收窄名单带上加载器：服务里有这种方式能用的工具才放行）。
  */
 
 import { truncateWithoutSplittingSurrogatePair } from '@deepseek-ai/dsh-output-retention'
-import { allowedInMode } from './answer-mode.mjs'
-import { resolveRootSession } from './state.mjs'
 
 /** 加载器在服务的 `mcp__<服务名>__` 命名空间里的原名（官方 LOADER_RAW_NAME） */
 export const LOADER_RAW_NAME = 'load_tools'
@@ -48,35 +46,18 @@ export function groupOnDemand(tools, log) {
 }
 
 /**
- * 给一个 Agent 挂上各个按需服务的加载器与目录段。
- * @param {object} agent 官方 Agent
- * @param {Map<string, object[]>} groups groupOnDemand 的结果（已去掉 deny 的与技能认领的）
- * @param {(agent: object, tool: object) => () => void} register 工具桥把一个业务工具注册进某个 Agent 的作用域（同一份定义、
- *   审批与回答方式条件），返回注销函数
+ * 一个按需服务的加载器（每段会话每个服务一份，由工具桥登记进提供方登记表 session-tools.mjs）。
+ * 和官方一样只给调用它的智能体加载：模型调了它，工具桥把这几个工具 offer 给这个智能体，下一步起看得到；子智能体、
+ * 宿主重启后恢复的会话开始时都没有已加载的工具。和官方不同的一点：官方把加载的工具注册进智能体自己那一层，我们由提供方
+ * 按智能体给（工具算继承来的），回答方式的收窄才管得到它们（切到快速问答时已加载的照样收掉）。
+ * @param {string} server
+ * @param {() => object[]} offered 这一步能加载的工具描述（已按回答方式筛过）
+ * @param {(agent: object, names: string[]) => { added: string[], present: string[] }} load 工具桥给这个智能体加上这几个
  */
-export function attachOnDemand(agent, groups, register) {
-  if (groups.size === 0) return
-  const root = resolveRootSession(agent.session)
-  const prompt = agent.ctx.systemPrompt
-  for (const [server, tools] of groups) {
-    const offered = () => tools.filter(tool => allowedInMode(root, tool))
-    const loader = loaderOf(server, offered, register)
-    agent.ctx.tools.register(loader, { when: () => offered().length > 0 })
-    prompt?.section({
-      name: `mcp:${server}:tools`,
-      order: prompt.getSectionOrder('MCP_SERVERS'),
-      interpolate: false,
-      text: () => catalogOf(server, offered()),
-    })
-  }
-}
-
-/** 一个服务的加载器：每个 Agent 各一份，记着这个 Agent 已经加载了哪些 */
-function loaderOf(server, offered, register) {
+export function loaderOf(server, offered, load) {
   const name = loaderNameOf(server)
-  /** @type {WeakMap<object, Set<string>>} Agent → 它已加载的工具名 */
-  const loads = new WeakMap()
   return {
+    environment: 'independent',  // 宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
     name,
     description: `Add tools from MCP server ${server} to your tool list. The system prompt lists them under "On-demand tools from MCP server ${server}".`,
     parameters: {
@@ -90,32 +71,39 @@ function loaderOf(server, offered, register) {
       if (agent === undefined) throw new Error(`${name} requires an agent`)
       const requested = Array.isArray(args?.tools) ? args.tools.map(String) : []
       if (requested.length === 0) throw new Error(`${name} requires at least one tool name`)
-      const available = new Map(offered().map(tool => [tool.name, tool]))
+      const available = new Set(offered().map(tool => tool.name))
       const unknown = requested.filter(tool => !available.has(tool))
       if (unknown.length > 0) {
         throw new Error(`MCP server ${server} does not offer ${unknown.map(tool => `"${tool}"`).join(', ')}; use names from its on-demand tool list`)
       }
-      let loaded = loads.get(agent)
-      if (loaded === undefined) {
-        loaded = new Set()
-        loads.set(agent, loaded)
-      }
-      const added = []
-      const present = []
-      for (const tool of new Set(requested)) {
-        if (loaded.has(tool)) {
-          present.push(tool)
-          continue
-        }
-        register(agent, available.get(tool))
-        loaded.add(tool)
-        added.push(tool)
-      }
+      const { added, present } = load(agent, [...new Set(requested)])
       return [
         ...added.length > 0 ? [`Loaded: ${added.join(', ')}.`] : [],
         ...present.length > 0 ? [`Already loaded: ${present.join(', ')}.`] : [],
       ].join('\n')
     },
+  }
+}
+
+/**
+ * 给一个智能体挂各个按需服务的目录段（官方位置 MCP_SERVERS、段名 mcp:<服务名>:tools）。官方 alpha.3 把目录放进加载器的
+ * `guidance`，但按智能体提供的工具官方不替我们渲染 guidance（同官方网页搜索、计划模式，由提供方自己按登记表算），
+ * 所以照旧注册段落：加载器对这个智能体可见（没被回答方式收掉）才出目录。
+ * @param {object} agent
+ * @param {Map<string, object[]>} groups 服务名 → 它的按需工具描述
+ * @param {(server: string) => object[]} offeredOf 这一步能加载的（已按回答方式筛过）
+ * @param {(name: string) => boolean} visible 名字对这个智能体是否可见
+ */
+export function attachCatalogs(agent, groups, offeredOf, visible) {
+  const prompt = agent.ctx.systemPrompt
+  if (prompt === undefined) return
+  for (const server of groups.keys()) {
+    prompt.section({
+      name: `mcp:${server}:tools`,
+      order: prompt.getSectionOrder('MCP_SERVERS'),
+      interpolate: false,
+      text: () => (visible(loaderNameOf(server)) ? catalogOf(server, offeredOf(server)) : ''),
+    })
   }
 }
 

@@ -57,6 +57,19 @@ function workspaceAlias(path, cwd) {
   return session === undefined ? path : hostMount(session.sessionId).at(relative)
 }
 
+/** 整份写之前的核对（writeText、writeBytes 共用）：目标要是普通文件或不存在，expected 的版本条件照官方 */
+function checkWritable(target, existing, expected) {
+  if (existing !== undefined && existing.kind !== 'f') {
+    throw new FsError(`cannot write "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
+  }
+  if (expected?.kind === 'replaceIfVersion') {
+    if (existing === undefined) throw new FsError(`cannot write "${target.displayPath}": file no longer exists`, 'FS_STALE_VERSION')
+    if (existing.version !== expected.version) throw new FsError(`cannot write "${target.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
+  } else if (expected?.kind === 'createIfAbsent' && existing !== undefined) {
+    throw new FsError(`cannot overwrite existing "${target.displayPath}" without reading it first`, 'FS_NOT_OBSERVED')
+  }
+}
+
 export default class RemoteFileSystem extends FileSystem {
   locks = new Map()
 
@@ -237,30 +250,24 @@ export default class RemoteFileSystem extends FileSystem {
   }
 
   /**
-   * 按字节整份写（官方文件服务的合同只有 writeText）：技能的附带文件里有模板、图片，要原样写进会话容器（skill-files.mjs）。
-   * 不核对版本，目标是普通文件或不存在都直接覆盖；业务服务那边顺带建出上级目录。
+   * 按字节整份写（官方 DSH 0.2.3-alpha.3 的文件服务新增 writeBytes，同官方本机与 SSH 执行环境的语义）：原样写进会话容器，
+   * 不解码、不改换行、没有差异基线；expected 同 writeText（replaceIfVersion 核对版本，createIfAbsent 不覆盖没读过的文件）。
+   * 技能的附带文件（模板、图片）也走它（skill-files.mjs）。业务服务那边顺带建出上级目录。
    */
-  async writeBytes(target, bytes, signal) {
+  async writeBytes(target, data, expected, signal) {
     return this.withLock(String(target.targetKey), async () => {
+      const existing = await this.probe(target, 'write', signal)
+      checkWritable(target, existing, expected)
       throwIfAborted(signal, 'write')
-      const data = Buffer.from(bytes).toString('base64')
-      const { stat } = await this.call('write', target, { data }, 'write', signal)
-      return FsVersion(stat?.version ?? `missing:${target.targetKey}`)
+      const { stat } = await this.call('write', target, { data: Buffer.from(data).toString('base64') }, 'write', signal)
+      return { operation: existing === undefined ? 'create' : 'update', version: FsVersion(stat?.version ?? `missing:${target.targetKey}`) }
     })
   }
 
   async writeText(target, content, expected, signal) {
     return this.withLock(String(target.targetKey), async () => {
       const existing = await this.probe(target, 'write', signal)
-      if (existing !== undefined && existing.kind !== 'f') {
-        throw new FsError(`cannot write "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
-      }
-      if (expected?.kind === 'replaceIfVersion') {
-        if (existing === undefined) throw new FsError(`cannot write "${target.displayPath}": file no longer exists`, 'FS_STALE_VERSION')
-        if (existing.version !== expected.version) throw new FsError(`cannot write "${target.displayPath}": file changed since it was read`, 'FS_STALE_VERSION')
-      } else if (expected?.kind === 'createIfAbsent' && existing !== undefined) {
-        throw new FsError(`cannot overwrite existing "${target.displayPath}" without reading it first`, 'FS_NOT_OBSERVED')
-      }
+      checkWritable(target, existing, expected)
       let before = null
       if (existing !== undefined && existing.size < DIFF_BASIS_MAX_BYTES) {
         before = await this.readText(target, signal).then(normalizeLineEndings, () => null)

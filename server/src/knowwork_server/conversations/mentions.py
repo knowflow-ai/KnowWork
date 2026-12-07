@@ -6,6 +6,8 @@
 名字只用来显示和告诉模型，限定检索只认 id，名字被改了也越不过权限。
 MCP 服务只是「这一轮优先用它的工具」的提示，不改本轮选择：工具给不给模型、能不能调
 仍由授权与连接决定，@ 不代表授权。id 是服务标识（工具名前缀 mcp__<标识>__ 里那段）。
+插件同 MCP 服务，是「这一轮优先用它的工具」的提示；id 是插件安装编号，名字与工具名发消息时由会话服务按插件记录换上
+（service.py 的 _with_plugins，对这个人在这种对话里不生效的拒收）。有界面的插件 @ 时页面还会打开它的界面。
 """
 
 import re
@@ -17,11 +19,12 @@ from ..kernel.contract import MENTION_KIND_PATTERN, TurnMention
 from ..profile.snapshot import MAX_SELECTED, PinnedScope, TurnSelection
 
 MAX_MENTIONS = 30
-MentionType = Literal["knowledge_base", "folder", "document", "tag", "mcp", "skill", "extension"]
+MentionType = Literal["knowledge_base", "folder", "document", "tag", "mcp", "skill", "plugin", "extension"]
 BASE_ID = r"^[A-Za-z0-9_-]{1,64}\.[A-Za-z0-9_-]{1,64}$"
 SKILL_NAME = r"^[a-z0-9]+(?:-[a-z0-9]+)*$"  # 与 DSH 官方 isSkillName 相同，/名字 手势才认得
 MCP_SERVER = r"^(ent_)?[a-z][a-z0-9-]{0,23}$"  # 与 tools/mcp/naming.SERVER_NAME_PATTERN 一致，企业 MCP 多 ent_ 前缀（会话层不引用工具模块）
 BaseId = Annotated[str, Field(pattern=BASE_ID)]
+PLUGIN_ID = r"^pi_[0-9a-f]{32}$"  # 插件安装编号（plugins/uploads.py 建的）
 
 
 class Mention(BaseModel):
@@ -51,6 +54,8 @@ class Mention(BaseModel):
             raise ValueError("技能名格式不对")
         if self.type == "mcp" and not re.fullmatch(MCP_SERVER, self.id):
             raise ValueError("MCP 服务标识格式不对")
+        if self.type == "plugin" and not re.fullmatch(PLUGIN_ID, self.id):
+            raise ValueError("插件编号格式不对")
         if (self.type == "extension") != (self.kind is not None):
             raise ValueError("扩展的 @ 要带 kind，别的不带")
         return self

@@ -231,6 +231,13 @@ class EventPump:
         with contextlib.suppress(asyncio.CancelledError):
             await stream.task
 
+    async def settle(self, conversation_id: str) -> None:
+        """停掉这段对话的泵并等写库缓冲刷完：之后库里就是泵收到的全部，下次 ensure 从库里重新恢复位置。
+        宿主的会话日志从库里写回前用（host_log.py）：不然泵已收下、还没落库的几条（宿主停前刚出的，例如异步起的标题）
+        不在写回的日志里，新宿主从更小的序号接着编，泵却以为那几个序号已经读过，把新宿主的事件当重复丢掉。"""
+        await self.stop(conversation_id)
+        await self._writer.flush()
+
     async def close(self) -> None:
         tasks = [s.task for s in self._streams.values() if s.task is not None and not s.task.done()]
         for task in tasks:

@@ -3,7 +3,7 @@ import { screen, waitFor } from '@testing-library/react';
 import userEvent from '../../../test/user';
 import { renderWithApp } from '../../../test/render';
 import { QuestionCard } from './QuestionCard';
-import { answerText, displayLabel } from './questionText';
+import { answerText, displayLabel, submittedLabel } from './questionText';
 import { TodoList } from './TodoList';
 import type { QuestionItemView, QuestionView } from '../events/types';
 
@@ -31,7 +31,7 @@ function pending(questions: readonly QuestionItemView[], patch: Partial<Question
 const submitButton = () => screen.getByRole('button', { name: /提交回答/ });
 
 describe('QuestionCard', () => {
-  it('单选：推荐选项显示「推荐」标记，选了才能提交，提交的是原标签', async () => {
+  it('单选：推荐选项显示「推荐」标记，选了才能提交，提交的是去掉推荐标记的标签', async () => {
     const onAnswer = vi.fn(async () => true);
     renderWithApp(<QuestionCard question={pending([FORMAT])} onAnswer={onAnswer} />);
     expect(screen.getByRole('region', { name: '需要你回答的问题' })).toBeInTheDocument();
@@ -42,9 +42,7 @@ describe('QuestionCard', () => {
     expect(submitButton()).toBeDisabled();
     await userEvent.click(screen.getByRole('radio', { name: /Excel/ }));
     await userEvent.click(submitButton());
-    await waitFor(() =>
-      expect(onAnswer).toHaveBeenCalledWith([{ id: 'fmt', selected: ['Excel (Recommended)'] }]),
-    );
+    await waitFor(() => expect(onAnswer).toHaveBeenCalledWith([{ id: 'fmt', selected: ['Excel'] }]));
   });
 
   it('单选填了文字就以文字为准：选项被清掉，再选选项则清掉文字', async () => {
@@ -137,6 +135,19 @@ describe('QuestionCard', () => {
     expect(displayLabel('PDF')).toEqual({ text: 'PDF', recommended: false });
     expect(answerText({ id: 'x', selected: ['甲 (Recommended)', '乙'], custom: '丙' })).toBe('甲、乙、丙');
     expect(answerText(undefined)).toBe('');
+  });
+
+  it('提交的值照官方：去掉推荐标记；去掉后和别的选项重名、或去掉后什么都不剩时用原标签', () => {
+    const options = [
+      { label: 'Excel (Recommended)' },
+      { label: 'PDF（推荐）' },
+      { label: 'PDF' },
+      { label: '(Recommended)' },
+    ];
+    expect(submittedLabel(options, 'Excel (Recommended)')).toBe('Excel');
+    expect(submittedLabel(options, 'PDF（推荐）')).toBe('PDF（推荐）');
+    expect(submittedLabel(options, 'PDF')).toBe('PDF');
+    expect(submittedLabel(options, '(Recommended)')).toBe('(Recommended)');
   });
 });
 

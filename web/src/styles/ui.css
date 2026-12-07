@@ -1260,13 +1260,16 @@
   outline-offset: -2px;
 }
 
-/* 标题：类型图标加名字，末尾 16 像素总是渐隐（不量长度）；关闭按钮出现时让出最后 14 像素 */
+/* 标题：类型图标加名字，末尾 16 像素总是渐隐（不量长度）；关闭按钮出现时让出最后 14 像素。
+   末尾先留 30 像素空白，渐隐与关闭按钮都落在这段里：放得下的名字一个字都不挡（原来标签贴着文字宽，最后一个字总被渐隐
+   吃掉，「报销台账」只剩「报销台」）；放不下的，超出的部分照旧在这段里渐隐 */
 .kw-doc-tab-title {
   display: flex;
   flex: 1 1 auto;
   gap: 5px;
   align-items: center;
   min-width: 0;
+  padding-right: 30px;
   overflow: hidden;
   line-height: 1.4;
   mask-image: linear-gradient(to right, black calc(100% - 16px), transparent);

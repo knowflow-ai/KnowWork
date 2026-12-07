@@ -482,10 +482,13 @@ describe('技能的环境变量', () => {
     await userEvent.click(within(drawer).getByRole('button', { name: '填写环境变量' }));
     const dialog = await screen.findByRole('dialog', { name: /的环境变量/ });
     await userEvent.type(within(dialog).getByLabelText('REPORT_API_KEY'), 'sk-live-123456');
+    // 允许发往的域名：填了就由出网代理代填，凭据不进沙箱
+    await userEvent.type(within(dialog).getByLabelText('REPORT_API_KEY 允许发往'), 'API.report.example.com');
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
     await waitFor(() =>
       expect(calls.find('PUT', `${B}/skills/sk_1/env`)[0]?.body).toEqual({
         values: { REPORT_API_KEY: 'sk-live-123456' },
+        hosts: { REPORT_API_KEY: ['api.report.example.com'] },
       }),
     );
   });

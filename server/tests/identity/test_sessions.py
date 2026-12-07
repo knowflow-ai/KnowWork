@@ -160,3 +160,22 @@ async def test_password_rehash_and_policy(identity):
         await identity.users.create_user(email="BOB@example.com", name="Bob2", password=PASSWORD)
     assert (await identity.users.find_by_email("Bob@Example.com")).name == "Bob"
     assert await identity.users.get("missing") is None
+
+
+async def test_ip_limit_counts_the_address_the_gateway_saw(sessionmaker, clock, alice):
+    """按 IP 的限次用网关转来的 X-Real-IP（真正连网关的地址），不用连业务服务的地址：后者是网关，全公司都一样，
+    一共错满限次所有人都登不进去"""
+    identity = build_identity(sessionmaker, IdentityConfig(public_base_url=BASE_URL, login_max_failures_per_ip=3),
+                              clock=clock)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=make_app(identity, set())),
+                                 base_url=BASE_URL) as http:
+        for n in range(3):
+            response = await http.post("/api/auth/login", json={"email": f"nobody{n}@example.com", "password": "x" * 12},
+                                       headers={"x-real-ip": "203.0.113.1"})
+            assert response.status_code == 401
+        elsewhere = await http.post("/api/auth/login", json={"email": "alice@example.com", "password": PASSWORD},
+                                    headers={"x-real-ip": "203.0.113.2"})
+        assert elsewhere.status_code == 200, "别的电脑上的人被连累锁住了"
+        same = await http.post("/api/auth/login", json={"email": "alice@example.com", "password": PASSWORD},
+                               headers={"x-real-ip": "203.0.113.1"})
+        assert same.status_code == 429

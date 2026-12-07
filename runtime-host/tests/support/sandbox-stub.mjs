@@ -45,7 +45,36 @@ function sshEndpoints(containers, sessionsByToken, requests) {
   return { identity, upgrade }
 }
 
-export async function startSandboxStub({ sessionsByToken, ssh }) {
+/**
+ * 官方执行环境的守护进程管道（同业务服务的 environment_pipe）：没给 environment 时同不提供执行环境的部署（镜像旧、关了开关），收下连接后以 4409
+ * 关掉（宿主据此只走老路）；给了 environment.containers（会话 → 容器名）就 `docker exec -i` 起守护进程、原样转发字节。
+ * environment.daemon 是起守护进程的命令（默认用沙箱镜像里的 node 与 /opt/dsh-environment/daemon.js）。
+ * environment.refuse 设了关闭码时，新连接收下后以它关掉（模拟业务服务的连接数满了：1011）；environment.sockets 是开着的管道，
+ * 测试可以把它们关掉（模拟业务服务重启）。请求记录的 body.digest 是宿主带来的守护进程摘要。
+ */
+function environmentEndpoint(environment, sessionsByToken, requests) {
+  const wss = new WebSocketServer({ noServer: true })
+  return (req, socket, head) => {
+    const session = sessionsByToken[(req.headers.authorization ?? '').replace(/^Bearer /, '')]
+    requests.push({ operation: 'environment', session, body: { digest: req.headers['x-knowwork-environment-digest'] } })
+    wss.handleUpgrade(req, socket, head, ws => {
+      if (session === undefined) return ws.close(4401)
+      if (environment?.containers?.[session] === undefined) return ws.close(4409)
+      if (environment.refuse !== undefined) return ws.close(environment.refuse)
+      environment.sockets?.add(ws)
+      ws.on('close', () => environment.sockets?.delete(ws))
+      const daemon = environment.daemon ?? ['node', '/opt/dsh-environment/daemon.js']
+      const child = spawn('docker', ['exec', '-i', '-w', '/workspace', environment.containers[session], ...daemon,
+        'serve', '--stdio'], { stdio: ['pipe', 'pipe', 'ignore'] })
+      child.stdout.on('data', chunk => ws.send(chunk))
+      child.on('exit', () => ws.close())
+      ws.on('message', data => child.stdin.write(data))
+      ws.on('close', () => child.stdin.end())
+    })
+  }
+}
+
+export async function startSandboxStub({ sessionsByToken, ssh, environment }) {
   const workspaces = new Map()
   const requests = []
   const workspaceOf = sessionId => {
@@ -132,7 +161,12 @@ export async function startSandboxStub({ sessionsByToken, ssh }) {
       reply(error.status ?? 404, { error: { code: error.code ?? 'not_found', message: String(error.message) } })
     }
   })
-  if (streaming !== undefined) server.on('upgrade', streaming.upgrade)
+  const environmentPipe = environmentEndpoint(environment, sessionsByToken, requests)
+  server.on('upgrade', (req, socket, head) => {
+    if (req.url?.endsWith('/environment')) return environmentPipe(req, socket, head)
+    if (streaming !== undefined) return streaming.upgrade(req, socket, head)
+    socket.destroy()
+  })
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   return {
     baseUrl: `http://127.0.0.1:${server.address().port}/internal/extensions/sandbox`,

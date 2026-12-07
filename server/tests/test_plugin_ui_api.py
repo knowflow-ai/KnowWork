@@ -103,6 +103,7 @@ async def test_list_and_fetch_plugin_uis(env):
     assert listed["onDevice"] is False and "available" not in listed
     [plugin] = listed["plugins"]
     assert (plugin["id"], plugin["name"], plugin["tools"]) == (plugin_id, "@kw-demo/desk", ["desk_status", "desk_confirm"])
+    assert len(plugin["digest"]) == 64, "带上包的摘要：页面按它缓存界面源码，同名装回去版本号不变也能换上新的"
     assert plugin["ui"] == [{"id": "desk", "title": "审查台", "app": "ui/desk.jsx", "placement": "panel"}]
     device = (await http.get(f"/api/workspaces/{ws}/conversations/c_device/plugin-uis", headers={"x-user": "alice"})).json()
     assert device["onDevice"] is True and device["plugins"], "本机对话照本机的生效插件列"

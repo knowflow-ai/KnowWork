@@ -55,6 +55,8 @@ function toolsOf(value, field, name) {
  * @property {string} scope
  * @property {boolean} resources 除了 SKILL.md 还有附带文件，加载时落到执行环境
  * @property {boolean} scripts 带脚本，加载时在正文末尾追加「脚本的环境」
+ * @property {boolean} envFallback 填了值的凭据里有只能进环境变量的
+ * @property {boolean} envProxied 填了值的凭据里有出网代理代填的
  */
 
 /** @returns {CatalogSkill} */
@@ -79,6 +81,10 @@ function skillOf(raw) {
     // 旧的业务服务不给这两项：当作只有说明
     resources: raw.resources === true,
     scripts: raw.scripts === true,
+    // 凭据的交法（session-environment.mjs）：有只能进环境变量的，这段会话切回老路；
+    // 有出网代理代填的，加载后让官方执行环境的守护进程重连、拿到最新的占位符（session-environment.mjs）
+    envFallback: raw.envFallback === true,
+    envProxied: raw.envProxied === true,
   })
 }
 

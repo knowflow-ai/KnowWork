@@ -21,7 +21,10 @@ import type { CallToolResult } from './bridge';
 import { PLUGIN_RUNTIME_BUILT } from './runtime';
 
 export interface PluginSurface {
+  /** 带界面的插件（打开、回答下方的提示、右侧标签都按它） */
   readonly plugins: readonly PluginWithUi[];
+  /** 输入框 @ 里列的：这段对话里生效的全部插件，没界面的也在（@ 了这一问优先用它的工具） */
+  readonly mentionable?: readonly PluginWithUi[];
   /** 刚装好、执行的一方还没换上的插件（编号）：不在 plugins 里，回答下方写「正在装上」 */
   readonly waiting?: readonly string[];
   /** 打开一个右侧标签类的界面（对话页给，见 useFileLinks 的 openPlugin）：回答下方的「打开」、输入框「+」里的插件用 */
@@ -49,10 +52,13 @@ export const pluginUisKey = (conversationId: string) =>
 /** 有插件等执行的一方换上时，隔多久再问一次（桌面端这一轮跑完一秒内开始重启，起来要几秒） */
 const READY_POLL_MS = 1_500;
 
-/** 界面的源码：同一个插件版本不会变 */
+/** 同一份包（摘要）的界面源码不会变；没有摘要时按版本号认 */
+export const pluginBuildOf = (plugin: PluginWithUi) => plugin.digest ?? plugin.version;
+
+/** 界面的源码：按包的摘要缓存（创造模式里同名装回去时版本号常常不变，按版本号认会一直用旧代码，要刷新整页才更新） */
 export function usePluginApp(plugin: PluginWithUi, uiId: string) {
   return useQuery({
-    queryKey: ['plugin-app', plugin.id, plugin.version, uiId],
+    queryKey: ['plugin-app', plugin.id, pluginBuildOf(plugin), uiId],
     queryFn: () => getPluginApp(plugin.id, uiId),
     staleTime: Infinity,
   });
@@ -91,10 +97,9 @@ export function usePluginSurface(
     enabled,
     staleTime: 60_000,
   });
-  const listed = useMemo(
-    () => (listing.data?.plugins ?? []).filter((plugin) => plugin.ui.length > 0),
-    [listing.data],
-  );
+  // 清单里有没界面的插件（给输入框 @ 用）；打开、提示、标签只看带界面的
+  const all = useMemo(() => listing.data?.plugins ?? [], [listing.data]);
+  const listed = useMemo(() => all.filter((plugin) => plugin.ui.length > 0), [all]);
   // 执行的一方装着哪些（只有新插件要过一会儿才换上的来源给）；还不知道时按都装着算
   const pluginsReady = actions.pluginsReady;
   const waitingOf = (loaded: readonly string[] | undefined) =>
@@ -110,6 +115,7 @@ export function usePluginSurface(
   const waitingKey = waitingOf(ready.data).join('\n');
   const waiting = useMemo(() => (waitingKey ? waitingKey.split('\n') : []), [waitingKey]);
   const plugins = useMemo(() => listed.filter((plugin) => !waiting.includes(plugin.id)), [listed, waiting]);
+  const mentionable = useMemo(() => all.filter((plugin) => !waiting.includes(plugin.id)), [all, waiting]);
   const callTool = useCallback(
     async (plugin: PluginWithUi, tool: string, args: Readonly<Record<string, unknown>>) => {
       if (!pluginTool) throw new Error('这里不能用插件界面');
@@ -145,16 +151,17 @@ export function usePluginSurface(
   const finished = useMemo(() => JSON.parse(counted) as Record<string, number>, [counted]);
   return useMemo(
     () =>
-      enabled && (plugins.length > 0 || waiting.length > 0)
+      enabled && (mentionable.length > 0 || waiting.length > 0)
         ? {
             plugins,
+            mentionable,
             ...(waiting.length > 0 ? { waiting } : {}),
             callTool,
             finished,
             ...(sendMessage ? { sendMessage } : {}),
           }
         : undefined,
-    [enabled, plugins, waiting, callTool, finished, sendMessage],
+    [enabled, plugins, mentionable, waiting, callTool, finished, sendMessage],
   );
 }
 

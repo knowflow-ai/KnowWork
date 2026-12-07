@@ -27,6 +27,7 @@ import { hostMount } from './workpath.mjs'
 import { EPOCH, LIVE_SOURCE, ROOT_SOURCE, childIdOfKey, childSessionsOf, deliver, dropSession, getSession, mergeByTime, publish, publishLive, resolveRootSession, sourceOf } from './state.mjs'
 import { createIdleTracker, idleMsOf, releasable, sweepMsOf } from './idle-sessions.mjs'
 import { bundledCandidates } from './bundled-skills.mjs'
+import { readLog, restoreLog } from './session-log-restore.mjs'
 
 import { deploymentTimeZone } from './message-source.mjs'
 import { liveFrame } from './live-frame.mjs'
@@ -247,11 +248,31 @@ export function apply(ctx, config) {
       if (preset !== undefined) presetOfSession.set(sessionId, preset)
       state.agent = handle.agent
       idle.touch(sessionId)
-      return { sessionId, status: handle.agent.status, epoch: EPOCH }
+      // 官方会话头（宿主日志的第一行）：业务服务存一份，宿主日志没了时随事件写回（PUT .../log）
+      return { sessionId, status: handle.agent.status, epoch: EPOCH, header: handle.agent.session.header }
     } catch (error) {
       dropSession(state)
       log.warn('open session %s failed: %s', sessionId, error instanceof Error ? error.stack : String(error))
       throw new HttpError(400, 'session_open_failed', '会话打开失败，详情见宿主日志')
+    } finally {
+      opening.delete(sessionId)
+    }
+  }
+
+  /** 写回会话日志（session-log-restore.mjs）：会话打开着、正在开或正在释放时拒绝；写的过程中算「正在打开」，挡住同时来的打开 */
+  async function restoreSessionLog(sessionId, req) {
+    if (shuttingDown) throw new HttpError(503, 'shutting_down', '宿主正在关闭')
+    if (handles.has(sessionId) || opening.has(sessionId) || closing.has(sessionId) || getSession(sessionId) !== undefined) {
+      throw new HttpError(409, 'session_busy', `会话已打开、正在打开或正在释放：${sessionId}`)
+    }
+    const persistence = ctx.get('sessionPersistence')
+    if (persistence === undefined) throw new HttpError(501, 'restore_unsupported', '这个宿主没有会话持久化服务')
+    const task = readLog(req).then(log => restoreLog(persistence, sessionId, log))
+    opening.set(sessionId, task)
+    try {
+      const restored = await task
+      log.info('session %s log restored from the business server: %d events', sessionId, restored.events)
+      return restored
     } finally {
       opening.delete(sessionId)
     }
@@ -436,8 +457,8 @@ export function apply(ctx, config) {
    * 工具是全局登记处里此刻看得到的名字（官方登记处不记是谁登记的，业务服务拿不带插件的宿主当基线比出新增的）。
    */
   async function pluginInventory() {
-    const { entries } = await readPluginInventory(ctx)
-    const tools = ctx.get('tools')?.definitions().map(definition => definition.name) ?? []
+    const { entries } = await readPluginInventory(ctx, (specifier, parentURL) => ctx.get('pluginPackages')?.metaOf(specifier, parentURL))
+    const tools = ctx.get('tools')?.getAll().map(definition => definition.name) ?? []
     return {
       entries: entries.map(({ entryId, moduleName, enabled, fiberPhase, diagnostic }) =>
         ({ entryId, moduleName, enabled, fiberPhase, ...diagnostic === undefined ? {} : { diagnostic } })),
@@ -478,6 +499,7 @@ export function apply(ctx, config) {
     }
 
     if (req.method === 'DELETE' && action === undefined) return send(res, 200, await dispose(sessionId))
+    if (req.method === 'PUT' && action === 'log') return send(res, 201, await restoreSessionLog(sessionId, req))
     if (req.method === 'GET' && action === undefined) return send(res, 200, { sessionId, status: liveAgent(sessionId).status })
     if (req.method === 'POST' && action === 'messages') return send(res, 202, sendMessage(sessionId, await readJson(req)))
     if (req.method === 'POST' && action === 'cancel') return send(res, 200, await cancel(sessionId))

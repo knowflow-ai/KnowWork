@@ -24,8 +24,7 @@ import {
   type ReactNode,
 } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { Menu } from '@openai/apps-sdk-ui/components/Menu';
-import { ArrowUp, AtSign, Plugin, PlusComposer, StopSm } from '@openai/apps-sdk-ui/components/Icon';
+import { ArrowUp, AtSign, PlusComposer, StopSm } from '@openai/apps-sdk-ui/components/Icon';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
 import { validateMessage, type AnswerMode, type SendMode } from '../../../api/conversations';
 import { useComposerInbox } from '../editRequest';
@@ -59,8 +58,7 @@ import {
   type MentionScope,
 } from '../mentions/useMentionMenu';
 import { AnswerModeSelect, type PresetChoice } from './AnswerModeSelect';
-import type { PluginUi, PluginWithUi } from '../../../api/pluginUis';
-import { pluginTitle } from '../../plugin-ui/surface';
+import type { PluginWithUi } from '../../../api/pluginUis';
 import type { PluginTarget } from '../hooks/fileTabs';
 import { ModelSelect } from './ModelSelect';
 import { AttachmentChips } from './AttachmentChips';
@@ -128,11 +126,14 @@ export interface ComposerDraft {
 }
 
 /**
- * 「+」里列的插件界面。对话页给这段对话的（plugin-ui/surface.ts 的 PluginSurface）；新对话页给自己能在云端打开的
- * （plugins/newChatMenu.ts），选了先建对话，所以打开时把输入框此刻的草稿一起交出去，带进新建的对话
+ * 输入框 @ 里列的插件（「+」只管添加文件，界面规范第 11 条）。对话页给这段对话的（plugin-ui/surface.ts 的 PluginSurface）；
+ * 新对话页给自己能在云端用的（plugins/newChatMenu.ts）。没界面的 @ 了这一问优先用它的工具；有界面的同时打开界面，
+ * 新对话页选了先建对话，所以打开时把输入框此刻的草稿（含刚 @ 的插件）一起交出去，带进新建的对话
  */
 export interface PluginMenu {
   readonly plugins: readonly PluginWithUi[];
+  /** @ 里列的（含没界面的插件）；不给就列 plugins */
+  readonly mentionable?: readonly PluginWithUi[];
   readonly open?: (target: PluginTarget, draft: ComposerDraft) => void;
 }
 
@@ -223,56 +224,8 @@ function useAutoHeight(value: string) {
   return ref;
 }
 
-type PanelEntry = { readonly plugin: PluginWithUi; readonly ui: PluginUi };
-
 /** 拖进来、选中的一批文件写成的 @路径；skipped 是写不成的 */
 type MentionBatch = { readonly mentions: readonly string[]; readonly skipped: readonly string[] };
-
-/**
- * 有插件界面时的「+」：添加文件（这里加不了文件时写原因、点不了），下面列出插件的右侧界面，点了打开。
- */
-function PlusMenu({
-  disabled,
-  files,
-  onFiles,
-  onOpen,
-  panels,
-}: {
-  readonly disabled?: boolean;
-  readonly files: string | null;
-  readonly onFiles: () => void;
-  readonly onOpen: (target: PluginTarget) => void;
-  readonly panels: readonly PanelEntry[];
-}) {
-  return (
-    <Menu>
-      <Menu.Trigger>
-        <Button color="secondary" variant="ghost" uniform aria-label="添加文件或打开插件" disabled={disabled}>
-          <PlusComposer />
-        </Button>
-      </Menu.Trigger>
-      <Menu.Content align="start" minWidth={220}>
-        <Menu.Item disabled={files !== null} onSelect={onFiles}>
-          {files ?? '添加文件'}
-        </Menu.Item>
-        <Menu.Separator />
-        {panels.map(({ plugin, ui }) => (
-          <Menu.Item key={`${plugin.id}:${ui.id}`} onSelect={() => onOpen({ plugin: plugin.id, ui: ui.id })}>
-            {/* 和添加文件分开：插件的图标（侧栏的「插件」、右侧标签同一个） */}
-            <Plugin />
-            <span className="kw-plugin-menu-item">
-              <span>{ui.title}</span>
-              {/* 副标题是插件作者写的标题；没写或和界面同名时不显示 */}
-              {pluginTitle(plugin, undefined, true) && pluginTitle(plugin) !== ui.title ? (
-                <span className="kw-plugin-menu-hint">{pluginTitle(plugin)}</span>
-              ) : null}
-            </span>
-          </Menu.Item>
-        ))}
-      </Menu.Content>
-    </Menu>
-  );
-}
 
 export function Composer({
   running,
@@ -363,10 +316,6 @@ export function Composer({
       ? null
       : suggestMode(scoped, offered.extensions, effectiveAnswerMode(chosen, modes), modes);
   const picker = useRef<HTMLInputElement>(null);
-  // 「+」里列的插件界面：都在右侧标签里打开
-  const panels = (plugins?.open ? plugins.plugins : []).flatMap((plugin) =>
-    plugin.ui.map((ui) => ({ plugin, ui })),
-  );
   const input = useAutoHeight(value);
   const found = canMention ? activeTrigger(value, caret) : null;
   const trigger = found && found.start !== dismissed ? found : null;
@@ -393,13 +342,17 @@ export function Composer({
   };
   const menu = useMentionMenu(
     trigger,
-    (mention) => {
+    (mention, open) => {
       if (!trigger) return;
-      setMentions((current) =>
-        current.some((m) => mentionKey(m) === mentionKey(mention)) ? current : [...current, mention],
-      );
-      setValue(withoutTrigger(value, trigger, caret));
+      const picked = mentions.some((m) => mentionKey(m) === mentionKey(mention))
+        ? mentions
+        : [...mentions, mention];
+      const text = withoutTrigger(value, trigger, caret);
+      setMentions(picked);
+      setValue(text);
       placeCaret(trigger.start);
+      // 有界面的插件：同时在右边打开（新对话页先建对话，草稿连同刚 @ 的插件一起带过去）
+      if (open && plugins?.open) plugins.open(open, { text, attachments: draft.items, mentions: picked });
     },
     () => setDismissed(found?.start ?? null),
     !quick,
@@ -414,6 +367,7 @@ export function Composer({
         placeCaret(trigger.start + text.length);
       },
     },
+    plugins?.mentionable ?? plugins?.plugins,
   );
   /** 一行 / 命令：交给执行的一方，不发给模型；结果由对话里的命令气泡显示。keep 是执行时输入框里留下的字，
    * restore 是失败时怎么放回去（不给就把这一行写回输入框） */
@@ -781,37 +735,22 @@ export function Composer({
             <div className="kw-composer-bar">
               {canAttach ? (
                 <>
-                  {panels.length > 0 && plugins?.open ? (
-                    <PlusMenu
-                      disabled={disabled}
-                      files={noFiles && !choosesFromDisk ? noFiles.tip : null}
-                      onFiles={chooseFiles}
-                      onOpen={(target) =>
-                        plugins.open?.(target, { text: value, attachments: draft.items, mentions })
-                      }
-                      panels={panels}
-                    />
-                  ) : (
-                    // 快速问答没有读文件的工具，附件放进去也没人读；别处执行的对话由来源说明。来源给了 pickFiles（本机对话）时
-                    // 「+」是选这台电脑上的文件，写成 @路径
-                    <Tooltip
-                      content={choosesFromDisk ? PICK_TIP : noFiles ? noFiles.tip : '添加文件'}
-                      compact
-                    >
-                      <span>
-                        <Button
-                          color="secondary"
-                          variant="ghost"
-                          uniform
-                          aria-label="添加文件"
-                          disabled={disabled || (noFiles !== null && !choosesFromDisk)}
-                          onClick={chooseFiles}
-                        >
-                          <PlusComposer />
-                        </Button>
-                      </span>
-                    </Tooltip>
-                  )}
+                  {/* 快速问答没有读文件的工具，附件放进去也没人读；别处执行的对话由来源说明。来源给了 pickFiles（本机对话）时
+                      「+」是选这台电脑上的文件，写成 @路径。插件改到 @ 里了（界面规范第 11 条：「+」只管附件） */}
+                  <Tooltip content={choosesFromDisk ? PICK_TIP : noFiles ? noFiles.tip : '添加文件'} compact>
+                    <span>
+                      <Button
+                        color="secondary"
+                        variant="ghost"
+                        uniform
+                        aria-label="添加文件"
+                        disabled={disabled || (noFiles !== null && !choosesFromDisk)}
+                        onClick={chooseFiles}
+                      >
+                        <PlusComposer />
+                      </Button>
+                    </span>
+                  </Tooltip>
                   <input
                     ref={picker}
                     type="file"

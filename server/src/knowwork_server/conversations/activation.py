@@ -9,16 +9,15 @@ KnowWork 的每一轮都要业务服务认可：这个人此刻还是空间成�
 - POST /internal/host/v1/activations   body {kind, sessionId, owner: {workspaceId, userId}}
 """
 
-import hmac
 import logging
 from collections.abc import Callable
-from typing import Annotated
 
-from fastapi import APIRouter, Depends, Header, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..db.base import in_workspace
 from ..kernel.contract import KernelError
+from ..kernel.host_auth import host_token_check
 from .quota import QuotaExceeded
 from .service import ConversationNotFound, ConversationService
 
@@ -48,12 +47,7 @@ class ActivationBody(BaseModel):
 
 def build_activation_router(service: ConversationService, host_token: str, *, member: MemberCheck) -> APIRouter:
     router = APIRouter(prefix="/internal/host/v1")
-    expected = host_token.encode("utf-8")
-
-    def require_host(authorization: Annotated[str, Header()] = "") -> None:
-        scheme, _, token = authorization.partition(" ")
-        if scheme.lower() != "bearer" or not hmac.compare_digest(token.encode("utf-8"), expected):
-            raise HTTPException(status_code=401, detail="宿主令牌无效")
+    require_host = host_token_check(host_token)
 
     @router.post("/activations", dependencies=[Depends(require_host)])
     async def activate(body: ActivationBody) -> dict[str, bool]:

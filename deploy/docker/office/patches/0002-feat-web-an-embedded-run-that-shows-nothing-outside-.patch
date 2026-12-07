@@ -566,10 +566,11 @@ index 00000000..143d071e
 +  }
 +}
 diff --git a/apps/shell/src/web/shim/client.ts b/apps/shell/src/web/shim/client.ts
-index c4a0b297..d7659be8 100644
+index 5175ca13..ed039033 100644
 --- a/apps/shell/src/web/shim/client.ts
 +++ b/apps/shell/src/web/shim/client.ts
-@@ -1,5 +1,9 @@
+@@ -1,6 +1,10 @@
+ import './secure-context' // first: fills in crypto.randomUUID on plain http before any renderer code runs
  import { decodeFrame, encodeFrame } from '../serialize'
  import { Outbox } from './outbox'
 +import { installMenuShortcuts } from './menu-shortcuts'
@@ -579,7 +580,7 @@ index c4a0b297..d7659be8 100644
  
  /**
   * The one WebSocket per browser tab. Connects to the URL the page was served
-@@ -65,6 +69,11 @@ function send(channel: string, args: unknown[]): void {
+@@ -66,6 +70,11 @@ function send(channel: string, args: unknown[]): void {
    call({ t: 'send', channel, args })
  }
  
@@ -591,7 +592,7 @@ index c4a0b297..d7659be8 100644
  function failAllPending(err: Error): void {
    for (const p of pendingInvokes.values()) p.reject(err)
    pendingInvokes.clear()
-@@ -89,6 +98,25 @@ function onMessage(data: string | ArrayBuffer): void {
+@@ -90,6 +99,25 @@ function onMessage(data: string | ArrayBuffer): void {
    } else if (t === 'event') {
      const channel = String(frame.channel)
      const args = Array.isArray(frame.args) ? frame.args : []
@@ -617,7 +618,7 @@ index c4a0b297..d7659be8 100644
      if (channel === 'web:dialog') {
        const req = args[0] as DialogRequest | undefined
        if (req) showDialogOverlay(req)
-@@ -123,6 +151,8 @@ function connect(): void {
+@@ -124,6 +152,8 @@ function connect(): void {
      ws = null
      outbox.drop()
      failAllPending(new Error('web bridge closed'))
@@ -626,7 +627,7 @@ index c4a0b297..d7659be8 100644
      // a fresh load re-seeds the tab's pending state cleanly; a boot that never
      // connected (server gone) would loop, so only reload a page that worked
      if (Date.now() - bootedAt > 5000) {
-@@ -255,10 +285,8 @@ function showDialogOverlay(req: DialogRequest): void {
+@@ -256,10 +286,8 @@ function showDialogOverlay(req: DialogRequest): void {
  
    function respond(path: string | null): void {
      host.remove()
@@ -638,7 +639,7 @@ index c4a0b297..d7659be8 100644
    }
  
    async function confirmSelection(): Promise<void> {
-@@ -279,7 +307,8 @@ function showDialogOverlay(req: DialogRequest): void {
+@@ -280,7 +308,8 @@ function showDialogOverlay(req: DialogRequest): void {
      if (ev.key === 'Enter') void confirmSelection()
    })
  
@@ -648,7 +649,7 @@ index c4a0b297..d7659be8 100644
    void requestDialogStarts(req.options.defaultPath).then((dirs) => {
      void showDir(dirs[0] ?? '/')
    })
-@@ -308,18 +337,13 @@ function showMessageOverlay(req: DialogRequest): void {
+@@ -309,18 +338,13 @@ function showMessageOverlay(req: DialogRequest): void {
      }
      btn.onclick = () => {
        host.remove()
@@ -670,7 +671,7 @@ index c4a0b297..d7659be8 100644
  }
  
  function escapeHtml(text: string): string {
-@@ -365,5 +389,7 @@ function installDropGuard(): void {
+@@ -366,5 +390,7 @@ function installDropGuard(): void {
  
  connect()
  installDropGuard()

@@ -62,11 +62,12 @@ def models_body(models: tuple[HostModel, ...]) -> dict:
     return {"models": [{"id": m.id, "name": m.name, "vision": m.vision} for m in models]}
 
 
-def host_mentions(mentions: tuple[TurnMention, ...] | list[TurnMention]) -> list[dict[str, str]]:
+def host_mentions(mentions: tuple[TurnMention, ...] | list[TurnMention]) -> list[dict]:
     """@ 交给宿主写进消息时的样子（宿主插件 mentions.mjs 的 mentionsOf 收的格式）。"""
     return [{"type": m.type, "id": m.id, "name": m.name,
              **({"base": m.base, "baseName": m.base_name or m.base} if m.base else {}),
-             **({"kind": m.kind, "label": m.label or m.kind} if m.kind else {})}
+             **({"kind": m.kind, "label": m.label or m.kind} if m.kind else {}),
+             **({"tools": list(m.tools)} if m.type == "plugin" else {})}
             for m in mentions]
 
 

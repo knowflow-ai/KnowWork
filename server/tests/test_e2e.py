@@ -249,6 +249,36 @@ async def test_send_recovers_after_host_restart(app_db):
             assert [r.seq for r in rows] == list(range(1, len(rows) + 1))
 
 
+async def test_send_recovers_after_the_host_lost_its_data_directory(app_db):
+    """K8s 上宿主换了机器：数据目录（会话日志）整个没了。业务服务把库里那份写回宿主再续接，接着聊，模型记得前文
+    （conversations/host_log.py）"""
+    host_port = free_port()
+    async with stack(app_db, ["记住了", "暗号是青松三号"], host_port=host_port) as s:
+        client, headers, host, upstream = s["client"], s["headers"], s["host"], s["upstream"]
+        cid = (await client.post(CONV, json={}, headers=headers)).json()["id"]
+        url = f"{CONV}/{cid}/events"
+        async with SseReader(client, url, headers) as sse:
+            await client.post(f"{CONV}/{cid}/messages", json={"text": "请记住暗号：青松三号"}, headers=headers)
+            await sse.until(run_ended())
+
+        await host.__aexit__(None, None, None)  # 连同数据目录一起删
+        moved = HostProcess(model_base_url=host.model_base_url, model_name="default", token=host.token,
+                            port=host_port, extra_env=host.extra_env)
+        assert moved.home != host.home
+        async with moved:
+            async with SseReader(client, url, headers) as sse:
+                sent = await client.post(f"{CONV}/{cid}/messages", json={"text": "暗号是什么"}, headers=headers)
+                assert sent.status_code == 202, sent.text
+                events = await sse.until(lambda e: e["event"] in ("run.completed", "run.failed")
+                                         and e["data"]["run_id"] != "run-1", timeout=60)
+            assert events[-1]["event"] == "run.completed", events[-1]
+            seen = json.dumps(upstream.requests[-1]["body"]["messages"], ensure_ascii=False)
+            assert "请记住暗号：青松三号" in seen and "记住了" in seen, "换了数据目录以后模型没看到前一轮"
+            rows = await stored_rows(s["runtime"], cid)
+            cursors = [r.host_cursor for r in rows if r.host_epoch == "host"]
+            assert cursors == list(range(len(cursors))), "写回后官方序号没有接着原来的往下走"
+
+
 async def test_first_message_with_a_mention_runs_in_a_brand_new_conversation(app_db):
     """新会话第一条消息就 @ 了文件：运行配置和建会话时不同要重开，宿主那边还没有会话记录（DSH 第一轮才落盘），
     「接着记录」打不开，改成新开（2026-10-26 这里必然报「运行时暂时不可用」）。"""

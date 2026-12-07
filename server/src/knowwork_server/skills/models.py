@@ -71,6 +71,9 @@ class Skill(Base):
     # 接口只给已填了哪些名字（env_filled）。值跟着技能走，换版本不丢；复制（审核通过、收为企业技能）时不带，由上一层重填
     env_ciphertext: Mapped[str | None] = mapped_column(Text)
     env_filled: Mapped[list | None] = mapped_column(JSONB)
+    # 管理员填的「允许发往」域名：{名字: [域名]}，不是机密、明文存；出网代理只往这些域名代填（没填的用技能作者写的 hosts=）。
+    # 复制到上一层时同值一样不带
+    env_hosts: Mapped[dict | None] = mapped_column(JSONB)
     created_at: Mapped[datetime] = _now_column()
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
                                                  onupdate=func.now())

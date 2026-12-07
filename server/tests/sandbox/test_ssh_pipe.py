@@ -9,8 +9,9 @@ from dataclasses import asdict
 import pytest
 
 from knowwork_server.sandbox.config import POSTURE_VERSION, ContainerPosture
-from knowwork_server.sandbox.containers import CAPABILITIES, SandboxKey, container_options
+from knowwork_server.sandbox.containers import CAPABILITIES, SandboxKey, container_config
 from knowwork_server.sandbox.contract import SandboxError
+from knowwork_server.sandbox.docker_backend import docker_options
 from knowwork_server.sandbox.scripts import ENTRYPOINT, ENTRYPOINT_SSH, SSH_AUTHORIZE, SSH_IDENTITY, SSHD_ARGV
 from knowwork_server.sandbox.ssh_pipe import SshUnavailable
 
@@ -64,17 +65,22 @@ def _posture(**changes) -> ContainerPosture:
 
 def test_ssh_off_keeps_the_posture_digest_so_existing_containers_are_not_recreated():
     posture = _posture()
-    legacy = {key: value for key, value in asdict(posture).items() if key != "ssh"}
+    # ssh 与出网代理两组字段都是后加的：没打开时不进摘要
+    legacy = {key: value for key, value in asdict(posture).items() if key not in ("ssh", "egress_proxy", "egress_ca",
+                                                                                      "egress_network")}
     expected = hashlib.sha256(json.dumps({"v": POSTURE_VERSION, **legacy}, sort_keys=True).encode()).hexdigest()[:32]
     assert posture.digest == expected
     assert _posture(ssh=True).digest != expected
+    assert _posture(egress_proxy="egress-proxy:8080", egress_ca="0123").digest != expected, "配了出网代理要重建容器"
+    assert _posture(egress_proxy="egress-proxy:8080", egress_ca="0123").digest != \
+        _posture(egress_proxy="egress-proxy:8080", egress_ca="4567").digest, "换了 CA 也要重建"
 
 
 def test_ssh_on_adds_sys_chroot_and_host_key_generation_only_then():
     key = SandboxKey.of(WS, SID)
-    off = container_options(key, _posture(), idle_ttl_seconds=60)
+    off = docker_options(container_config(key, _posture(), idle_ttl_seconds=60), service_network=None)
     assert off["cap_add"] == list(CAPABILITIES) and off["entrypoint"] == list(ENTRYPOINT)
-    on = container_options(key, _posture(ssh=True), idle_ttl_seconds=60)
+    on = docker_options(container_config(key, _posture(ssh=True), idle_ttl_seconds=60), service_network=None)
     assert on["cap_add"] == [*CAPABILITIES, "SYS_CHROOT"] and on["entrypoint"] == list(ENTRYPOINT_SSH)
     assert "ssh-keygen" in on["entrypoint"][2]
 
@@ -162,9 +168,9 @@ async def test_relay_closes_when_the_caller_loses_access():
 async def test_a_stuck_send_does_not_leak_the_reader_thread(monkeypatch):
     """宿主那头的发送一直不返回（对端卡死）：收尾时要把这次发送取消掉，读线程才会退出、不占着线程池。
     max_pipes=1 时线程池只有两个线程，泄漏一个，下一条管道就起不来。"""
-    from knowwork_server.sandbox import ssh_pipe
+    from knowwork_server.sandbox import byte_pipe
 
-    monkeypatch.setattr(ssh_pipe, "CLOSE_GRACE_SECONDS", 0.2)
+    monkeypatch.setattr(byte_pipe, "CLOSE_GRACE_SECONDS", 0.2)
     _, module = make(FakeDocker(responder=responder()), ssh_enabled=True, ssh_max_pipes=1)
 
     class StuckPeer(Peer):

@@ -9,23 +9,18 @@
 - 管道开着期间持有容器的 using()：空闲清扫跳过正在用的容器；
 - 握手时判过一次权限，开着期间每 30 秒再判一次（still_allowed），被移出空间就断开，同 HTTP 接口「权限收回立即生效」；
 - 一头断了另一头跟着断：宿主断开就关 sshd 的 stdin，sshd 退出后官方辅助程序（它的子进程）按租约清掉它管的进程。
+转发本身（双向搬字节、权限复查）在 byte_pipe.py，和官方执行环境的守护进程管道共用。
 """
 
-import asyncio
-import contextlib
 import logging
 import re
-import socket as pysocket
 from collections.abc import Callable
-from concurrent.futures import CancelledError, Future, ThreadPoolExecutor
 from dataclasses import dataclass
-from typing import Any, Protocol
 
-from docker.utils.socket import STDERR, STDOUT, frames_iter
-
+from .backend import Pipe, SandboxBackend
+from .byte_pipe import Peer, relay
 from .containers import ContainerManager, SandboxKey
 from .contract import SandboxError
-from .docker_engine import DockerEngine
 from .execution import ExecRequest, RawExec, run
 from .scripts import SSH_AUTHORIZE, SSH_IDENTITY, SSHD_ARGV
 
@@ -35,8 +30,6 @@ log = logging.getLogger(__name__)
 PUBLIC_KEY = re.compile(r"^ssh-ed25519 [A-Za-z0-9+/]{68}$")
 ACCOUNT = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")
 SCRIPT_TIMEOUT_SECONDS = 15.0
-CLOSE_GRACE_SECONDS = 5.0
-STDERR_TAIL_BYTES = 4096
 RECHECK_SECONDS = 30.0
 
 
@@ -58,41 +51,18 @@ class SshIdentity:
     host_key: str  # 本容器的主机公钥（类型 + base64）
 
 
-class Peer(Protocol):
-    """管道的宿主那一头（内部接口里是 WebSocket）。"""
-
-    async def receive(self) -> bytes | None:
-        """下一段字节；对端关了返回 None。"""
-        ...
-
-    async def send(self, data: bytes) -> None:
-        """对端已断时抛 ConnectionError。"""
-        ...
-
-
-def _raw(sock: Any) -> Any:
-    return getattr(sock, "_sock", sock)
-
-
-def _shutdown(sock: Any, how: int) -> None:
-    with contextlib.suppress(OSError):
-        _raw(sock).shutdown(how)
-
-
 class SshPipes:
-    def __init__(self, engine: DockerEngine, containers: ContainerManager, *, exec_user: str, max_pipes: int,
+    def __init__(self, backend: SandboxBackend, containers: ContainerManager, *, exec_user: str, max_pipes: int,
                  recheck_seconds: float = RECHECK_SECONDS) -> None:
-        self._engine = engine
+        self._backend = backend
         self._recheck = recheck_seconds
         self._containers = containers
         self._account = exec_user.partition(":")[0]  # root，或 uid（getent 按 uid 也查得到名字）
         self._max = max_pipes
         self._open = 0
-        # 每条管道两个线程（读 sshd 的输出、写它的输入），与普通 exec 的线程池分开，长连接不饿死短命令
-        self._pool = ThreadPoolExecutor(max_workers=2 * max_pipes, thread_name_prefix="kw-sandbox-ssh")
 
     async def aclose(self) -> None:
-        self._pool.shutdown(wait=False, cancel_futures=True)
+        """管道的线程与连接归后端管，这里没有要收的。"""
 
     async def identity(self, workspace_id: str, session_id: str) -> SshIdentity:
         """登录账号与主机公钥（宿主写进 known_hosts）；容器没有就建。"""
@@ -113,9 +83,8 @@ class SshPipes:
                 identity = await self._identity(cid)
                 if (await self._as_root(cid, SSH_AUTHORIZE, [identity.user, public_key])).exit_code != 0:
                     raise SandboxError("流式执行准备失败")
-                exec_id = await self._engine.exec_create(cid, list(SSHD_ARGV), user="root", workdir="/", stdin=True)
-                sock = await self._engine.exec_attach(exec_id)
-                await self._pump(sock, peer, still_allowed)
+                pipe = await self._backend.pipe(cid, list(SSHD_ARGV), user="root", workdir="/")
+                await self._pump(pipe, peer, still_allowed)
         finally:
             self._open -= 1
 
@@ -133,71 +102,10 @@ class SshPipes:
         # 装公钥要写 /etc/ssh，sshd -i 要 root 才能做权限分离，所以这两步固定用 root（不受 exec_user 影响）
         request = ExecRequest(argv=("sh", "-c", script, "kw", *args), user="root", workdir="/",
                               timeout_seconds=SCRIPT_TIMEOUT_SECONDS, max_output_bytes=8192)
-        return await run(self._engine, container_id, request)
+        return await run(self._backend, container_id, request)
 
-    async def _revoked(self, still_allowed: Callable[[], bool] | None) -> None:
-        """权限还在就一直等；收回了就返回（管道随之断开）。"""
-        if still_allowed is None:
-            await asyncio.Event().wait()
-        while True:
-            await asyncio.sleep(self._recheck)
-            if not still_allowed():
-                log.info("流式执行管道的调用方已没有权限，断开")
-                return
-
-    async def _pump(self, sock: Any, peer: Peer, still_allowed: Callable[[], bool] | None = None) -> None:
-        loop = asyncio.get_running_loop()
-        finished = asyncio.Event()
-        stderr = bytearray()
-        sending: list[Future[None]] = []  # 读线程正在等的那次发送：收尾时取消，否则对端卡死时读线程永远等下去
-
-        def downstream() -> None:
-            """容器 → 宿主：sshd 的 stdout 原样交给 peer；stderr 是 sshd 自己的日志，只留尾巴备查。"""
-            try:
-                for kind, payload in frames_iter(sock, tty=False):
-                    if kind == STDOUT:
-                        future = asyncio.run_coroutine_threadsafe(peer.send(payload), loop)
-                        sending[:] = [future]
-                        future.result()
-                    elif kind == STDERR:
-                        stderr.extend(payload)
-                        del stderr[:-STDERR_TAIL_BYTES]
-            except (OSError, RuntimeError, CancelledError) as error:  # 套接字被关、peer 已断：都按管道结束处理
-                log.debug("流式执行管道结束：%r", error)
-            finally:
-                loop.call_soon_threadsafe(finished.set)
-
-        async def upstream() -> None:
-            """宿主 → 容器：写进 sshd 的 stdin；宿主断开时只关写端，sshd 读到 EOF 自己退出。"""
-            raw = _raw(sock)
-            with contextlib.suppress(OSError):
-                while (data := await peer.receive()) is not None:
-                    await loop.run_in_executor(self._pool, raw.sendall, data)
-            _shutdown(sock, pysocket.SHUT_WR)
-
-        reading = loop.run_in_executor(self._pool, downstream)
-        writing = asyncio.ensure_future(upstream())
-        ended = asyncio.ensure_future(finished.wait())
-        revoked = asyncio.ensure_future(self._revoked(still_allowed))
-        try:
-            await asyncio.wait({ended, writing, revoked}, return_when=asyncio.FIRST_COMPLETED)
-            if not finished.is_set() and not revoked.done():
-                # 宿主先断：给 sshd 一点时间收尾（它退出时辅助程序开始清理），超时就硬关
-                with contextlib.suppress(TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(ended), CLOSE_GRACE_SECONDS)
-        finally:
-            writing.cancel()
-            ended.cancel()
-            revoked.cancel()
-            for future in sending:
-                future.cancel()
-            _shutdown(sock, pysocket.SHUT_RDWR)  # 唤醒读线程
-            with contextlib.suppress(Exception):
-                await asyncio.wait_for(reading, CLOSE_GRACE_SECONDS)
-            with contextlib.suppress(Exception):
-                _raw(sock).close()
-            if stderr:
-                log.debug("sshd 输出：%s", stderr.decode("utf-8", errors="replace"))
+    async def _pump(self, pipe: Pipe, peer: Peer, still_allowed: Callable[[], bool] | None = None) -> None:
+        await relay(pipe, peer, still_allowed=still_allowed, recheck_seconds=self._recheck, label="流式执行")
 
 
 __all__ = ["PUBLIC_KEY", "InvalidKey", "Peer", "SshIdentity", "SshPipes", "SshUnavailable"]

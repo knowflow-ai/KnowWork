@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.1.5-2b7de9" alt="Version: v0.1.5"></a>
+  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.1.6-2b7de9" alt="Version: v0.1.6"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License: Apache 2.0"></a>
   <a href="https://www.npmjs.com/package/@deepseek-ai/dsh"><img src="https://img.shields.io/badge/built%20on-DeepSeek%20Harness-4D6BFE" alt="Built on DeepSeek Harness"></a>
 </p>
@@ -83,7 +83,7 @@ https://github.com/user-attachments/assets/e4ac1c88-32c2-4976-8381-e954add99ef6
 
 The open source edition is this repository, under Apache 2.0. The commercial edition adds, as extensions on top of it, a
 built-in knowledge base, multiple workspaces, an enterprise layer for skills and MCP, directory sync, long-term memory and
-analytics, each enabled by the license file, plus usage quotas and desktop apps for Windows and macOS. Commercial images
+analytics, each enabled by the license file, plus usage quotas, a three-machine high-availability deployment and desktop apps for Windows and macOS. Commercial images
 are built on the open source images, so everything in the open source edition is in the commercial edition too.
 
 > **Illustrated guides to the two main commercial modules (in Chinese):** [Built-in knowledge base](https://www.knowflowchat.cn/work/docs/category/%E7%9F%A5%E8%AF%86%E5%BA%93) · [Analytics](https://www.knowflowchat.cn/work/docs/category/%E6%99%BA%E8%83%BD%E9%97%AE%E6%95%B0)
@@ -127,6 +127,7 @@ are built on the open source images, so everything in the open source edition is
 | Operations and audit | Q&A dashboard, run records, usage and cost, audit trail | ✓ | ✓ |
 | | Usage quotas: the system admin sets a monthly token total per workspace, workspace admins allocate it by department, group and person with temporary top-ups, reference usage and suggested values; enforced the same way on the web, desktop, IM, web embeds and scheduled tasks, either blocking or only warning when exceeded | — | ✓ |
 | Deployment | One-command Docker Compose install, images on Alibaba Cloud, automatic database upgrades on start | ✓ | ✓ |
+| | High availability: three machines as a Kubernetes cluster with a primary and two standby databases and replicated file and vector storage; recovers on its own within about two minutes when any one machine fails, and old conversations carry on; cluster install scripts and guide included | — | ✓ |
 | License | | Apache 2.0 | Commercial license |
 
 Enterprise skills and enterprise MCP only make sense with several workspaces, so they ship in the commercial edition; the open
@@ -257,7 +258,7 @@ web, with sign-in, permissions, models and audit still managed by the server; on
 
 **Continuous compatibility with DSH.** KnowWork does not fork DSH. In practice:
 
-- all `@deepseek-ai/*` packages are pinned to the same version (currently `0.2.3-alpha.2`);
+- all `@deepseek-ai/*` packages are pinned to the same version (currently `0.2.3-alpha.4`);
 - before an upgrade, a preflight check and admission tests run (create a session, run, cancel, resume, load skills,
   subagents, the tool bridge and more), and the version is switched only when they pass;
 - new DSH releases are followed, and capabilities that ship with DSH are picked up directly.
@@ -373,7 +374,7 @@ and ask before each command.
 
 ## Status and roadmap
 
-The current version is v0.1.5. APIs and data structures may still change before 1.0. Known
+The current version is v0.1.6. APIs and data structures may still change before 1.0. Known
 limitations are listed in [CHANGELOG.md](CHANGELOG.md).
 
 Next up: a skill test bench (cases, structural assertions, draft versus published comparison), scenario packs, a UI for

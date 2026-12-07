@@ -63,7 +63,7 @@ export function createActivationClient(options = {}) {
 export function activateThroughBusiness(ctx, { event, kind, client }) {
   ctx.on(event, async sessionId => {
     const id = String(sessionId)
-    const owner = ctx.get('knowworkOwners')?.sessionOwner(id)
+    const owner = await ctx.get('knowworkOwners')?.sessionOwner(id)
     if (owner === undefined) throw new Error(`会话 ${id} 的属主不明，不能请业务服务激活`)
     await client.activate({ kind, sessionId: id, owner })
     const agent = getSession(id)?.agent

@@ -128,3 +128,17 @@ async def test_the_same_gateway_can_be_mounted_under_another_path():
         old = await client.post("/internal/model/v1/chat/completions", json={"messages": MESSAGES}, headers=GOOD)
         assert old.status_code == 404
 
+
+
+async def test_every_model_call_closes_its_connection():
+    """调模型的响应都带 Connection: close：宿主每次新建连接，不复用连着已经没了的网关副本的长连接（K8s 上那台机器停了，
+    复用的长连接上请求一直挂到内核放弃重传，约 15 分钟）。成功、上游出错、请求不合法都一样"""
+    async with gateway(httpx.MockTransport(Recorder())) as client:
+        ok = await client.post("/internal/model/v1/chat/completions", json={"messages": MESSAGES}, headers=GOOD)
+    async with gateway(httpx.MockTransport(Recorder(status=500))) as client:
+        failed = await client.post("/internal/model/v1/chat/completions", json={"messages": MESSAGES}, headers=GOOD)
+    async with gateway(_NeverUpstream()) as client:
+        invalid = await client.post("/internal/model/v1/chat/completions", content=b"{}",
+                                    headers={**GOOD, "content-type": "application/json"})
+    assert [(r.status_code, r.headers.get("connection")) for r in (ok, failed, invalid)] == \
+           [(200, "close"), (502, "close"), (400, "close")]

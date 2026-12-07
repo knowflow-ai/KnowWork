@@ -1,0 +1,78 @@
+# 出网代理代填技能凭据（v0.1.6，默认不带；install.sh --egress-proxy 加进 COMPOSE_FILE）。叠在 docker-compose.sandbox.yml 上：
+# 会话容器建在只通代理的内部网络 sandbox-egress 上，技能凭据在容器里只是占位符，egress-proxy 只往凭据允许发往的域名代填真值，
+# 提示词注入骗模型把凭据发到别处时发出去的只是占位符。默认还接默认网络能直连（数据库这类非网页连接），
+# KNOWWORK_SANDBOX_DIRECT_EGRESS=false 关掉就只剩代理。出网 CA 与代理的服务口令由 bootstrap 生成在 egress 卷里。
+#
+# 不带它时：技能凭据注入命令、输出打码（加载了填过值的技能的对话不走官方执行环境）；沙箱直连外面，到内网的限制靠网络本身。
+# 不用了：把 .env 里 COMPOSE_FILE 的 docker-compose.egress.yml 去掉，再跑一次 install.sh（会话容器按新姿态重建）。
+x-egress-env: &egress-env
+  KNOWWORK_SANDBOX_EGRESS_PROXY: egress-proxy:8080
+  KNOWWORK_SANDBOX_EGRESS_CA_FILE: /var/lib/knowwork-egress/mitmproxy-ca-cert.pem
+  KNOWWORK_SANDBOX_EGRESS_NETWORK: ${KNOWWORK_VOLUME_PREFIX:-knowwork}_sandbox-egress
+  KNOWWORK_SANDBOX_DIRECT_EGRESS: ${KNOWWORK_SANDBOX_DIRECT_EGRESS:-true}
+  KNOWWORK_SANDBOX_EGRESS_ALLOW: ${KNOWWORK_SANDBOX_EGRESS_ALLOW:-}
+
+services:
+  bootstrap:
+    environment:
+      KNOWWORK_BOOTSTRAP_EGRESS_DIR: /run/knowwork/egress
+    volumes:
+      - egress:/run/knowwork/egress
+
+  egress-proxy:
+    # 同一个业务服务镜像换启动命令（同 model-gateway）
+    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-server:${KNOWWORK_VERSION:-v0.1.6}
+    pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command: ["python", "-m", "knowwork_server.sandbox.egress", "run"]
+    environment:
+      KNOWWORK_EGRESS_RULES_URL: http://api:8001/internal/egress/v1/rules
+      KNOWWORK_EGRESS_SECRET_FILE: /var/lib/knowwork-egress/proxy_secret
+      KNOWWORK_EGRESS_CONFDIR: /var/lib/knowwork-egress
+      TZ: ${TZ:-Asia/Shanghai}
+    tmpfs:
+      - /tmp
+    volumes:
+      - egress:/var/lib/knowwork-egress
+    # host-link 到 api 的内部端口（不接挂着数据库的 backend），egress 出外网，sandbox-egress 给会话容器连
+    networks:
+      host-link: {}
+      egress: {}
+      sandbox-egress:
+        aliases: [egress-proxy]
+    depends_on:
+      bootstrap:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD", "python", "-c", "import socket; socket.create_connection(('127.0.0.1', 8080), 3).close()"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 10s
+
+  api:
+    environment:
+      <<: *egress-env
+    volumes:
+      - egress:/var/lib/knowwork-egress:ro
+  worker:
+    environment:
+      # 必须与 api 一致：出网设置决定容器的网络与环境变量，两边不一致会互相把对方建的容器删掉重建
+      <<: *egress-env
+    volumes:
+      - egress:/var/lib/knowwork-egress:ro
+
+networks:
+  # 会话容器只接它（经它只能到出网代理）；名字固定，业务服务按名字把容器接上去
+  sandbox-egress:
+    name: ${KNOWWORK_VOLUME_PREFIX:-knowwork}_sandbox-egress
+    internal: true
+
+volumes:
+  egress:
+    name: ${KNOWWORK_VOLUME_PREFIX:-knowwork}_egress

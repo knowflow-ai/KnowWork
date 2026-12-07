@@ -112,6 +112,22 @@ test('界面调操作按对话执行（带这段会话的智能体）：各调�
   }
 })
 
+test('快速问答下插件的工具被收掉：界面调操作也用不了，说清楚切回智能体（不说成没装）', async () => {
+  const w = await boot()
+  try {
+    assert.ok((await w.open('ui-quick', [w.ref(w.v1)])).status < 300)
+    const sent = await w.host.call('POST', '/v1/sessions/ui-quick/messages', { text: '你好', answerMode: 'quick' })
+    assert.equal(sent.status, 202, JSON.stringify(sent.body))
+    await collectEvents(w.host, 'ui-quick', isTurnEndAfter('你好'), { timeoutMs: 60_000 })
+    const quick = await w.host.call('POST', '/v1/sessions/ui-quick/plugin-tools',
+      { plugin: 'kw-demo-ledger', tool: 'ledger_echo', arguments: { text: 'ui' } })
+    assert.equal(quick.status, 404)
+    assert.match(quick.body.error.message, /切到智能体模式/)
+  } finally {
+    await w.close()
+  }
+})
+
 test('插件工具里用这段对话的能力：界面点和智能体在对话里调都一样，带调它的智能体调业务工具（这个人的令牌）、派子智能体按 outputSchema 交回', async () => {
   const pkg = ledgerPlugin('3.0.0', { agentTool: true })
   let hostToken = ''

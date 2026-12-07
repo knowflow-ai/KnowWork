@@ -30,11 +30,13 @@ jobs:
         run: |
           docker compose -f deploy/docker-compose.yml config --quiet
           docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.sandbox.yml config --quiet
+          # 出网代理叠在沙箱上（install.sh --egress-proxy）
+          docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.sandbox.yml -f deploy/docker-compose.egress.yml config --quiet
           # 昇腾 MinerU 是叠加文件，要和主编排一起校验
           docker compose -f deploy/docker-compose.yml -f deploy/docker-compose.sandbox.yml -f deploy/docker-compose.mineru-ascend.yml config --quiet
       - name: shellcheck
         run: |
-          shellcheck -s sh deploy/install.sh deploy/runtime-host/entrypoint.sh deploy/postgres/initdb/*.sh .github/scripts/*.sh
+          shellcheck -s sh deploy/install.sh deploy/backup.sh deploy/restore.sh deploy/runtime-host/entrypoint.sh deploy/postgres/initdb/*.sh deploy/postgres/backup/*.sh .github/scripts/*.sh
           # GenOffice 补丁集的维护脚本是 bash，跟进它们读的 UPSTREAM
           shellcheck -x deploy/docker/office/*.sh
       - name: Office 镜像脚本

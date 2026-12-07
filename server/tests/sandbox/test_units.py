@@ -9,10 +9,10 @@ from docker.errors import APIError, NotFound
 
 from knowwork_server.sandbox import SandboxSettings, build_sandbox, scripts
 from knowwork_server.sandbox.config import ContainerPosture
+from knowwork_server.sandbox.container_sandbox import owner_of
 from knowwork_server.sandbox.contract import SandboxError
 from knowwork_server.sandbox.docker_engine import DockerConflict, DockerEngine, DockerNotFound, ExecStream, translate
 from knowwork_server.sandbox.docker_host import client_factory, tls_config, validate_docker_host
-from knowwork_server.sandbox.docker_sandbox import owner_of
 from knowwork_server.sandbox.output import CappedOutput
 from knowwork_server.tools.registry import ToolContext
 from knowwork_server.workpath import SANDBOX, check_name, host_mount, parse, writable

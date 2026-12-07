@@ -191,6 +191,10 @@ class FakeApi:
         return [{"Id": c["Id"], "Labels": c["Labels"], "State": c["Status"], "Created": c["Created"]}
                 for c in self._fake.containers.values() if all and all_match(c["Labels"], pairs)]
 
+    def connect_container_to_network(self, container_id: str, network: str) -> None:
+        self._fake.guard("connect")
+        self._fake.by_ref(container_id).setdefault("Networks", []).append(network)
+
     def start(self, container_id: str) -> None:
         self._fake.guard("start")
         self._fake.by_ref(container_id)["Status"] = self._fake.start_status
@@ -245,7 +249,7 @@ class FakeApi:
         record = self._fake.execs[exec_id]
         if record.cmd[2:3] == [KILL_GROUP]:
             return self._kill(record)
-        if record.cmd == list(SSHD_ARGV):
+        if record.cmd == list(SSHD_ARGV) or record.stdin:  # 管道（sshd -i、官方执行环境的守护进程）：回声
             return _serve_sshd(record)
         behavior = self._fake.responder(record.argv, record.user)
         return _serve(record, behavior)

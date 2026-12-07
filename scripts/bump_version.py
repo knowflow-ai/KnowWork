@@ -53,6 +53,9 @@ def bump(tag: str) -> None:
     # 沙箱叠加文件里试装用的镜像（同版本的宿主镜像）：worker 试装空间插件，一处
     replace_once(ROOT / "deploy/docker-compose.sandbox.yml", r"\$\{KNOWWORK_VERSION:-[^}]+\}",
                  f"${{KNOWWORK_VERSION:-{tag}}}", count=1)
+    # 出网代理叠加文件：代理用业务服务镜像，一处
+    replace_once(ROOT / "deploy/docker-compose.egress.yml", r"\$\{KNOWWORK_VERSION:-[^}]+\}",
+                 f"${{KNOWWORK_VERSION:-{tag}}}", count=1)
     replace_once(ROOT / "deploy/.env.example", r"^KNOWWORK_VERSION=.*$", f"KNOWWORK_VERSION={tag}")
     # README.md 是英文（公开仓库默认显示），中文在 README_zh.md
     for readme in ("README.md", "README_zh.md"):

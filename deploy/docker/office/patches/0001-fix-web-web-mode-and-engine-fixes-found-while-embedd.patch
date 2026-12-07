@@ -22,6 +22,9 @@ report upstream:
   title were lost, and a file exported to PDF came out without its name
 - web mode's PDF export no longer opens its render as a document: the hidden
   export window's output is an intermediate the caller reads and deletes
+- pages opened over plain http (an IP address on a private network) get
+  crypto.randomUUID: it only exists in secure contexts, the renderers call
+  it in many places and the AI panel's call while rendering blanked the page
 ---
  apps/docs/src/main/docs-main.ts               |   4 +
  apps/docs/src/renderer/App.tsx                |   7 +-
@@ -37,10 +40,11 @@ report upstream:
  apps/shell/src/web/bridge.ts                  |   7 +-
  apps/shell/src/web/schemes.ts                 |   1 +
  apps/shell/src/web/serialize.ts               | 131 ++++++++++++------
- apps/shell/src/web/shim/client.ts             |  16 ++-
+ apps/shell/src/web/shim/client.ts             |  17 ++-
  apps/shell/src/web/shim/dialog-answer.ts      |  34 +++++
  apps/shell/src/web/shim/menu-shortcuts.ts     |  59 ++++++++
  apps/shell/src/web/shim/outbox.ts             |  39 ++++++
+ apps/shell/src/web/shim/secure-context.ts     |  30 ++++
  apps/shell/src/web/static.ts                  |  59 +++++++-
  apps/shell/src/web/web-dialogs.ts             |  25 +++-
  apps/shell/tests/web-api.test.ts              |   3 +
@@ -49,20 +53,23 @@ report upstream:
  apps/shell/tests/web-guard.test.ts            |   3 +
  apps/shell/tests/web-menu-shortcuts.test.ts   |  39 ++++++
  apps/shell/tests/web-outbox.test.ts           |  41 ++++++
+ apps/shell/tests/web-secure-context.test.ts   |  37 +++++
  apps/shell/tests/web-serialize.test.ts        |  54 ++++++++
  apps/shell/tests/web-static.test.ts           |  46 +++++-
  packages/pptx-engine/src/index.ts             |  19 ++-
  .../pptx-engine/tests/save-streaming.test.ts  |  24 ++++
- 30 files changed, 760 insertions(+), 99 deletions(-)
+ 32 files changed, 828 insertions(+), 99 deletions(-)
  create mode 100644 apps/docs/src/renderer/components/page-confirm.css
  create mode 100644 apps/docs/src/renderer/components/page-confirm.ts
  create mode 100644 apps/shell/src/web/asset-etag.ts
  create mode 100644 apps/shell/src/web/shim/dialog-answer.ts
  create mode 100644 apps/shell/src/web/shim/menu-shortcuts.ts
  create mode 100644 apps/shell/src/web/shim/outbox.ts
+ create mode 100644 apps/shell/src/web/shim/secure-context.ts
  create mode 100644 apps/shell/tests/web-dialog-answer.test.ts
  create mode 100644 apps/shell/tests/web-menu-shortcuts.test.ts
  create mode 100644 apps/shell/tests/web-outbox.test.ts
+ create mode 100644 apps/shell/tests/web-secure-context.test.ts
 
 diff --git a/apps/docs/src/main/docs-main.ts b/apps/docs/src/main/docs-main.ts
 index eee6f971..e80ce029 100644
@@ -624,16 +631,17 @@ index 334980eb..92ec96f4 100644
 +  return JSON.parse(fromUtf8.decode(head), reviver(blobs)) as T
  }
 diff --git a/apps/shell/src/web/shim/client.ts b/apps/shell/src/web/shim/client.ts
-index a10ba6e8..c4a0b297 100644
+index a10ba6e8..5175ca13 100644
 --- a/apps/shell/src/web/shim/client.ts
 +++ b/apps/shell/src/web/shim/client.ts
-@@ -1,4 +1,5 @@
+@@ -1,4 +1,6 @@
++import './secure-context' // first: fills in crypto.randomUUID on plain http before any renderer code runs
  import { decodeFrame, encodeFrame } from '../serialize'
 +import { Outbox } from './outbox'
  
  /**
   * The one WebSocket per browser tab. Connects to the URL the page was served
-@@ -45,8 +46,11 @@ function wsUrl(): string {
+@@ -45,8 +47,11 @@ function wsUrl(): string {
    return `${proto}//${location.host}${location.pathname}${location.search}`
  }
  
@@ -646,7 +654,7 @@ index a10ba6e8..c4a0b297 100644
  }
  
  function invoke(channel: string, args: unknown[]): Promise<unknown> {
-@@ -68,10 +72,10 @@ function failAllPending(err: Error): void {
+@@ -68,10 +73,10 @@ function failAllPending(err: Error): void {
    dialogResolver = null
  }
  
@@ -659,7 +667,7 @@ index a10ba6e8..c4a0b297 100644
    } catch {
      return
    }
-@@ -111,9 +115,13 @@ function connect(): void {
+@@ -111,9 +116,13 @@ function connect(): void {
    bootedAt = Date.now()
    const socket = new WebSocket(wsUrl())
    ws = socket
@@ -824,6 +832,42 @@ index 00000000..df7a663d
 +    this.waiting = []
 +  }
 +}
+diff --git a/apps/shell/src/web/shim/secure-context.ts b/apps/shell/src/web/shim/secure-context.ts
+new file mode 100644
+index 00000000..826fa64c
+--- /dev/null
++++ b/apps/shell/src/web/shim/secure-context.ts
+@@ -0,0 +1,30 @@
++/**
++ * crypto.randomUUID only exists in secure contexts (https, localhost).
++ * Private deployments often serve the editor over plain http on an IP
++ * address, where the renderers' many calls to it throw; the AI panel calls
++ * it while rendering, so the whole page comes up blank. Fill it in from
++ * getRandomValues, which needs no secure context, in the same RFC 4122
++ * version 4 format. Imported first by the client shim, which the page loads
++ * before any renderer code.
++ */
++
++type Uuid = `${string}-${string}-${string}-${string}-${string}`
++
++export function uuidFromRandom(getRandomValues: (bytes: Uint8Array) => Uint8Array): Uuid {
++  const bytes = getRandomValues(new Uint8Array(16))
++  bytes[6] = (bytes[6] & 0x0f) | 0x40 // version 4
++  bytes[8] = (bytes[8] & 0x3f) | 0x80 // RFC 4122 variant
++  const hex = Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')
++  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}` as Uuid
++}
++
++export function installRandomUuid(target: Crypto | undefined): void {
++  if (!target || typeof target.randomUUID === 'function') return
++  Object.defineProperty(target, 'randomUUID', {
++    value: () => uuidFromRandom((bytes) => target.getRandomValues(bytes)),
++    configurable: true,
++    writable: true,
++  })
++}
++
++installRandomUuid(globalThis.crypto)
 diff --git a/apps/shell/src/web/static.ts b/apps/shell/src/web/static.ts
 index 39a3fe68..99d8da84 100644
 --- a/apps/shell/src/web/static.ts
@@ -1249,6 +1293,49 @@ index 00000000..edf05f22
 +    outbox.flush(next)
 +    outbox.send(fakeSocket(3), 'closed')
 +    expect(next.sent).toEqual([])
++  })
++})
+diff --git a/apps/shell/tests/web-secure-context.test.ts b/apps/shell/tests/web-secure-context.test.ts
+new file mode 100644
+index 00000000..bacd06a2
+--- /dev/null
++++ b/apps/shell/tests/web-secure-context.test.ts
+@@ -0,0 +1,37 @@
++import { describe, expect, it } from 'vitest'
++import { installRandomUuid, uuidFromRandom } from '../src/web/shim/secure-context'
++
++// plain http on an IP address is not a secure context: the browser leaves
++// crypto.randomUUID out and the renderers' calls to it throw, blanking the page
++const V4 = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
++
++function insecureCrypto(): Crypto {
++  // what an http page gets: getRandomValues is there, randomUUID is not
++  return { getRandomValues: <T extends ArrayBufferView>(bytes: T) => globalThis.crypto.getRandomValues(bytes) } as Crypto
++}
++
++describe('randomUUID outside a secure context', () => {
++  it('fills it in with version 4 ids', () => {
++    const crypto = insecureCrypto()
++    installRandomUuid(crypto)
++    const ids = new Set(Array.from({ length: 200 }, () => crypto.randomUUID()))
++    expect(ids.size).toBe(200)
++    for (const id of ids) expect(id).toMatch(V4)
++  })
++
++  it('sets the version and variant bits whatever the random bytes are', () => {
++    expect(uuidFromRandom((bytes) => bytes.fill(0xff))).toBe('ffffffff-ffff-4fff-bfff-ffffffffffff')
++    expect(uuidFromRandom((bytes) => bytes.fill(0x00))).toBe('00000000-0000-4000-8000-000000000000')
++  })
++
++  it('leaves the browser one alone where it exists', () => {
++    const own = () => '11111111-1111-4111-8111-111111111111' as const
++    const crypto = { ...insecureCrypto(), randomUUID: own } as Crypto
++    installRandomUuid(crypto)
++    expect(crypto.randomUUID).toBe(own)
++  })
++
++  it('does nothing without a crypto object', () => {
++    expect(() => installRandomUuid(undefined)).not.toThrow()
 +  })
 +})
 diff --git a/apps/shell/tests/web-serialize.test.ts b/apps/shell/tests/web-serialize.test.ts

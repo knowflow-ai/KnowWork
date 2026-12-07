@@ -610,10 +610,17 @@
 }
 
 .kw-tiered-users-name {
+  flex: 1 1 auto;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 档位下拉自己会撑满一行，不定宽的话名字被挤成零宽、看不见是给谁的档 */
+.kw-tiered-users-row > :last-child {
+  flex: 0 0 128px;
+  width: 128px;
 }
 
 /* 插件详情抽屉（PluginDetail）：标题下的包名、一句话说明、说明文档、组件清单 */

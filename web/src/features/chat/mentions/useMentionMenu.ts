@@ -1,5 +1,5 @@
 /**
- * @ 菜单的状态。刚打 @ 时列分组（知识库、文件、标签、扩展登记的、MCP），各带一句选了会怎样（技能在 / 里，见 slash.ts）；
+ * @ 菜单的状态。刚打 @ 时列分组（知识库、文件、标签、扩展登记的、MCP、插件），各带一句选了会怎样（技能在 / 里，见 slash.ts）；
  * 接着打字就跨组查（每组露前几项，「查看全部」进组）；进了组只看这一组。↑↓ 选，回车、Tab 或 → 确定（→ 只进分组），
  * ← 退回分组列表，Esc 先退出分组再关。
  * 键盘事件由输入框转过来（焦点一直在输入框里，边打字边选）。
@@ -13,7 +13,7 @@ import {
   type MentionDocument,
   type MentionOptions,
 } from '../../../api/mentions';
-import { sections, type Candidate, type Trigger } from './candidates';
+import { sections, type Candidate, type MentionPlugin, type Trigger } from './candidates';
 import { extensionGroup, type MentionGroup } from './kinds';
 import type { FileReference } from '../sources';
 
@@ -103,8 +103,9 @@ export function useMentionOptions(scope?: MentionScope): {
 }
 
 const NO_DOCUMENTS: readonly MentionDocument[] = [];
+const NO_PLUGINS: readonly MentionPlugin[] = [];
 
-function rootRows(options: MentionOptions, files: boolean): Row[] {
+function rootRows(options: MentionOptions, files: boolean, plugins: readonly MentionPlugin[]): Row[] {
   const tags = options.bases.filter((b) => b.pinnable).reduce((sum, b) => sum + b.tags.length, 0);
   const rows: Row[] = files ? [{ kind: 'group', group: 'workspace' }] : [];
   if (options.bases.length > 0) rows.push({ kind: 'group', group: 'bases', count: options.bases.length });
@@ -115,6 +116,7 @@ function rootRows(options: MentionOptions, files: boolean): Row[] {
       rows.push({ kind: 'group', group: extensionGroup(extension.kind), count: extension.items.length });
   if (options.services.length > 0)
     rows.push({ kind: 'group', group: 'services', count: options.services.length });
+  if (plugins.length > 0) rows.push({ kind: 'group', group: 'plugins', count: plugins.length });
   if (options.skills.length > 0) rows.push({ kind: 'group', group: 'skills', count: options.skills.length });
   return rows;
 }
@@ -140,7 +142,8 @@ export interface MentionMenu {
 
 export function useMentionMenu(
   trigger: Trigger | null,
-  onPick: (mention: Mention) => void,
+  /** 选中一项：open 是有界面的插件要同时打开的界面 */
+  onPick: (mention: Mention, open?: Candidate['open']) => void,
   onDismiss: () => void,
   /** 智能体模式：快速问答用不了技能和 MCP 工具，菜单里不列 */
   agent = true,
@@ -148,6 +151,8 @@ export function useMentionMenu(
   scope: MentionScope = {},
   /** 工作文件夹里的文件：给了多一组「工作文件夹」 */
   files?: MentionFiles,
+  /** 这段对话里能 @ 的插件（输入框原来「+」里列的那份，加上没界面的）；快速问答用不了插件的工具，不列 */
+  plugins: readonly MentionPlugin[] = NO_PLUGINS,
 ): MentionMenu {
   const { options: offered, loading } = useMentionOptions(scope);
   // 技能改到输入框开头的 / 里了（照 DSH 官方与业内做法：@ 是材料与范围，/ 是做法与命令），@ 菜单不再列技能
@@ -155,6 +160,7 @@ export function useMentionMenu(
     () => (agent ? { ...offered, skills: [] } : { ...offered, services: [], skills: [] }),
     [offered, agent],
   );
+  const pickable = agent ? plugins : NO_PLUGINS;
   const open = trigger !== null;
   const start = trigger?.start;
   const query = trigger?.query ?? '';
@@ -198,12 +204,12 @@ export function useMentionMenu(
 
   const rows = useMemo<readonly Row[]>(() => {
     if (!open) return [];
-    if (group === null && !query) return rootRows(options, files !== undefined);
+    if (group === null && !query) return rootRows(options, files !== undefined, pickable);
     const fileRows = (wantsFiles ? (references.data ?? []) : [])
       .slice(0, group === 'workspace' ? undefined : FLAT_FILES)
       .map((file): Row => ({ kind: 'file', group: 'workspace', file }));
     if (group === 'workspace') return fileRows;
-    const found = sections(options, wantsDocuments ? docs : [], query, group);
+    const found = sections(options, wantsDocuments ? docs : [], query, group, pickable);
     return fileRows.concat(
       found.flatMap((section): Row[] => [
         ...section.items.map((candidate): Row => ({ kind: 'item', group: section.group, candidate })),
@@ -212,7 +218,7 @@ export function useMentionMenu(
           : []),
       ]),
     );
-  }, [open, group, query, options, wantsDocuments, docs, files, wantsFiles, references.data]);
+  }, [open, group, query, options, wantsDocuments, docs, files, wantsFiles, references.data, pickable]);
 
   const busy = loading || (wantsDocuments && documents.isFetching) || (wantsFiles && references.isFetching);
   const empty = rows.length > 0 || busy ? null : '没有匹配的内容';
@@ -232,7 +238,7 @@ export function useMentionMenu(
         : null;
 
   const choose = (row: Row) => {
-    if (row.kind === 'item') onPick(row.candidate.mention);
+    if (row.kind === 'item') onPick(row.candidate.mention, row.candidate.open);
     else if (row.kind === 'file') files?.insert(row.file);
     else setGroup(row.group);
   };

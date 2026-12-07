@@ -1,6 +1,6 @@
 """空闲清扫与孤儿回收。
 
-Docker 没有空闲超时：容器会一直跑到有人停它。没有清扫，一个被丢下的会话就永远占着宿主机的内存与 CPU。
+Docker 与 K8s 都没有空闲超时：容器会一直跑到有人停它。没有清扫，一个被丢下的会话就永远占着机器的内存与 CPU。
 - 最后一次使用时间读容器里活动标记的 mtime（每次 exec 顺手 touch），没有就退回容器创建时间；
 - 空闲超过容器创建时写在 label 上的 TTL（默认 1800 秒）就**删除**容器，不暂停：Docker 的 pause 让内存继续
   驻留在宿主机上，暂停一个没人要的沙箱什么也省不下；
@@ -19,13 +19,12 @@ Docker 没有空闲超时：容器会一直跑到有人停它。没有清扫，�
 import asyncio
 import logging
 import time
-from collections.abc import Awaitable, Callable
-from datetime import datetime
+from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Protocol
 
+from .backend import Instance, SandboxBackend, State
 from .containers import COMPONENT, LABEL_COMPONENT, LABEL_IDLE_TTL, SandboxKey
 from .contract import SandboxError
-from .docker_engine import DockerEngine
 from .scripts import ACTIVITY_MARKER
 
 log = logging.getLogger(__name__)
@@ -43,22 +42,8 @@ class Guard(Protocol):
     def is_busy(self, key: Any) -> bool: ...
 
 
-def _timestamp(raw: Any) -> float | None:
-    if not isinstance(raw, str) or not raw:
-        return None
-    try:
-        parsed = datetime.fromisoformat(raw)
-    except ValueError:
-        return None
-    return parsed.timestamp() if parsed.year > 1 else None
-
-
-# 容器列表里的 State：这几种算停着（没占内存，文件系统还在）
-STOPPED_STATES = frozenset({"exited", "created"})
-
-
-def _state(item: dict[str, Any]) -> str:
-    return str(item.get("State") or "").lower()
+# 这几种算停着（没占内存）
+STOPPED_STATES = frozenset({State.STOPPED, State.CREATED})
 
 
 def managed_filter() -> dict[str, str]:
@@ -66,15 +51,15 @@ def managed_filter() -> dict[str, str]:
 
 
 class IdleSweeper:
-    def __init__(self, engine: DockerEngine, guard: Guard, *, default_ttl_seconds: int,
+    def __init__(self, backend: SandboxBackend, guard: Guard, *, default_ttl_seconds: int,
                  min_interval_seconds: float = 60.0, clock: Callable[[], float] = time.time,
                  labels: dict[str, str] | None = None,
-                 key_of: Callable[[dict[str, str] | None], Any] = SandboxKey.from_labels,
-                 activity: Callable[[dict[str, Any]], Awaitable[float | None]] | None = None,
-                 before_remove: Callable[[dict[str, Any]], Awaitable[None]] | None = None,
+                 key_of: Callable[[Mapping[str, str] | None], Any] = SandboxKey.from_labels,
+                 activity: Callable[[Instance], Awaitable[float | None]] | None = None,
+                 before_remove: Callable[[Instance], Awaitable[None]] | None = None,
                  keep_stopped_seconds: int | None = None,
                  name: str = "sandbox-idle-sweep") -> None:
-        self._engine = engine
+        self._backend = backend
         self._guard = guard
         self._ttl = default_ttl_seconds
         self._interval = min_interval_seconds
@@ -115,13 +100,13 @@ class IdleSweeper:
 
     async def sweep(self) -> int:
         reclaimed = 0
-        for item in await self._engine.list_containers(self._labels):
+        for item in await self._backend.list_by_labels(self._labels):
             # 分两段时，停着的按「TTL + 保留期」判，删之前没什么要存的（编辑器没在跑）
-            stopped = self._keep_stopped is not None and _state(item) in STOPPED_STATES
+            stopped = self._keep_stopped is not None and item.state in STOPPED_STATES
             extra = self._keep_stopped if stopped and self._keep_stopped is not None else 0
             if not await self.is_idle(item, extra=extra):
                 continue
-            key = self._key_of(item.get("Labels"))
+            key = self._key_of(item.labels)
             if key is None:
                 reclaimed += await self._remove(item)
                 continue
@@ -129,7 +114,7 @@ class IdleSweeper:
                 if self._guard.is_busy(key) or not await self.is_idle(item, extra=extra):
                     continue
                 # 停着的到了保留期删；坏掉的（dead）停不了，空闲到时间直接删
-                if stopped or _state(item) == "dead":
+                if stopped or item.state is State.DEAD:
                     reclaimed += await self._remove(item)
                     continue
                 if self._before_remove is not None and not await self._prepare(key, item):
@@ -137,15 +122,15 @@ class IdleSweeper:
                 reclaimed += await (self._stop(item) if self._keep_stopped is not None else self._remove(item))
         return reclaimed
 
-    async def _stop(self, item: dict[str, Any]) -> int:
+    async def _stop(self, item: Instance) -> int:
         try:
-            await self._engine.stop_container(str(item["Id"]))
+            await self._backend.stop(item.id)
         except SandboxError:  # 一个停不掉不影响其他的，下一轮再试
             log.warning("空闲清扫：停止容器失败")
             return 0
         return 1
 
-    async def _prepare(self, key: Any, item: dict[str, Any]) -> bool:
+    async def _prepare(self, key: Any, item: Instance) -> bool:
         """删之前的那件事；跑完还能删（没人在这期间用起来）才是 True。"""
         assert self._before_remove is not None
         try:
@@ -154,26 +139,24 @@ class IdleSweeper:
             log.warning("回收前的处理失败，照样回收", exc_info=True)
         return not self._guard.is_busy(key) and await self.is_idle(item)
 
-    async def _remove(self, item: dict[str, Any]) -> int:
+    async def _remove(self, item: Instance) -> int:
         try:
-            await self._engine.remove_container(str(item["Id"]))
+            await self._backend.remove(item.id)
         except SandboxError:  # 一个删不掉不影响其他的，下一轮再试
             log.warning("沙箱空闲清扫：删除容器失败")
             return 0
         return 1
 
-    def ttl_for(self, item: dict[str, Any]) -> int:
+    def ttl_for(self, item: Instance) -> int:
         """优先用容器创建时写下的 TTL，不拿当前配置去套别的配置建的容器。"""
-        raw = (item.get("Labels") or {}).get(LABEL_IDLE_TTL, "")
+        raw = item.labels.get(LABEL_IDLE_TTL, "")
         return int(raw) if str(raw).isdigit() else self._ttl
 
-    async def last_activity(self, item: dict[str, Any]) -> float | None:
+    async def last_activity(self, item: Instance) -> float | None:
         if self._activity is not None:
             return await self._activity(item)
-        created = item.get("Created")
-        fallback = float(created) if isinstance(created, int | float) and created > 0 else None
-        stat = await self._engine.stat_path(str(item["Id"]), ACTIVITY_MARKER)
-        marker = _timestamp((stat or {}).get("mtime"))
+        fallback = item.created
+        marker = await self._backend.modified_at(item.id, ACTIVITY_MARKER)
         if marker is None:
             return fallback
         if marker > self._clock() + CLOCK_SKEW_SECONDS:
@@ -181,7 +164,7 @@ class IdleSweeper:
             return fallback
         return marker
 
-    async def is_idle(self, item: dict[str, Any], *, extra: int = 0) -> bool:
+    async def is_idle(self, item: Instance, *, extra: int = 0) -> bool:
         """空闲超过 TTL（再加 extra 秒，停着的按保留期算）。"""
         ttl = self.ttl_for(item)
         if ttl <= 0:
@@ -195,7 +178,7 @@ class IdleSweeper:
         return last is not None and self._clock() - last > ttl
 
 
-async def reap_orphans(engine: DockerEngine, guard: Guard, is_live: LiveCheck, *, grace_seconds: float,
+async def reap_orphans(backend: SandboxBackend, guard: Guard, is_live: LiveCheck, *, grace_seconds: float,
                        clock: Callable[[], float] = time.time) -> int:
     """删掉会话已经不存在的沙箱容器（默认没有调用方）。
 
@@ -204,11 +187,10 @@ async def reap_orphans(engine: DockerEngine, guard: Guard, is_live: LiveCheck, *
     """
     deleted = 0
     cutoff = clock() - grace_seconds
-    for item in await engine.list_containers(managed_filter()):
-        created = item.get("Created")
-        if grace_seconds > 0 and isinstance(created, int | float) and created > cutoff:
+    for item in await backend.list_by_labels(managed_filter()):
+        if grace_seconds > 0 and item.created is not None and item.created > cutoff:
             continue
-        key = SandboxKey.from_labels(item.get("Labels"))
+        key = SandboxKey.from_labels(item.labels)
         if key is not None:
             try:
                 if await is_live(key.workspace_id, key.session_id):
@@ -219,7 +201,7 @@ async def reap_orphans(engine: DockerEngine, guard: Guard, is_live: LiveCheck, *
             if guard.is_busy(key):
                 continue
         try:
-            await engine.remove_container(str(item["Id"]))
+            await backend.remove(item.id)
         except SandboxError:
             continue
         deleted += 1

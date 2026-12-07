@@ -9,7 +9,10 @@
 - `POST /internal/extensions/sandbox/write`：整文件写入；
 - `POST /internal/extensions/sandbox/ssh-identity`：流式执行的登录账号与本会话容器的主机公钥（打开流式执行才有）；
 - `WS /internal/extensions/sandbox/ssh`：流式执行的字节管道，宿主的 ssh 客户端经它连进容器里的 `sshd -i`
-  （令牌放 Authorization，本次的临时公钥放 X-KnowWork-SSH-Key，见 ssh_pipe.py）。
+  （令牌放 Authorization，本次的临时公钥放 X-KnowWork-SSH-Key，见 ssh_pipe.py）；
+- `WS /internal/extensions/sandbox/environment`：官方执行环境的字节管道，宿主的官方执行环境经它连进容器里的官方守护进程
+  （令牌放 Authorization，宿主那份守护进程的摘要放 X-KnowWork-Environment-Digest，见 environment_pipe.py；关了
+  KNOWWORK_SANDBOX_ENVIRONMENT_ENABLED、镜像旧或守护进程和宿主不是同一版时以 4409 关掉，一时建不起来是 1011）。
 
 鉴权沿用本会话的工具令牌（受众 tools），另按当前授权再判一次是不是空间成员，权限收回立即生效。
 exec 带上宿主报的「本会话加载过的技能」（skills），这里按此刻的会话清单取它们的环境变量加进命令（skill_env，技能那边判），
@@ -24,7 +27,7 @@ import base64
 import binascii
 import contextlib
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Annotated, Any, Protocol
 
 from fastapi import APIRouter, Header, Request, WebSocket, WebSocketDisconnect
@@ -34,8 +37,9 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from ..tools.service import ToolAccessError
 from ..tools.tokens import ToolTokenClaims
 from ..workpath import InvalidPath, decode
+from .container_sandbox import ContainerSandbox, PathStat, SandboxFileError
 from .contract import SandboxError, SandboxTooLarge
-from .docker_sandbox import DockerSessionSandbox, PathStat, SandboxFileError
+from .environment_pipe import EnvironmentPipes, EnvironmentUnavailable, InvalidDigest
 from .output import mask
 from .ssh_pipe import InvalidKey, SshPipes, SshUnavailable
 
@@ -52,8 +56,9 @@ class TokenVerifier(Protocol):
 
 
 MemberCheck = Callable[[str, str], bool]
-# (空间, 用户, 本会话加载过的技能名) → 要加进命令的环境变量
-SkillEnv = Callable[[str, str, list[str]], Awaitable[dict[str, str]]]
+# (空间, 用户, 会话, 本会话加载过的技能名) → (要加进命令的环境变量, 输出里要打码的真值)。配了出网代理时环境变量里
+# 是代填凭据的占位符（不用打码）加上加载过的技能的后备凭据真值（要打码），见 skills/environment.py
+SkillEnv = Callable[[str, str, str, list[str]], Awaitable[tuple[Mapping[str, str], Sequence[str]]]]
 
 
 class _Body(BaseModel):
@@ -152,9 +157,9 @@ class _WebSocketPeer:
 WS_UNAUTHORIZED, WS_FORBIDDEN, WS_UNAVAILABLE, WS_INVALID = 4401, 4403, 4409, 4400
 
 
-def build_internal_router(sandbox: DockerSessionSandbox, tokens: TokenVerifier, is_member: MemberCheck, *,
+def build_internal_router(sandbox: ContainerSandbox, tokens: TokenVerifier, is_member: MemberCheck, *,
                           max_timeout_seconds: float, skill_env: SkillEnv | None = None,
-                          ssh: SshPipes | None = None) -> APIRouter:
+                          ssh: SshPipes | None = None, environment: EnvironmentPipes | None = None) -> APIRouter:
     router = APIRouter()
 
     async def guarded(authorization: str | None, request: Request, model: type[_Body],
@@ -177,13 +182,13 @@ def build_internal_router(sandbox: DockerSessionSandbox, tokens: TokenVerifier, 
 
     async def do_exec(claims: ToolTokenClaims, body: _ExecBody, request: Request) -> dict[str, Any]:
         timeout = min(body.timeout_ms / 1000, max_timeout_seconds)
-        secrets = await skill_env(claims.workspace_id, claims.user_id, body.skills) \
-            if skill_env is not None and body.skills else {}
+        secrets, hidden = await skill_env(claims.workspace_id, claims.user_id, claims.session_id, body.skills) \
+            if skill_env is not None else ({}, ())
         result = await _until_disconnected(request, sandbox.exec(
             claims.workspace_id, claims.session_id, body.argv, timeout_seconds=timeout,
             max_output_bytes=body.max_output_bytes, workdir=decode(body.cwd),
             env={**body.env, **secrets}))
-        hidden = list(secrets.values())
+        hidden = list(hidden)
         return {"exitCode": result.exit_code, "stdout": mask(result.stdout, hidden),
                 "stderr": mask(result.stderr, hidden), "timedOut": result.timed_out, "truncated": result.truncated}
 
@@ -238,22 +243,10 @@ def build_internal_router(sandbox: DockerSessionSandbox, tokens: TokenVerifier, 
         router.add_api_route(f"{PREFIX}/{operation}", endpoint(), methods=["POST"])
 
     async def ssh_pipe(websocket: WebSocket) -> None:
-        authorization = websocket.headers.get("authorization", "")
         public_key = websocket.headers.get("x-knowwork-ssh-key", "")
-        try:
-            if not authorization.startswith("Bearer "):
-                raise ToolAccessError(401, "unauthorized", "令牌无效")
-            claims = tokens.verify(authorization[7:])
-        except ToolAccessError:
-            await websocket.close(code=WS_UNAUTHORIZED)
+        claims = await _accept(websocket, available=ssh is not None)
+        if claims is None or ssh is None:
             return
-        if not is_member(claims.user_id, claims.workspace_id):
-            await websocket.close(code=WS_FORBIDDEN)
-            return
-        if ssh is None:
-            await websocket.close(code=WS_UNAVAILABLE)
-            return
-        await websocket.accept()
         try:
             await ssh.relay(claims.workspace_id, claims.session_id, public_key, _WebSocketPeer(websocket),
                             still_allowed=lambda: is_member(claims.user_id, claims.workspace_id))
@@ -270,4 +263,47 @@ def build_internal_router(sandbox: DockerSessionSandbox, tokens: TokenVerifier, 
             await websocket.close(code=code)
 
     router.add_api_websocket_route(f"{PREFIX}/ssh", ssh_pipe)
+
+    async def environment_pipe(websocket: WebSocket) -> None:
+        digest = websocket.headers.get("x-knowwork-environment-digest") or None
+        claims = await _accept(websocket, available=environment is not None)
+        if claims is None or environment is None:
+            return
+        # 守护进程的环境变量：这段会话代填凭据的占位符（不报加载过的技能：后备凭据不进守护进程，见 environment_pipe.py）
+        env = (await skill_env(claims.workspace_id, claims.user_id, claims.session_id, []))[0] \
+            if skill_env is not None else {}
+        try:
+            await environment.relay(claims.workspace_id, claims.session_id, env, _WebSocketPeer(websocket),
+                                    still_allowed=lambda: is_member(claims.user_id, claims.workspace_id), digest=digest)
+        except EnvironmentUnavailable:
+            code = WS_UNAVAILABLE
+        except InvalidDigest:
+            code = WS_INVALID
+        except SandboxError as error:
+            log.warning("执行环境管道没有建起来：%s", error)
+            code = 1011
+        else:
+            code = 1000
+        with contextlib.suppress(Exception):
+            await websocket.close(code=code)
+
+    async def _accept(websocket: WebSocket, *, available: bool) -> ToolTokenClaims | None:
+        """握手阶段认令牌、判成员、看部署支不支持。先接受再按关闭码关：没接受就关，服务器只回 HTTP 403，
+        宿主分不清令牌不对、没权限还是部署不支持（不支持时它要改走老路）。"""
+        authorization = websocket.headers.get("authorization", "")
+        try:
+            if not authorization.startswith("Bearer "):
+                raise ToolAccessError(401, "unauthorized", "令牌无效")
+            claims = tokens.verify(authorization[7:])
+            code = WS_FORBIDDEN if not is_member(claims.user_id, claims.workspace_id) else \
+                WS_UNAVAILABLE if not available else None
+        except ToolAccessError:
+            code = WS_UNAUTHORIZED
+        await websocket.accept()
+        if code is not None:
+            await websocket.close(code=code)
+            return None
+        return claims
+
+    router.add_api_websocket_route(f"{PREFIX}/environment", environment_pipe)
     return router

@@ -219,6 +219,39 @@ describe('管理后台的插件页', () => {
     });
   });
 
+  it('选了全体成员，部门照样能单独选来给更高的档（全体成员使用 + 财务部编辑）', async () => {
+    const calls = routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/departments`]: jsonResponse([{ id: 'd1', name: '财务部' }]),
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse({ ...NO_UPLOADS, plugins: [SHARED] }),
+      [`PUT ${B}/plugins/uploads/*`]: jsonResponse(SHARED),
+    });
+    renderWithApp(<PluginsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '空间插件' }));
+    const row = (await screen.findByText('expense-check')).closest('tr')!;
+    await userEvent.click(within(row).getByRole('button', { name: '给谁用' }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('button', { name: '全体成员' }));
+    const tree = await screen.findByRole('tree', { name: '给谁用' });
+    const finance = await within(tree).findByRole('button', { name: '财务部' });
+    expect(finance).not.toBeDisabled();
+    expect(within(finance.closest('li') as HTMLElement).queryByText('已包含')).not.toBeInTheDocument();
+    await userEvent.click(finance);
+    await userEvent.keyboard('{Escape}');
+    const dept = within(dialog).getByText('财务部', { selector: '.kw-tiered-users-name' }).closest('li')!;
+    await userEvent.click(within(dept).getByRole('button'));
+    await userEvent.click(await screen.findByRole('option', { name: /^编辑/ }));
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() => expect(calls.find('PUT', `${B}/plugins/uploads/${SHARED.id}`)).toHaveLength(1));
+    expect(calls.find('PUT', `${B}/plugins/uploads/${SHARED.id}`)[0]?.body).toEqual({
+      grants: [
+        { subject: 'role:editor', action: 'use' },
+        { subject: 'dept:d1', action: 'edit' },
+      ],
+    });
+  });
+
   it('预置插件也有给谁用（同空间插件，只有使用一档，不显示定档）', async () => {
     const calls = routeFetch({
       ...ADMIN_EXTRA,
@@ -293,7 +326,13 @@ describe('管理后台的插件页', () => {
     expect(calls.find('PUT', `${B}/plugins/settings`)[1]?.body).toMatchObject({ blocked: ['my-weekly'] });
   });
   it('成员提交上来的：页签标出待处理的个数，排在最前；转之前说清转完默认启用、全体成员都能用', async () => {
-    const submitted = { ...PERSONAL, id: 'pi_' + 'c'.repeat(32), name: 'team-expense', submitted: true };
+    const submitted = {
+      ...PERSONAL,
+      id: 'pi_' + 'c'.repeat(32),
+      name: 'team-expense',
+      title: '部门报销台账',
+      submitted: true,
+    };
     const calls = routeFetch({
       ...ADMIN_EXTRA,
       [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
@@ -302,12 +341,15 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     await userEvent.click(await screen.findByRole('tab', { name: '成员安装的（1 个待处理）' }));
-    await screen.findByText('team-expense');
+    await screen.findByText('部门报销台账');
     const rows = screen.getAllByRole('row').slice(1);
-    expect(rows[0]).toHaveTextContent('team-expense');
+    expect(rows[0]).toHaveTextContent('部门报销台账');
     expect(rows[0]).toHaveTextContent('已提交给你');
     await userEvent.click(within(rows[0]!).getByRole('button', { name: '转成空间插件' }));
-    expect(await screen.findByText(/转完默认启用、全体成员都能用/)).toBeInTheDocument();
+    // 确认框写作者写的标题，不写内部包名
+    expect(
+      await screen.findByText(/把「部门报销台账」转成空间插件？转完默认启用、全体成员都能用/),
+    ).toBeInTheDocument();
     await userEvent.click(screen.getAllByRole('button', { name: '转成空间插件' }).at(-1)!);
     await waitFor(() =>
       expect(calls.find('POST', `${B}/plugins/uploads/${submitted.id}/adopt`)).toHaveLength(1),

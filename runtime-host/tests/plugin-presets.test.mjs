@@ -5,7 +5,7 @@
  * - 宿主重启后恢复：按合同重新装，工具和历史都在；恢复时清单变了就按新的装；
  * - 官方子 Agent 接到父会话的预设；
  * - 不认识的插件键：开会话失败并说明是哪个；
- * - 会话策略的 deny 收不掉预设里的工具（所以可用性只由清单决定），全局工具照样收得掉；
+ * - 会话策略的 deny 对预设里的工具和全局工具一样收得掉（DSH 0.2.3-alpha.3 起 restrict 的 deny 认所有继承来的工具）；
  * - 环境层登记的会话预设（合同里的 preset，例如造插件的创造模式）：带了的会话才有它的工具，不认识的开不了。
  */
 
@@ -122,7 +122,7 @@ test('官方子 Agent 接到父会话的预设', async () => {
   }
 })
 
-test('不认识的插件键开不了会话；deny 收不掉预设里的工具、收得掉全局工具', async () => {
+test('不认识的插件键开不了会话；deny 对预设里的工具和全局工具一样收得掉', async () => {
   const gateway = await startOpenAiStub({ script: [{ text: '好的' }] })
   const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [bizTool('kw_biz_lookup')] } })
   const host = await boot(gateway, tools)
@@ -137,8 +137,9 @@ test('不认识的插件键开不了会话；deny 收不掉预设里的工具、
     assert.ok((await open(host, 'p-deny', { plugins: ['probe'], policy: { deny: ['kw_preset_probe', 'kw_echo'] } })).status < 300)
     await turn(host, 'p-deny', '你好')
     const seen = names(chat(gateway).at(-1))
-    assert.ok(seen.includes('kw_preset_probe'), '预设里的工具不受 deny 影响：可用性只由清单决定')
+    assert.ok(!seen.includes('kw_preset_probe'), '预设里的工具也被会话策略的 deny 收掉')
     assert.ok(!seen.includes('kw_echo'), '全局工具照样被 deny 收掉')
+    assert.ok(seen.includes('kw_biz_lookup'), '没被 deny 的业务工具照常在')
   } finally {
     await host.stop()
     await gateway.close()

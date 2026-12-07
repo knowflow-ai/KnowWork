@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[3]
 COMPOSE = REPO / "deploy" / "docker-compose.yml"
 SANDBOX = REPO / "deploy" / "docker-compose.sandbox.yml"
 MINERU_ASCEND = REPO / "deploy" / "docker-compose.mineru-ascend.yml"
+EGRESS = REPO / "deploy" / "docker-compose.egress.yml"
 VERSION = (REPO / "VERSION").read_text().strip()
 ENV = {"KNOWWORK_RUSTFS_ACCESS_KEY": "ci-access", "KNOWWORK_RUSTFS_SECRET_KEY": "ci-secret", "PATH": "/usr/bin:/bin"}
 
@@ -122,7 +123,7 @@ def test_sandbox_image_is_build_only_behind_a_profile():
     text = COMPOSE.read_text()
     assert "deploy/docker/sandbox.Dockerfile" in text and "profiles: [sandbox]" in text
     dockerfile = (REPO / "deploy" / "docker" / "sandbox.Dockerfile").read_text()
-    for needle in ("python:3.12-slim-trixie", "node:22", "jq", "pandas", "openpyxl", "python-docx", "matplotlib",
+    for needle in ("python:3.12-slim-trixie", "node:24", "jq", "pandas", "openpyxl", "python-docx", "matplotlib",
                    "useradd -u 1000", "/workspace",
                    # 自带 Office 技能的工具链（照搬 KnowFlow）
                    "libreoffice-writer-nogui", "libreoffice-calc-nogui", "libreoffice-impress-nogui", "poppler-utils",
@@ -248,3 +249,17 @@ def test_ascend_mineru_overlay_stays_on_its_internal_network():
         assert env["KNOWWORK_MINERU_SERVER_URL"] == "http://mineru-vlm:30000", name
     # 其余服务原样：叠加文件只多出这两个服务和一张网
     assert set(services) - set(_config(SANDBOX)["services"]) == {"mineru-api", "mineru-vlm"}
+
+
+def test_egress_proxy_is_off_by_default_and_its_overlay_keeps_it_away_from_data():
+    """出网代理默认不带（12-07 定）；叠上以后代理只接 api 的内部端口、外网和会话容器那张内部网络，碰不到数据库；
+    api、worker 的出网设置一致（决定容器姿态），会话容器那张网是 internal。"""
+    assert "egress-proxy" not in _config(SANDBOX)["services"]
+    assert "KNOWWORK_SANDBOX_EGRESS_PROXY" not in _config(SANDBOX)["services"]["api"]["environment"]
+    config = _config(SANDBOX, EGRESS)
+    services = config["services"]
+    assert set(services["egress-proxy"]["networks"]) == {"host-link", "egress", "sandbox-egress"}
+    assert config["networks"]["sandbox-egress"]["internal"] is True
+    keys = [key for key in services["api"]["environment"] if "EGRESS" in key]
+    assert keys and all(services["api"]["environment"][key] == services["worker"]["environment"][key] for key in keys)
+    assert services["api"]["environment"]["KNOWWORK_SANDBOX_EGRESS_PROXY"] == "egress-proxy:8080"

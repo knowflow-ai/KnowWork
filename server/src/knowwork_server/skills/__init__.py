@@ -17,6 +17,7 @@ from dataclasses import dataclass
 
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from ..kernel.tokens import derive_key
 from .api import build_router
 from .available import SkillAvailability
 from .blobstore import BlobStore, LocalBlobStore, S3BlobStore, make_s3_client
@@ -54,9 +55,10 @@ class Skills:
 
 def build_skills(master_key: str, sessionmaker: async_sessionmaker, access: AccessChecker, blobs: BlobStore, *,
                  basic_tools: frozenset[str] = DEFAULT_BASIC_TOOLS, token_ttl_seconds: int = 900,
-                 bundled: BundledFetch | None = None) -> Skills:
-    """bundled：问宿主要内置技能清单（内核合同的 bundled_skills）；不给就不列内置技能。"""
-    catalog = SkillCatalog(sessionmaker, access, blobs)
+                 bundled: BundledFetch | None = None, egress_proxied: bool = False) -> Skills:
+    """bundled：问宿主要内置技能清单（内核合同的 bundled_skills）；不给就不列内置技能。
+    egress_proxied：部署开了出网代理（技能凭据才能代填，见 views.catalog_entry）。"""
+    catalog = SkillCatalog(sessionmaker, access, blobs, proxied=egress_proxied)
     env_box = EnvBox.from_master_key(master_key)
     service = SkillService(sessionmaker, access, blobs, basic_tools=basic_tools, env_box=env_box)
     bundled_skills = BundledSkills(bundled)
@@ -66,7 +68,8 @@ def build_skills(master_key: str, sessionmaker: async_sessionmaker, access: Acce
         available=SkillAvailability(catalog, bundled_skills),
         layers=UpperSkills(sessionmaker, access, bundled_skills),
         platform=PlatformSkillAdmin(sessionmaker, access, service),
-        environment=SkillEnvironment(sessionmaker, catalog, env_box),
+        environment=SkillEnvironment(sessionmaker, catalog, env_box,
+                                     placeholder_key=derive_key(master_key, "skill-env-placeholder")),
         delivery=SkillDelivery(catalog, SkillTokenSigner.from_master_key(master_key),
                                token_ttl_seconds=token_ttl_seconds),
         runs=SkillRunStore(sessionmaker),

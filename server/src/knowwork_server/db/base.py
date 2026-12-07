@@ -1,3 +1,5 @@
+import logging
+import socket
 from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -6,6 +8,8 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Session
 from sqlalchemy.pool import NullPool
+
+log = logging.getLogger(__name__)
 
 WORKSPACE_SETTING = "app.workspace_id"
 
@@ -38,8 +42,43 @@ class Base(DeclarativeBase):
     pass
 
 
+# 连数据库的 TCP 连接多久判断开（照 libpq 的 tcp_user_timeout 与 keepalives_*）。K8s 上主库所在的机器停了，连着它的连接
+# 不报错、一直挂到内核放弃重传（约 15 分钟）；取连接前的探活也挂在同一条上。12-05 停机演练里模型网关查库就这样卡了 13 分钟。
+# 发出的数据 10 秒没被确认、或空闲时 10 秒起每 5 秒探一次连着 3 次没回，就判这条连接断了，连接池换一条连新主库。
+# 起初是 30 秒：12-05 第二轮演练里切主后接口还报了约 1 分钟错（池里的死连接一条条撞超时），集群内网确认包几毫秒就回来，
+# 10 秒足够宽。只管 TCP（本机开发、测试走 unix socket）；没有的选项跳过（macOS 没有 TCP_USER_TIMEOUT、TCP_KEEPIDLE）
+TCP_USER_TIMEOUT_MS = 10_000
+TCP_KEEPALIVE = (("TCP_KEEPIDLE", 10), ("TCP_KEEPINTVL", 5), ("TCP_KEEPCNT", 3))
+
+
+def set_tcp_liveness(sock) -> None:
+    """给一条 TCP 连接设上 keepalive 与 TCP_USER_TIMEOUT（见上）。"""
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    for name, value in (*TCP_KEEPALIVE, ("TCP_USER_TIMEOUT", TCP_USER_TIMEOUT_MS)):
+        option = getattr(socket, name, None)
+        if option is not None:
+            sock.setsockopt(socket.IPPROTO_TCP, option, value)
+
+
+def _on_connect(dbapi_connection, _record) -> None:
+    """引擎每建一条新连接时调：取出 asyncpg 连接底下的套接字（SQLAlchemy 的 asyncpg 适配层）设上 TCP 存活检测。"""
+    transport = getattr(getattr(dbapi_connection, "_connection", None), "_transport", None)
+    sock = transport.get_extra_info("socket") if transport is not None else None
+    if sock is None or sock.family not in (socket.AF_INET, socket.AF_INET6):
+        return
+    try:
+        set_tcp_liveness(sock)
+    except (OSError, AttributeError):  # 设不上只少了检测，连接照用
+        log.warning("setting TCP liveness options on a database connection failed", exc_info=True)
+
+
+def _with_tcp_liveness(engine: AsyncEngine) -> AsyncEngine:
+    event.listen(engine.sync_engine, "connect", _on_connect)
+    return engine
+
+
 def make_engine(url: str, *, pool_size: int = 5, max_overflow: int = 10) -> AsyncEngine:
-    return create_async_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow)
+    return _with_tcp_liveness(create_async_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow))
 
 
 def make_held_engine(url: str) -> AsyncEngine:
@@ -47,7 +86,7 @@ def make_held_engine(url: str) -> AsyncEngine:
 
     它们占着的连接数随机器人数量涨；以前从处理请求的池子里拿，默认 5 + 10 = 15 条，启用 14 个机器人再加权限规则的
     LISTEN 就占满，启动时写机器人状态等不到连接，公开端口一直不开（2026-11-03 CI 撞上）。"""
-    return create_async_engine(url, poolclass=NullPool)
+    return _with_tcp_liveness(create_async_engine(url, poolclass=NullPool))
 
 
 def make_sessionmaker(engine: AsyncEngine) -> async_sessionmaker:

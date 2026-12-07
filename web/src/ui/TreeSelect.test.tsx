@@ -176,4 +176,35 @@ describe('多选时选上级即含下级', () => {
     expect(kb).toBeDisabled();
     expect(within(kb.closest('li') as HTMLElement).getByText('已包含')).toBeInTheDocument();
   });
+
+  it('上下级各选各的（independent，带档位的「给谁用」）：选了上级，下级照样能选、不写「已包含」，已选的下级也不去掉', async () => {
+    const changes: string[][] = [];
+    function Independent() {
+      const [value, setValue] = useState<string[]>([FOLDER]);
+      return (
+        <TreeSelect
+          multiple
+          independent
+          aria-label="知识库"
+          nodes={nodes}
+          value={value}
+          onChange={(next) => {
+            changes.push(next);
+            setValue(next);
+          }}
+          placeholder="选择知识库"
+          searchPlaceholder="搜索"
+          emptyMessage="没有"
+        />
+      );
+    }
+    renderWithApp(<Independent />);
+    await userEvent.click(screen.getByRole('button', { name: '产品资料' }));
+    const tree = await screen.findByRole('tree', { name: '知识库' });
+    const kb = within(tree).getByRole('button', { name: '电风扇说明书' });
+    expect(kb).not.toBeDisabled();
+    expect(within(kb.closest('li') as HTMLElement).queryByText('已包含')).not.toBeInTheDocument();
+    await userEvent.click(kb);
+    expect(changes.at(-1)).toEqual([FOLDER, KB]);
+  });
 });

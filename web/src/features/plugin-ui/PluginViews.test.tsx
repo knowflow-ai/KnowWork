@@ -132,11 +132,22 @@ const frameTitled = (title: string) =>
     return frame!;
   });
 
+/** 插件都在输入框 @ 里启动（原来在「+」里）：打 @ 加几个字，在菜单里选插件的这一项 */
+async function pickPlugin(name: RegExp, typed = '@审查') {
+  await userEvent.type(await screen.findByRole('textbox'), typed);
+  const option = await within(await screen.findByRole('listbox', { name: '@ 点名' })).findByRole('option', {
+    name,
+  });
+  await userEvent.click(option);
+  return option;
+}
+
 describe('对话页里的插件界面', () => {
-  it('输入框「+」里的插件打开右侧标签；界面调操作交给业务服务、回答送回 iframe；别处来的消息不理', async () => {
+  it('输入框 @ 里的插件打开右侧标签；界面调操作交给业务服务、回答送回 iframe；别处来的消息不理', async () => {
     openPage();
-    await userEvent.click(await screen.findByRole('button', { name: '添加文件或打开插件' }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: /审查台/ }));
+    await pickPlugin(/插件 审查台/);
+    // @ 的插件同时成了小标签：这一问优先用它的工具
+    expect(screen.getByText('合同审查台')).toBeInTheDocument();
     const pane = await screen.findByRole('region', { name: '审查台' });
     expect(within(pane).getByRole('tab', { name: /审查台/ })).toBeInTheDocument();
     await waitFor(() => expect(pane.querySelector('iframe')).not.toBeNull());
@@ -158,10 +169,14 @@ describe('对话页里的插件界面', () => {
     expect(html).not.toContain('<script src');
     // 共享宿主上不用另外备运行环境：打开界面不发预热
     expect(calls.some((c) => c.url.endsWith('/plugin-uis/warm'))).toBe(false);
-    // 只认有 app 的界面：旧写法的对话卡片不出现在「+」里
-    await userEvent.click(screen.getByRole('button', { name: '添加文件或打开插件' }));
-    expect(screen.queryByRole('menuitem', { name: /条款卡片/ })).not.toBeInTheDocument();
+    // 只认有 app 的界面：旧写法的对话卡片不出现在 @ 里；「+」只管添加文件
+    expect(screen.queryByRole('button', { name: '添加文件或打开插件' })).not.toBeInTheDocument();
+    const input = screen.getByRole('textbox');
+    await userEvent.type(input, '@审查');
+    expect(await screen.findByRole('option', { name: /插件 审查台/ })).toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: /条款卡片/ })).not.toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
+    await userEvent.clear(input);
     fromFrame(frame, {
       jsonrpc: '2.0',
       id: 7,
@@ -196,10 +211,26 @@ describe('对话页里的插件界面', () => {
     expect(calls.filter((c) => c.url.endsWith('/plugin-tools'))).toHaveLength(1);
   });
 
+  it('同名装回去版本号没变、包换了：开着的界面重新取源码、整个重建，不用刷新页面', async () => {
+    listing = { onDevice: false, plugins: [{ ...PLUGIN, digest: 'a'.repeat(64) }] };
+    openPage();
+    await pickPlugin(/插件 审查台/);
+    const pane = await screen.findByRole('region', { name: '审查台' });
+    await waitFor(() => expect(pane.querySelector('iframe')).not.toBeNull());
+    const first = pane.querySelector('iframe')!;
+    const fetched = () => calls.filter((c) => c.url === `${BASE}/plugin-uis/pi_1/desk`).length;
+    expect(fetched()).toBe(1);
+    // 创造模式里改完装回去：版本号还是 1.0.0，包的摘要变了；这一轮结束页面重新取清单
+    listing = { onDevice: false, plugins: [{ ...PLUGIN, digest: 'b'.repeat(64) }] };
+    push(ev.runStarted(1));
+    push(ev.runCompleted(2));
+    await waitFor(() => expect(fetched()).toBe(2));
+    await waitFor(() => expect(pane.querySelector('iframe')).not.toBe(first));
+  });
+
   it('标签条上的「全屏」把同一个界面铺满窗口（不另开一份、不重新加载）；Esc 退出；界面自己要全屏也行', async () => {
     openPage();
-    await userEvent.click(await screen.findByRole('button', { name: '添加文件或打开插件' }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: /审查台/ }));
+    await pickPlugin(/插件 审查台/);
     const pane = await screen.findByRole('region', { name: '审查台' });
     await waitFor(() => expect(pane.querySelector('iframe')).not.toBeNull());
     const frame = pane.querySelector('iframe')!;
@@ -244,32 +275,26 @@ describe('对话页里的插件界面', () => {
 
   it('运行时一个页面只取一次：关掉标签再打开、换个界面都不再下载', async () => {
     openPage();
-    const plus = async () =>
-      userEvent.click(await screen.findByRole('button', { name: '添加文件或打开插件' }));
-    await plus();
-    await userEvent.click(await screen.findByRole('menuitem', { name: /审查台/ }));
+    await pickPlugin(/插件 审查台/);
     const pane = await screen.findByRole('region', { name: '审查台' });
     await waitFor(() => expect(pane.querySelector('iframe')).not.toBeNull());
     await userEvent.click(within(pane).getByRole('button', { name: '关闭 审查台' }));
     await waitFor(() => expect(screen.queryByRole('region', { name: '审查台' })).not.toBeInTheDocument());
-    await plus();
-    await userEvent.click(await screen.findByRole('menuitem', { name: /审查台/ }));
+    await pickPlugin(/插件 审查台/);
     const again = await screen.findByRole('region', { name: '审查台' });
     await waitFor(() => expect(again.querySelector('iframe')).not.toBeNull());
     expect(calls.filter((c) => c.url === RUNTIME_URL)).toHaveLength(1);
   });
 
-  it('新对话页的「+」也列出能用的插件界面：选了就建一段对话、预热，进去在右边打开，输入框里打的字带过去', async () => {
+  it('新对话页的 @ 也列出能用的插件界面：选了就建一段对话、预热，进去在右边打开，输入框里打的字带过去', async () => {
     renderWithApp(<ChatPage />, {
       route: '/chat',
       path: '/chat',
       extraRoutes: { '/chat/:conversationId': <ChatPage /> },
     });
     await userEvent.type(await screen.findByRole('textbox'), '帮我看下这份');
-    await userEvent.click(await screen.findByRole('button', { name: '添加文件或打开插件' }));
-    const item = await screen.findByRole('menuitem', { name: /审查台/ });
-    expect(item.querySelector('svg')).not.toBeNull(); // 插件项前面有插件图标，和添加文件分开
-    await userEvent.click(item);
+    const item = await pickPlugin(/插件 审查台/, ' @审查');
+    expect(item.querySelector('svg')).not.toBeNull(); // 插件项前面有插件图标
     expect(await frameTitled('审查台')).toBeInTheDocument();
     const created = calls.find((c) => c.url === `${BASE}/conversations` && c.method === 'POST');
     expect(JSON.parse(String(created?.body))).toMatchObject({ title: '审查台' });
@@ -277,7 +302,7 @@ describe('对话页里的插件界面', () => {
     expect(calls.some((c) => c.url === `${BASE}/conversations/c9/warm` && c.method === 'POST')).toBe(true);
     // 只建对话、不发第一句；打的字留在输入框里
     expect(calls.some((c) => c.url.endsWith('/messages'))).toBe(false);
-    expect(screen.getByRole('textbox')).toHaveValue('帮我看下这份');
+    expect(screen.getByRole('textbox')).toHaveValue('帮我看下这份 ');
   });
 
   it('新对话页：没有能在云端打开的插件界面时「+」就是添加文件', async () => {

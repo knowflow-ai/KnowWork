@@ -1,5 +1,5 @@
 # syntax=docker/dockerfile:1.7
-# 会话沙箱镜像：Python 3.12、Node.js 22、Bash、jq、/workspace。
+# 会话沙箱镜像：Python 3.12、Node.js 24、Bash、jq、/workspace。
 # Office 工具链照 KnowFlow 的沙箱镜像（docker/sandbox/Dockerfile）：原生 LibreOffice（无界面的 Writer、Calc、Impress）
 # 负责转 PDF、渲染、重算公式与文档预览，poppler 出页面图片，pandoc / markitdown 读文档，docx-js 与 pptxgenjs 生成
 # Word 与 PPT；KnowFlow 自己写的辅助脚本放 /opt/knowwork/office（源文件在自带技能的资源目录 runtime-host/plugins/dsh-host/skills/resources/office），
@@ -14,7 +14,9 @@
 # Debian trixie（与 KnowFlow 沙箱镜像的 python:3.12-slim 一致）：LibreOffice 25.2。bookworm 只有 7.4，
 # 而照搬来的 Office 技能是在 25.2 上验证的（新函数、渲染与重算行为都有差异）
 ARG PYTHON_IMAGE=python:3.12-slim-trixie
-ARG NODE_IMAGE=node:22-bookworm-slim
+# Node 24：DSH 官方执行环境的守护进程要 ^24.22.3（v0.1.6 起读写文件与命令都经它）；技能的 Node 脚本也用这一个，
+# 不并存两个 Node
+ARG NODE_IMAGE=node:24.22.3-bookworm-slim
 ARG UV_IMAGE=ghcr.io/astral-sh/uv:0.7.8
 ARG NPM_REGISTRY=https://registry.npmjs.org
 
@@ -72,7 +74,7 @@ RUN npm install -g --no-audit --no-fund --registry="${NPM_REGISTRY}" \
 # 主机密钥在容器启动时现生成，镜像里不留私钥（openssh-server 安装时生成的那几把删掉，开源镜像是公开的）。
 # 官方辅助程序与 PTC 启动脚本装在工作区与临时目录之外（官方要求），版本必须与宿主锁定的 DSH 一致：宿主连接前
 # 比对摘要，对不上就拒绝；ci-runtime-host 的版本检查把这里的 DSH_VERSION 一起比对。没打开流式执行时都用不到。
-ARG DSH_VERSION=0.2.3-alpha.2
+ARG DSH_VERSION=0.2.3-alpha.4
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /etc/ssh/ssh_host_* \
@@ -85,8 +87,10 @@ ARG SUCRASE_VERSION=3.35.0
 RUN npm init -y >/dev/null \
  && npm install --no-audit --no-fund --registry="${NPM_REGISTRY}" \
       "@deepseek-ai/dsh-ssh@${DSH_VERSION}" "@deepseek-ai/dsh-ptc-runtime-node@${DSH_VERSION}" \
-      "@deepseek-ai/dsh-tools@${DSH_VERSION}" "sucrase@${SUCRASE_VERSION}" \
- && npm cache clean --force
+      "@deepseek-ai/dsh-tools@${DSH_VERSION}" "@deepseek-ai/dsh-environment@${DSH_VERSION}" "sucrase@${SUCRASE_VERSION}" \
+ && npm cache clean --force \
+ && mkdir -p /opt/dsh-environment \
+ && ln -s /opt/dsh-ssh/node_modules/@deepseek-ai/dsh-environment/lib/daemon.js /opt/dsh-environment/daemon.js
 COPY deploy/docker/sandbox-ssh/sshd_config /etc/ssh/sshd_config_kw
 
 # Office 辅助脚本（照搬 KnowFlow 的 docker/sandbox/office）：soffice 封装、公式重算、修订、批注、校验、缩略图等

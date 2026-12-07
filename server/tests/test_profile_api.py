@@ -43,13 +43,14 @@ class Profiles:
         self.bindings[conversation.id] = profile
 
 
-def client(sessionmaker, profiles, attachments=None, answer_modes=None, mention_kinds=None):
+def client(sessionmaker, profiles, attachments=None, answer_modes=None, mention_kinds=None, plugin_mentions=None):
     kernel = FakeKernel()
     writer, broadcaster = BatchWriter(sessionmaker), Broadcaster()
     pump = EventPump(kernel, sessionmaker, writer, broadcaster)
     service = ConversationService(kernel, sessionmaker, pump, EventFeed(sessionmaker, writer, broadcaster,
                                                                         pump.produced_upto), profiles=profiles,
-                                  attachments=attachments, answer_modes=answer_modes, mention_kinds=mention_kinds)
+                                  attachments=attachments, answer_modes=answer_modes, mention_kinds=mention_kinds,
+                                  plugin_mentions=plugin_mentions)
     app = FastAPI()
     app.include_router(build_router(service, token_actor(TOKEN)))
     app.include_router(build_answer_modes_router(answer_modes or AnswerModes(), token_actor(TOKEN)))
@@ -161,6 +162,33 @@ async def test_extension_mentions_are_checked_and_handed_over_before_the_mode_pr
     [turn] = kernel.sent
     assert [(m.type, m.kind, m.id, m.name, m.label) for m in turn.mentions] == [
         ("extension", "data_source", "p1", "销售库", "数据源")]
+    await pump.close()
+
+
+async def test_plugin_mentions_take_the_records_name_and_tools(sessionmaker):
+    """@ 的插件：只认这个人在这种对话里生效的（越不过插件的授权）；名字与工具名以插件记录为准交给宿主（前端给的只是编号）；
+    编号格式不对 422。"""
+    ledger, other = "pi_" + "a" * 32, "pi_" + "b" * 32
+    asked = []
+
+    async def known(workspace_id, user_id, on_device):
+        asked.append(on_device)
+        return {ledger: ("报销台账", ("ledger_add", "ledger_list"))}
+
+    http, pump, kernel = client(sessionmaker, Profiles(), plugin_mentions=known)
+    async with http:
+        created = (await http.post(CONV, json={}, headers=AUTH)).json()
+        url = f"{CONV}/{created['id']}/messages"
+        picked = {"type": "plugin", "id": ledger, "name": "前端写的名字"}
+        assert (await http.post(url, headers=AUTH, json={"text": "录一笔", "mentions": [picked]})).status_code == 202
+        refused = await http.post(url, headers=AUTH, json={"text": "x", "mentions": [{**picked, "id": other}]})
+        assert refused.status_code == 422 and refused.json()["detail"] == "没有这个插件，或它在这段对话里用不了"
+        for malformed in ({**picked, "id": "ledger"}, {**picked, "id": "pi_XYZ"}):
+            assert (await http.post(url, headers=AUTH, json={"text": "x", "mentions": [malformed]})).status_code == 422
+    assert asked == [False, False], "云端对话按云端生效的插件核对"
+    [turn] = kernel.sent
+    assert [(m.type, m.id, m.name, m.tools) for m in turn.mentions] == [
+        ("plugin", ledger, "报销台账", ("ledger_add", "ledger_list"))]
     await pump.close()
 
 

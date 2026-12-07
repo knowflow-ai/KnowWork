@@ -30,6 +30,7 @@ MODEL_MODULES = (
     "knowwork_server.channels.models",
     "knowwork_server.content_safety.models",
     "knowwork_server.plugins.models",
+    "knowwork_server.host_storage.models",
 )
 
 # 带 workspace_id 的业务表。identity 的表是全局的（账号跨空间），不在此列。

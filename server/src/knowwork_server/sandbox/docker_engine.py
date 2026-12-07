@@ -24,6 +24,7 @@ import requests
 from docker.errors import APIError, DockerException, NotFound
 from docker.utils.socket import frames_iter
 
+from .backend import InstanceConflict, InstanceNotFound, Sink
 from .contract import SandboxError
 from .docker_host import ClientFactory
 
@@ -33,14 +34,13 @@ UNAVAILABLE = "沙箱服务暂时不可用，请稍后再试"
 FAILED = "沙箱操作失败"
 IMAGE_UNAVAILABLE = "沙箱镜像不可用"
 T = TypeVar("T")
-Sink = Callable[[int, bytes], None]
 
 
-class DockerNotFound(SandboxError):
+class DockerNotFound(InstanceNotFound):
     pass
 
 
-class DockerConflict(SandboxError):
+class DockerConflict(InstanceConflict):
     pass
 
 
@@ -165,6 +165,9 @@ class DockerEngine:
 
     async def create_container(self, name: str, options: dict[str, Any]) -> str:
         return await self._call("create", lambda c: str(c.containers.create(name=name, **options).id))
+
+    async def connect_network(self, network: str, container_id: str) -> None:
+        await self._call("connect", lambda c: c.api.connect_container_to_network(container_id, network))
 
     async def start_container(self, container_id: str) -> None:
         await self._call("start", lambda c: c.api.start(container_id))
@@ -307,4 +310,4 @@ class DockerEngine:
         return await self._call("exec_inspect", lambda c: c.api.exec_inspect(exec_id))
 
 
-__all__ = ["DockerConflict", "DockerEngine", "DockerNotFound", "ExecStream", "translate"]
+__all__ = ["DockerConflict", "DockerEngine", "DockerNotFound", "ExecStream", "Sink", "translate"]

@@ -8,13 +8,15 @@
  * 官方插件据此把技能说明注入这一步，和用户自己在原话里打 /技能名 一样。
  * MCP 服务：这一轮优先用这个服务的工具，但不排斥别的资料和工具，
  * 点名也不代表授权做无关的操作；工具给不给、能不能调仍由业务服务按授权与连接决定。
+ * 插件（type 是 plugin，带它的工具名 tools）：同 MCP 服务，这一轮优先用它的工具；有界面的插件在页面上 @ 时还会打开它的界面
+ *   （页面自己做，这里只管告诉模型）。
  * 扩展登记的类型（type 是 extension，带 kind 与类型名 label，例如「数据源」）：只告诉模型用户点名了哪个，
  * 效果由业务服务在发消息前交给扩展做（例如问数把会话绑定到这个数据源），这里不另加规则。
  */
 
 export const MENTION_PREFIX = '[用户这一轮 @ 点名的范围] '
 export const MAX_MENTIONS = 30
-const TYPES = new Set(['knowledge_base', 'folder', 'document', 'tag', 'mcp', 'skill', 'extension'])
+const TYPES = new Set(['knowledge_base', 'folder', 'document', 'tag', 'mcp', 'skill', 'plugin', 'extension'])
 const KNOWLEDGE_TYPES = new Set(['knowledge_base', 'folder', 'document', 'tag'])
 const SKILL_NAME = /^[a-z0-9]+(?:-[a-z0-9]+)*$/
 const MCP_SERVER = /^(ent_)?[a-z][a-z0-9-]{0,23}$/ // 服务标识，工具名前缀 mcp__<标识>__ 里那段；企业 MCP 带 ent_ 前缀
@@ -22,6 +24,8 @@ const KIND = /^[a-z][a-z0-9_]{0,31}$/ // 同业务服务 kernel/contract.MENTION
 const MAX_LABEL = 20
 const MAX_NAME = 200
 const MAX_ID = 300
+const TOOL_NAME = /^[A-Za-z][A-Za-z0-9_-]{0,63}$/ // 同 answer-mode 与业务服务的工具名
+const MAX_PLUGIN_TOOLS = 64
 
 function invalid(message) {
   return Object.assign(new Error(message), { code: 'invalid_request' })
@@ -44,6 +48,13 @@ export function mentionsOf(raw) {
     const name = boundedName(item.name, 'name')
     if (item.type === 'skill' && !SKILL_NAME.test(id)) throw invalid('mentions.id 不是技能名')
     if (item.type === 'mcp' && !MCP_SERVER.test(id)) throw invalid('mentions.id 不是 MCP 服务标识')
+    if (item.type === 'plugin') {
+      const tools = item.tools ?? []
+      if (!Array.isArray(tools) || tools.length > MAX_PLUGIN_TOOLS || !tools.every(t => typeof t === 'string' && TOOL_NAME.test(t))) {
+        throw invalid('mentions.tools 要是工具名列表')
+      }
+      return { type: item.type, id, name, tools: [...new Set(tools)] }
+    }
     if (item.type === 'extension') {
       if (typeof item.kind !== 'string' || !KIND.test(item.kind)) throw invalid('mentions.kind 格式错误')
       return { type: item.type, id, name, kind: item.kind, label: boundedName(item.label, 'label', MAX_LABEL) }
@@ -66,6 +77,13 @@ export function mentionBlocks(mentions) {
     lines.push(`用户点名这一轮优先用这些外部服务：${services.join('、')}。回答前先用其中和问题相关的工具；`
       + '这不代替查其他资料，也不排斥别的可用工具，点名也不代表可以做与任务无关的操作；用户之后明确的要求优先。'
       + '如果你手上没有这些工具，告诉用户这个服务现在用不了，可以到「设置 → 连接」看看。')
+  }
+  const plugins = mentions.filter(m => m.type === 'plugin')
+    .map(m => (m.tools.length > 0 ? `「${m.name}」（工具：${m.tools.join('、')}）` : `「${m.name}」`))
+  if (plugins.length > 0) {
+    lines.push(`用户点名这一轮优先用这些插件：${plugins.join('、')}。回答前先用其中和问题相关的工具；`
+      + '这不排斥别的可用工具，点名也不代表可以做与任务无关的操作；用户之后明确的要求优先。'
+      + '如果你手上没有这些工具，告诉用户这个插件在这段对话里现在用不了。')
   }
   const named = new Map()
   for (const m of mentions.filter(m => m.type === 'extension')) named.set(m.label, [...(named.get(m.label) ?? []), m.name])

@@ -14,6 +14,8 @@ const text = (_args, value) => [{ type: 'text', text: String(value) }]
 /** @param {import('@deepseek-ai/cordis').Context} ctx */
 export function apply(ctx) {
   ctx.tools.register(defineTool({
+    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',
     name: 'kw_echo',
     description: '原样返回输入的文字。',
     parameters: { text: { type: 'string', required: true, description: '要返回的文字' } },
@@ -21,6 +23,8 @@ export function apply(ctx) {
     async execute(args) { return `echo: ${args.text}` },
   }))
   ctx.tools.register(defineTool({
+    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',
     name: 'kw_write',
     description: '把一段文字写入共享目录（需要用户确认）。',
     parameters: { text: { type: 'string', required: true, description: '要写入的文字' } },
@@ -28,6 +32,8 @@ export function apply(ctx) {
     async execute(args) { return `written: ${args.text}` },
   }))
   ctx.tools.register(defineTool({
+    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',
     name: 'kw_finalize',
     description: '提交最终结果前的检查。',
     parameters: { summary: { type: 'string', required: true, description: '结果摘要' } },
@@ -35,6 +41,8 @@ export function apply(ctx) {
     async execute(args) { return `finalized: ${args.summary}` },
   }))
   ctx.tools.register(defineTool({
+    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',
     name: 'kw_sleep',
     description: '等待指定毫秒数，用于测试长工具。',
     parameters: { ms: { type: 'number', required: true, description: '等待毫秒数' } },
@@ -58,6 +66,8 @@ export function apply(ctx) {
 function registerStreamProbes(ctx) {
   const cwdOf = exec => ctx.workingDirectory.ensure(exec.agent, exec.signal)
   ctx.tools.register(defineTool({
+    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',
     name: 'kw_ptc_probe',
     description: '在会话容器里跑一段 PTC 程序，程序回调宿主函数。',
     parameters: {},
@@ -76,6 +86,8 @@ function registerStreamProbes(ctx) {
     },
   }))
   ctx.tools.register(defineTool({
+    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',
     name: 'kw_pipe_probe',
     description: '在会话容器里起 cat，边写边读。',
     parameters: {},
@@ -98,6 +110,8 @@ function registerStreamProbes(ctx) {
     },
   }))
   ctx.tools.register(defineTool({
+    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',
     name: 'kw_terminal_probe',
     description: '在会话容器里开一个终端，两次输入之间保留 cd。',
     parameters: {},

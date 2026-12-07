@@ -45,8 +45,9 @@ function Overview({
           name={skill.name}
           env={manifest.env}
           filled={listed.envFilled}
+          hosts={listed.envHosts}
           pending={env.pending}
-          onSave={(values) => env.run({ skill, values })}
+          onSave={(changes) => env.run({ skill, changes })}
           onClose={() => setEditingEnv(false)}
         />
       ) : null}

@@ -1,38 +1,40 @@
 /**
  * 工具桥：把业务服务的工具接进 DSH 会话。
  *
- * - 会话打开时（官方 `agent/created`，串行且会等待监听者），用业务服务签发的短期令牌（受众 tools）
- *   拉取本会话可用的工具描述，用 `agent.ctx.tools.register()` 注册到**该 agent 的作用域层**。
- *   官方注册表支持按 agent 注册（作用域工具随 agent 释放自动注销，且只对该 agent 及其子 Agent 可见），
- *   所以不必全局注册再按会话 restrict 收窄，也不会让一个会话的工具出现在另一个会话里。
- * - 子 Agent 按会话头 parentSession 找到根会话，用根会话拉到的同一份描述注册到自己的作用域层，
- *   执行时带根会话的令牌；幂等键里的会话是实际发起调用的子会话。
+ * - 会话打开时（官方 `agent/created`，串行且会等待监听者），用业务服务签发的短期令牌（受众 tools）拉取本会话可用的
+ *   工具描述，做成官方工具定义，放进提供方登记表（session-tools.mjs，宿主插件这一层 `ctx.tools.include` 一次），再按智能体
+ *   给（照官方 DSH 0.2.3-alpha.3 的按智能体提供工具，@deepseek-ai/dsh-tools 的 AgentToolRegistry）。工具对智能体是继承来的，
+ *   回答方式、技能锁、会话策略都用官方 `restrict` 管（answer-mode、skill-unlock、tool-deny），和官方插件的工具一个规矩；
+ *   一段会话的工具只给这段会话的智能体，不会出现在别的会话里。
+ * - 子 Agent 按会话头 parentSession 找到根会话，给它根会话的同一份定义，执行时带根会话的令牌；幂等键里的会话是实际发起
+ *   调用的子会话。
  * - 是否审批看业务服务给的 `approval`（与风险等级分开）：`ask` 的工具在官方 `tools/pre-execute`
  *   返回 ask，由官方审批服务 `dsh-user-approval` 转给审批应答者（approval-broker）；`never` 直接放行。
  *   沙箱里的命令与文件工具是 never（隔离由容器负责），风险等级仍按真实值给审计与展示。
  * - 业务服务声明 `concurrent` 的工具（只读、无状态，例如知识检索）照官方写法声明 `isConcurrencySafe`：
  *   模型一步里发了几个这样的调用，官方循环同时执行（默认最多 10 个）；不声明的照旧一个一个来。
- * - 工具的 `guidance` 用官方 `systemPrompt.section` 注册到该 agent 的作用域层（同 dsh-mcp-client 注册
- *   MCP 服务说明的做法）；文本在每次组装时按该 agent 实际可见的业务工具求值，同一条规则只写一次，
- *   被 deny 或尚未被技能解锁的工具的规则不出现。
+ * - 工具的 `guidance`（使用规则）用官方 `systemPrompt.section` 注册到该 agent 的作用域层；文本在每次组装时按该 agent
+ *   此刻看得到的业务工具求值（被收窄掉的、没加载的不算），同一条规则只写一次。官方按智能体提供的工具不替提供方渲染
+ *   定义上的 `guidance`，由提供方按自己的登记表算（同官方网页搜索、计划模式）。
  * - 执行时回调 `POST /internal/extensions/tools/execute`，业务服务按令牌重新判定可用性，
  *   查或建动作回执后执行。同一调用重复执行时业务服务返回第一次的结果，不重复执行。
  *
- * - 被本会话某个技能认领的专业工具先不注册，模型加载了认领它的技能之后才注册（见 skill-unlock）。
- * - 管理员开了「按需加载」的 MCP 服务，它的工具也先不注册：系统提示里列名字，模型用该服务的加载器加进自己的工具清单
- *   （照官方 dsh-mcp-client 的按需加载，见 mcp-on-demand）。
- * - 会话策略 deny 里的业务工具根本不注册（官方 restrict 管不到作用域自己注册的工具，见 tool-deny）；
- *   deny 里既不是全局工具也不是本会话业务工具的名字，忽略并记一条宿主日志。
+ * - 被本会话某个技能认领的专业工具照常给，由 skill-unlock 收窄到模型加载了认领它的技能。
+ * - 管理员开了「按需加载」的 MCP 服务，它的工具先不给：系统提示里列名字，模型用该服务的加载器加进自己的工具清单
+ *   （照官方 dsh-mcp-client 的按需加载，见 mcp-on-demand），加载了才给这个智能体。
+ * - 会话策略 deny 里的业务工具不给（tool-deny 也会收窄掉）；deny 里既不是宿主工具也不是本会话业务工具的名字，
+ *   忽略并记一条宿主日志。
  *
- * 拉取失败、描述不合法、与全局工具重名时，会话打开失败（失败关闭），不会带着残缺的工具清单运行。
+ * 拉取失败、描述不合法、与宿主工具重名时，会话打开失败（失败关闭），不会带着残缺的工具清单运行。
  */
 
-import { allowedInMode } from './answer-mode.mjs'
+import { allowedInMode, refreshModeMask } from './answer-mode.mjs'
 import { BridgeError, createBridgeClient } from './tool-bridge-client.mjs'
-import { attachOnDemand, groupOnDemand, loaderNameOf, onDemandServerOf } from './mcp-on-demand.mjs'
+import { attachCatalogs, groupOnDemand, loaderNameOf, loaderOf, onDemandServerOf } from './mcp-on-demand.mjs'
+import { SessionToolRegistry } from './session-tools.mjs'
 import { ensureCatalog, lockedTools } from './skill-catalog.mjs'
-import { defer, lockTools } from './skill-unlock.mjs'
-import { resolveRootSession } from './state.mjs'
+import { lockTools } from './skill-unlock.mjs'
+import { onSessionDropped, resolveRootSession } from './state.mjs'
 import { denyOf, isDenied, unknownDenied } from './tool-deny.mjs'
 
 export const name = 'knowwork-tool-bridge'
@@ -68,6 +70,8 @@ export function apply(ctx, config) {
 
   function definitionOf(tool) {
     const definition = {
+      // 在宿主进程里经业务服务执行，和会话选没选官方执行环境无关（没声明的在选了以后一律报错，见 session-environment.mjs）
+      environment: 'independent',
       name: tool.name,
       description: tool.description,
       parameters: tool.inputSchema,
@@ -83,6 +87,8 @@ export function apply(ctx, config) {
       // 工具这边只认 exec.signal，不另起计时
       timeoutMs: executeTimeoutMs,
       async execute(args, exec) {
+        // 不带智能体的调用会走到提供方的代表定义（见 session-tools.mjs），业务工具一定要在对话里调
+        if (exec.agent === undefined) throw new Error(`${tool.name} 只能在对话里调用`)
         const root = resolveRootSession(exec.agent.session)
         if (root?.toolAccess === undefined) throw new Error('会话已释放，工具不可用')
         const result = await client.execute(root.toolAccess.token, {
@@ -104,39 +110,97 @@ export function apply(ctx, config) {
     return definition
   }
 
+  /** 业务工具的提供方登记表：宿主插件这一层包含一次，插件卸载时官方随之撤掉 */
+  const registry = new SessionToolRegistry()
+  ctx.tools.include(registry)
+  ctx.effect(() => onSessionDropped(sessionId => registry.forget(sessionId)))
+  /** 智能体 → 它用按需加载器加过的工具名（同官方：只算这个智能体的，子 Agent 与恢复的会话从空的开始） */
+  const loadedBy = new WeakMap()
+
+  /**
+   * 根会话拉到工具后，做好这段会话的全部定义（含按需服务的加载器）登记进提供方。被会话策略禁用的也登记（不给智能体）：
+   * 回答方式的放行名单按这段会话的全部业务工具算，名字官方得认得，不然 restrict 报「不认识的工具」、会话开不了。
+   * 被技能认领的不进按需目录（等技能加载了直接用，同原来）；加载器记在 root.bridgeLoaders，带它所在服务的工具声明过的
+   * 回答方式，回答方式的收窄名单要用。
+   */
+  function defineSession(root, owners) {
+    const all = root.bridgeTools ?? []
+    const usable = all.filter(tool => !isDenied(root, tool.name))
+    const groups = groupOnDemand(usable.filter(tool => !owners.has(tool.name)), log)
+    const onDemand = new Set([...groups.values()].flat().map(tool => tool.name))
+    const offeredOf = server => (groups.get(server) ?? []).filter(tool => allowedInMode(root, tool))
+    const loaders = [...groups.keys()].map(server => ({
+      server,
+      name: loaderNameOf(server),
+      answerModes: [...new Set(groups.get(server).flatMap(tool => tool.answerModes ?? ['agent']))],
+    }))
+    root.bridgeLoaders = loaders.map(({ name, answerModes }) => ({ name, answerModes }))
+    root.bridgeSetup = { usable, groups, onDemand, offeredOf }
+    registry.define(root.id, [
+      ...all.map(definitionOf),
+      ...loaders.map(({ server, name }) => {
+        const loader = loaderOf(server, () => offeredOf(server), (agent, names) => load(agent, names))
+        owned.set(loader, { name, approval: 'never' })  // 加载器也是我们给的：不审批，也不算宿主的工具
+        return loader
+      }),
+    ])
+  }
+
+  /** 给一个智能体它此刻该看到的业务工具：这段会话没被禁用的工具（按需的只给加载过的）加按需服务的加载器 */
+  function offer(agent) {
+    const root = resolveRootSession(agent.session)
+    const definitions = root === undefined ? undefined : registry.definitionsOf(root.id)
+    if (definitions === undefined || root.bridgeSetup === undefined) return
+    const loaded = loadedBy.get(agent) ?? new Set()
+    const { onDemand } = root.bridgeSetup
+    registry.offer(agent, [...definitions.values()].filter(definition => !isDenied(root, definition.name)
+      && (!onDemand.has(definition.name) || loaded.has(definition.name))))
+  }
+
+  /** 按需加载器加工具：记到这个智能体名下，重新给它 */
+  function load(agent, names) {
+    const loaded = loadedBy.get(agent) ?? new Set()
+    loadedBy.set(agent, loaded)
+    const present = names.filter(name => loaded.has(name))
+    const added = names.filter(name => !loaded.has(name))
+    for (const name of added) loaded.add(name)
+    if (added.length > 0) offer(agent)
+    return { added, present }
+  }
+
   ctx.on('agent/created', async ({ agent }) => {
     const root = resolveRootSession(agent.session)
     if (root === undefined) return
-    // 被技能认领的专业工具先不注册，等模型加载了认领它的技能再注册（skill-unlock）
+    // 被技能认领的专业工具收窄到模型加载了认领它的技能（skill-unlock，技能提供方也会调，幂等）
     const owners = lockedTools(await ensureCatalog(root))
     lockTools(agent, owners)
     const isRoot = root.id === String(agent.session.id)
     if (isRoot) {
       root.bridgeTools = root.toolAccess === undefined ? [] : await fetchTools(root)
       reportUnknownDenied(root)
+      defineSession(root, owners)
     }
-    const usable = (root.bridgeTools ?? []).filter(tool => !isDenied(root, tool.name))
-    for (const tool of usable) {
-      const register = () => { registerIn(agent, tool) }
-      if (owners.has(tool.name)) defer(agent, tool.name, register)
-      // 按需加载的先不注册：模型用该服务的加载器加（被技能认领的照旧等技能加载，不进按需目录）
-      else if (onDemandServerOf(tool) === undefined) register()
-    }
-    attachOnDemand(agent, groupOnDemand(usable.filter(tool => !owners.has(tool.name)), log), registerIn)
+    offer(agent)
+    // 业务工具登记好了，回答方式按它们重新收一次（回答方式先于工具桥跑时还不知道有哪些业务工具）
+    if (isRoot) refreshModeMask(agent)
+    const setup = root.bridgeSetup
+    if (setup !== undefined) attachCatalogs(agent, setup.groups, setup.offeredOf, name => visibleTo(agent, name))
     registerGuidance(agent, root.bridgeTools ?? [])
   })
 
-  /** 把一个业务工具注册进某个 Agent 的作用域。官方条件工具：每个模型步骤按回答方式算一次，快速问答下只留声明了 quick 的工具 */
-  function registerIn(agent, tool) {
-    const root = resolveRootSession(agent.session)
-    return agent.ctx.tools.register(definitionOf(tool), { when: () => allowedInMode(root, tool) })
+  /** 名字对这个智能体是否可见且是我们给的（收窄掉的读起来就是没有，同官方） */
+  function visibleTo(agent, name) {
+    try {
+      return owned.has(ctx.tools.get(name, agent))
+    } catch {
+      return false
+    }
   }
 
-  /** 该 agent 此刻可见的业务工具的使用规则，去重后按工具顺序拼接。不带工具集的 get 不算条件，回答方式另外筛 */
+  /** 该 agent 此刻看得到的业务工具的使用规则，去重后按工具顺序拼接 */
   function guidanceFor(agent, tools) {
     const root = resolveRootSession(agent.session)
-    const visible = tools.filter(t => t.guidance !== undefined && allowedInMode(root, t)
-      && owned.get(ctx.tools.get(t.name, agent)) !== undefined)
+    const visible = tools.filter(t => t.guidance !== undefined && visibleTo(agent, t.name))
     const notes = root?.toolNotes === undefined ? [] : [root.toolNotes]
     return [...new Set(visible.map(t => t.guidance)), ...notes].join('\n\n')
   }
@@ -153,9 +217,19 @@ export function apply(ctx, config) {
     })
   }
 
+  /** 宿主（官方插件、我们的插件）有没有这个工具：不带作用域查，提供方登记表里的业务工具不算 */
+  function hostOffers(name) {
+    try {
+      const found = ctx.tools.get(name)
+      return found !== undefined && !owned.has(found)
+    } catch {
+      return true  // 同名几份（宿主的和业务的撞了）也算宿主有
+    }
+  }
+
   function reportUnknownDenied(root) {
     const business = new Set(root.bridgeTools.map(t => t.name))
-    const unknown = unknownDenied(denyOf(root), name => ctx.tools.get(name) !== undefined, business)
+    const unknown = unknownDenied(denyOf(root), hostOffers, business)
     if (unknown.length > 0) log.warn('session %s policy denies unknown tools, ignored: %s', root.id, unknown.join(', '))
   }
 
@@ -169,9 +243,9 @@ export function apply(ctx, config) {
       const reason = error instanceof BridgeError ? error.message : '拉取失败'
       throw new Error(`knowwork-tool-bridge: 会话 ${root.id} 拉取业务工具失败：${reason}`)
     }
-    // 作用域工具会遮住同名全局工具（官方规则），不允许业务工具（含按需服务的加载器）借此顶替 subagent 一类的内置工具。
+    // 业务工具（含按需服务的加载器）不许和宿主的工具同名：同一层同名两份官方当组合冲突，也不让它顶替 subagent 一类的内置工具
     const loaders = [...new Set(tools.map(onDemandServerOf).filter(server => server !== undefined))].map(loaderNameOf)
-    const clash = [...tools.map(t => t.name), ...loaders].find(name => ctx.tools.get(name) !== undefined)
+    const clash = [...tools.map(t => t.name), ...loaders].find(hostOffers)
     if (clash !== undefined) throw new Error(`knowwork-tool-bridge: 业务工具 ${clash} 与宿主内置工具重名`)
     return tools
   }
@@ -179,7 +253,8 @@ export function apply(ctx, config) {
   ctx.on('tools/pre-execute', async (exec, next) => {
     const decision = await next()
     if (decision.kind !== 'allow' || exec.agent === undefined) return decision
-    const tool = owned.get(ctx.tools.get(exec.name, exec.agent))
+    // 这次调用解析到的定义（官方 alpha.3 起执行记录带着，不用按名字再查一遍）
+    const tool = owned.get(exec.definition)
     if (tool === undefined || tool.approval === 'never') return decision
     return { kind: 'ask', reason: `${RISK_LABEL[tool.risk]}操作「${tool.name}」需要确认` }
   })

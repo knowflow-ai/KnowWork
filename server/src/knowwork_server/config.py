@@ -93,8 +93,9 @@ class Settings(BaseSettings):
 
     # 上传插件的试装（方案 tech-design-shared-host-plugins）：空间插件进共享宿主之前，worker 起一个装着它的一次性宿主真
     # 加载一遍，通过了才给云端对话用。off（默认）不试装：空间插件只给桌面端的本机对话用；docker 起容器（部署用，要能连
-    # Docker，同会话沙箱）；process 直接起进程（只给本机开发，插件代码没有隔离）
-    plugin_trial: Literal["off", "docker", "process"] = "off"
+    # Docker，同会话沙箱）；process 直接起进程（只给本机开发，插件代码没有隔离）；别的名字是扩展提供的沙箱后端
+    # （sandbox/providers.py），试装宿主起在它上面，要会话沙箱也用它
+    plugin_trial: str = Field(default="off", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     # 插件界面联网（方案 tech-design-plugin-ui 8.3）：界面在清单里声明能连的地址（connectDomains）、能加载资源的地址
     # （resourceDomains），照 ChatGPT Apps 的 widgetCSP。off（默认）声明了也不生效，界面什么地址都连不了；on 按清单放行。
     # plugin_ui_domains 是部署允许的地址（逗号分隔，写法同清单，可以写 https://*.corp.com）：设了就只放行清单里落在它里面的，

@@ -84,6 +84,8 @@ export function TieredUsersDialog({
       <Field label="给谁用" help={`${effectOf(subjects)}所有者本来就能用全部。`}>
         <TreeSelect
           multiple
+          // 各对象各定一档：选了全体成员，部门、用户组、成员照样能选来给更高的档（不当成「已包含」）
+          independent={!single}
           aria-label="给谁用"
           nodes={nodes}
           value={subjects}

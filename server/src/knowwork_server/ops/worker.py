@@ -38,10 +38,12 @@ from ..jobs import JobRunner, listen
 from ..jobs.gate import build_gate
 from ..jobs.heartbeat import Heartbeat
 from ..jobs.settings import JobSettings
+from ..kernel.tokens import derive_key
 from ..knowledge.answer_check import AnswerChecker
 from ..models import ModelClient, catalog_for_worker
 from ..plugins.trial_job import TrialJob
 from ..sandbox import SandboxModule, SandboxSettings, build_sandbox
+from ..sandbox.egress import EGRESS_TOKEN_PURPOSE
 from ..sandbox.unavailable import UnavailableSandbox
 from ..storage import namespaced_stores, plugin_store, session_stores
 from . import logredact
@@ -107,7 +109,11 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
     engine = make_engine(settings.database_url, pool_size=settings.db_pool_size, max_overflow=settings.db_max_overflow)
     scoped = make_workspace_sessionmaker(engine)  # 每条任务以它所在的空间读写（见 jobs.runner）
     plain = make_sessionmaker(engine)
-    sandbox = build_sandbox(SandboxSettings())
+    # 沙箱后端可能由扩展提供（sandbox/providers.py）：装配沙箱之前就要知道装了哪些扩展
+    extensions = extensions or installed_extensions()
+    # 出网口令的签名密钥与 api 同一把（会话容器两边都建，口令要互认）
+    sandbox = build_sandbox(SandboxSettings(), providers=extensions.sandbox_backends,
+                            egress_key=derive_key(settings.master_key.get_secret_value(), EGRESS_TOKEN_PURPOSE))
     stores = session_stores(settings)
     session_sandbox = sandbox.sandbox if sandbox else UnavailableSandbox()
     gate, redis = build_gate(jobs.redis_url)
@@ -126,7 +132,7 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
     attachments.digest_job(models).register(runner)  # 长附件的导读：要调模型，模型客户端建好以后再接
     if settings.plugin_trial != "off":
         # 开了试装：空间插件在这里试装（起一次性的宿主），api 进程上传时排任务
-        launcher = build_launcher(settings, docker_engine=sandbox.engine if sandbox else None)
+        launcher = build_launcher(settings, docker_engine=sandbox.docker_engine if sandbox else None, sandbox=sandbox)
         TrialJob(scoped, plugin_store(settings), PluginTrial(launcher)).register(runner)
     context = WorkerContext(settings=settings, engine=engine, sessionmaker=scoped, runner=runner, stores=stores,
                             sandbox=session_sandbox, models=models, gate=gate, mineru=attachments.mineru,
@@ -135,7 +141,7 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
                             identities=identity_lookup(plain),
                             turns=BackgroundTurns(settings.internal_url,
                                                   background_signer(settings.master_key.get_secret_value()), http))
-    extensions = _setup_extensions(extensions or installed_extensions(), context)
+    extensions = _setup_extensions(extensions, context)
     heartbeat = Heartbeat(plain, runner, gate, version=settings.version)  # 心跳表不分空间
     return Worker(engine=engine, sessionmaker=plain, runner=runner, attachments=attachments, sandbox=sandbox, settings=jobs,
                   extensions=extensions, http=http, heartbeat=heartbeat, redis=redis,

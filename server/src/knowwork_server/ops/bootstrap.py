@@ -3,7 +3,9 @@
 - 主密钥只在缺失时生成，之后永不覆盖；
 - 其余文件（宿主令牌、数据库口令、pgpass）都由主密钥派生，每次运行重写，丢了重跑即可恢复；
 - 每个文件只给用得到它的容器用户读：主密钥与 pgpass 归业务服务，宿主令牌归宿主，口令文件归 postgres。
-  三类文件放进三个卷，容器只挂自己那一个，宿主拿不到主密钥。
+  三类文件放进三个卷，容器只挂自己那一个，宿主拿不到主密钥；
+- 出网代理（沙箱叠加里给了 KNOWWORK_BOOTSTRAP_EGRESS_DIR 才做）：代理来要规则时带的服务口令（派生）和部署的出网 CA
+  （只在缺失时生成，之后不动：换 CA 会话容器要全部重建）放进出网卷，代理与业务服务同一个账号读。
 
 用法：`python -m knowwork_server.ops.bootstrap`（以 root 运行才能改属主；非 root 时只写文件不改属主）。
 """
@@ -15,6 +17,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from ..config import MIN_MASTER_KEY_LENGTH, derive_secret
+from ..sandbox.egress import EGRESS_SECRET_FILE, EGRESS_SECRET_PURPOSE
+from ..sandbox.egress.__main__ import init_ca
 
 MASTER_KEY_FILE = "master.key"
 # 两个连库角色：owner 是库与 public 的所有者，只用来迁移；app 是业务运行账号，只有迁移授予的增删改查。
@@ -39,6 +43,7 @@ class Layout:
     postgres_uid: int = 70
     # 需要改属主的数据卷根目录（例如 RustFS 以 uid 10001 运行，新建的命名卷根目录归 root）
     data_dirs: tuple[tuple[Path, int], ...] = ()
+    egress_dir: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -83,6 +88,7 @@ def layout_from_env() -> Layout:
         host_uid=_int_env("KNOWWORK_BOOTSTRAP_HOST_UID", base.host_uid),
         postgres_uid=_int_env("KNOWWORK_BOOTSTRAP_POSTGRES_UID", base.postgres_uid),
         data_dirs=_parse_data_dirs(env("KNOWWORK_BOOTSTRAP_DATA_DIRS", "")),
+        egress_dir=Path(egress) if (egress := env("KNOWWORK_BOOTSTRAP_EGRESS_DIR")) else None,
     )
 
 
@@ -124,7 +130,10 @@ def plan_derived(layout: Layout, master: str) -> tuple[SecretFile, ...]:
     app_pw = derive_secret(master, "db-app-password")
     prefix = f"{layout.db_host}:{layout.db_port}:{layout.db_name}"
     pgpass = f"{prefix}:{OWNER_ROLE}:{owner_pw}\n{prefix}:{APP_ROLE}:{app_pw}\n"
+    egress = (SecretFile(layout.egress_dir / EGRESS_SECRET_FILE, derive_secret(master, EGRESS_SECRET_PURPOSE),
+                         layout.api_uid, 0o400),) if layout.egress_dir is not None else ()
     return (
+        *egress,
         SecretFile(layout.secrets_dir / "pgpass", pgpass, layout.api_uid, 0o600),
         SecretFile(layout.host_dir / "host_token", derive_secret(master, "host-token"), layout.host_uid, 0o400),
         SecretFile(layout.db_dir / "postgres_password", derive_secret(master, "db-postgres-password"),
@@ -142,11 +151,22 @@ def prepare_data_dirs(layout: Layout) -> None:
             os.chown(path, uid, uid)
 
 
+def prepare_egress_ca(layout: Layout) -> None:
+    """出网 CA：缺了才生成（换 CA 会话容器要全部重建），归代理与业务服务的账号。"""
+    if layout.egress_dir is None:
+        return
+    init_ca(layout.egress_dir)
+    if os.geteuid() == 0:
+        for path in (layout.egress_dir, *layout.egress_dir.iterdir()):
+            os.chown(path, layout.api_uid, layout.api_uid)
+
+
 def run(layout: Layout) -> str:
     master = load_or_create_master_key(layout)
     for item in plan_derived(layout, master):
         _write_atomic(item)
     prepare_data_dirs(layout)
+    prepare_egress_ca(layout)
     return master
 
 

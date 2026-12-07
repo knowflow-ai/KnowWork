@@ -1,12 +1,15 @@
 #!/bin/sh
 # KnowWork 一条命令启动：检查 Docker 环境 → 准备 .env → 拉镜像（失败最多重试 3 次）→ 启动 → 轮询 /ready。
 #
-# 用法：deploy/install.sh [--url 地址] [--no-pull] [--no-sandbox] [--mineru-ascend] [--timeout 秒]
+# 用法：deploy/install.sh [--url 地址] [--no-pull] [--no-sandbox] [--egress-proxy] [--mineru-ascend] [--timeout 秒] [--no-auto-backup]
 #   --url 地址        浏览器访问的外部地址，例如 http://公网IP:8080 或 https://域名（默认取本机网卡上的 IP）
 #   --no-pull         跳过拉取（离线部署或使用本地构建的镜像）
 #   --no-sandbox      不启用会话沙箱（不挂 docker.sock；模型不能执行命令，也生成不了 Word、Excel）
+#   --egress-proxy    启用出网代理：技能凭据不进沙箱，由代理往允许的域名代填；装过以后再跑不用再带
 #   --mineru-ascend   在本机昇腾 NPU 上起 MinerU 解析文档（鲲鹏 ARM64 + Atlas A2）；装过以后再跑不用再带
 #   --timeout N       等待就绪的最长秒数（默认取 .env 的 KNOWWORK_READY_TIMEOUT，否则 300）
+#   --no-auto-backup  不要每天自动备份（默认开：每天 KNOWWORK_BACKUP_HOUR 点跑 backup.sh，只留最近 KNOWWORK_BACKUP_KEEP 份；
+#                     关掉会记进 .env，以后重跑也不会再打开；要再开把 .env 里的 KNOWWORK_AUTO_BACKUP 改成 true 重跑）
 set -eu
 
 MIN_DOCKER_VERSION="24.0.0"
@@ -19,13 +22,16 @@ SCRIPT_DIR="$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)"
 ENV_FILE="$SCRIPT_DIR/.env"
 SANDBOX_FILE="docker-compose.sandbox.yml"
 MINERU_ASCEND_FILE="docker-compose.mineru-ascend.yml"
+EGRESS_FILE="docker-compose.egress.yml"
 ENV_EXAMPLE="$SCRIPT_DIR/.env.example"
+# 自动备份在 crontab 里那一行的标记（带部署目录：同一台机器上装了几套也分得开，重跑时先删旧的再加）
+CRON_MARK="# knowwork-auto-backup"
 
 log() { printf '[knowwork] %s\n' "$*"; }
 die() { printf '[knowwork] 错误：%s\n' "$*" >&2; exit 1; }
 
 usage() {
-  sed -n '2,9p' "$0" | sed 's/^# \{0,1\}//'
+  sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'
 }
 
 # version_ge A B：A >= B（只比较数字段，忽略预发布后缀）
@@ -108,17 +114,27 @@ prepare_env() {
     log "访问地址设为 ${public_url%/}"
   fi
   if [ "$no_sandbox" -eq 1 ]; then
-    # 只去掉沙箱那一份：整个重置成 docker-compose.yml 会冲掉用户自己加的覆盖文件和扩展的叠加文件
-    files="$(compose_files | grep -vx "$SANDBOX_FILE" | paste -s -d: -)"
+    # 只去掉沙箱那一份（连同叠在它上面的出网代理）：整个重置成 docker-compose.yml 会冲掉用户自己加的覆盖文件和扩展的叠加文件
+    files="$(compose_files | grep -vx -e "$SANDBOX_FILE" -e "$EGRESS_FILE" | paste -s -d: -)"
     set_env COMPOSE_FILE "${files:-docker-compose.yml}"
     log "不启用会话沙箱：模型不能执行命令，也生成不了 Word、Excel"
   fi
+  prepare_egress_proxy
   prepare_mineru_ascend
   case "$(env_value KNOWWORK_PUBLIC_BASE_URL)" in
     http://*) [ "$(env_value KNOWWORK_COOKIE_SECURE)" = "true" ] \
       && log "提醒：访问地址是 http，但 KNOWWORK_COOKIE_SECURE=true，浏览器不会保存登录 Cookie" ;;
   esac
   return 0
+}
+
+# 出网代理（默认不带）：带 --egress-proxy 时把叠加文件加进 COMPOSE_FILE（之后一直带着）。它叠在本机会话沙箱上
+prepare_egress_proxy() {
+  [ "$egress_proxy" -eq 1 ] || return 0
+  compose_files | grep -qx "$EGRESS_FILE" && return 0
+  sandbox_enabled || die "--egress-proxy 要和本机会话沙箱一起用（.env 的 COMPOSE_FILE 里要有 ${SANDBOX_FILE}）"
+  set_env COMPOSE_FILE "$(compose_files | paste -s -d: -):$EGRESS_FILE"
+  log "启用出网代理（${EGRESS_FILE}）：技能凭据不进沙箱，在「技能 → 环境变量」里给每个凭据填上允许发往的域名，代理只往那里代填"
 }
 
 # 有昇腾 NPU 的鲲鹏机器：设备节点在、驱动装了
@@ -204,7 +220,7 @@ wait_ready() {
   log "等待服务就绪：${url}（最多 ${timeout} 秒）"
   while [ "$(date +%s)" -lt "$deadline" ]; do
     if [ "$(http_status "$url")" = "200" ]; then
-      log "KnowWork 已就绪。浏览器打开 $(env_value KNOWWORK_PUBLIC_BASE_URL) ，按初始化向导创建管理员，再到「管理 → 模型」添加模型。"
+      log "KnowWork 已就绪。浏览器打开 $(env_value KNOWWORK_PUBLIC_BASE_URL) ：新装的按初始化向导创建管理员，再到「管理 → 模型」添加模型；升级、恢复的用原来的账号登录。"
       # 云服务器的公网 IP 通常不在网卡上，自动取到的是内网地址：邀请链接、单点登录回调会指向它
       case "$(env_value KNOWWORK_PUBLIC_BASE_URL)" in
         http://10.*|http://192.168.*|http://172.1[6-9].*|http://172.2[0-9].*|http://172.3[01].*)
@@ -218,9 +234,44 @@ wait_ready() {
   die "等待 ${timeout} 秒仍未就绪。排查：cd $SCRIPT_DIR && docker compose logs api runtime-host"
 }
 
+# 每天自动备份（默认开）：写进运行本脚本的用户自己的 crontab（root 运行就是 root 的）。照成熟产品「装好就有」的做法，
+# 客户不用自己配 cron；只放在本机的备份防不住硬盘坏，提醒拷到别处（.env 的 KNOWWORK_BACKUP_TO 可以指到挂载的 NAS）
+setup_auto_backup() {
+  [ "$no_auto_backup" -eq 0 ] || set_env KNOWWORK_AUTO_BACKUP false
+  mark="$CRON_MARK $SCRIPT_DIR/"
+  enabled="$(env_value KNOWWORK_AUTO_BACKUP)"
+  if ! command -v crontab >/dev/null 2>&1; then
+    [ "$enabled" = false ] || log "提醒：这台机器没有 cron（crontab 命令），没配上每天自动备份。装上 cron 后重跑本脚本，或者自己定时运行 $SCRIPT_DIR/backup.sh"
+    return 0
+  fi
+  others="$(crontab -l 2>/dev/null | grep -vF "$mark" || true)"
+  if [ "$enabled" = false ]; then
+    if crontab -l 2>/dev/null | grep -qF "$mark"; then printf '%s\n' "$others" | sed '/^$/d' | crontab -; fi
+    log "每天自动备份：关着（.env 里 KNOWWORK_AUTO_BACKUP=false；要开就改成 true 再跑一次本脚本）"
+    return 0
+  fi
+  [ -x "$SCRIPT_DIR/backup.sh" ] || { log "提醒：部署目录里没有 backup.sh，没配自动备份"; return 0; }
+  keep="$(env_value KNOWWORK_BACKUP_KEEP)"; keep="${keep:-7}"
+  hour="$(env_value KNOWWORK_BACKUP_HOUR)"; hour="${hour:-3}"
+  to="$(env_value KNOWWORK_BACKUP_TO)"; to="${to:-$SCRIPT_DIR/backups}"
+  case "$keep" in ''|*[!0-9]*) die "KNOWWORK_BACKUP_KEEP 要是数字" ;; esac
+  case "$hour" in [0-9]|1[0-9]|2[0-3]) ;; *) die "KNOWWORK_BACKUP_HOUR 要是 0 到 23 的整点" ;; esac
+  case "$to" in *"'"*|*%*) die "KNOWWORK_BACKUP_TO 里不能有单引号或 %（crontab 里有特殊含义）" ;; esac
+  (umask 077 && mkdir -p "$to") || die "建不了备份目录 ${to}"
+  line="0 $hour * * * cd '$SCRIPT_DIR' && ./backup.sh --to '$to' --keep $keep >> '$to/backup.log' 2>&1 $mark"
+  { printf '%s\n' "$others" | sed '/^$/d'; printf '%s\n' "$line"; } | crontab - || die "写不进 crontab"
+  log "每天自动备份：已配好，每天 ${hour} 点备份到 ${to}，只留最近 ${keep} 份（日志 ${to}/backup.log；关掉：重跑本脚本加 --no-auto-backup）"
+  if ! { pgrep -x cron || pgrep -x crond; } >/dev/null 2>&1; then
+    log "提醒：cron 服务好像没在运行（systemctl status cron 或 crond 看一下），不运行的话不会自动备份"
+  fi
+  log "提醒：备份和数据在同一块盘上，防不住硬盘坏：定期把 ${to} 拷到别的机器，或者把 .env 的 KNOWWORK_BACKUP_TO 指到挂载的 NAS"
+}
+
 main() {
+  no_auto_backup=0
   skip_pull=0
   no_sandbox=0
+  egress_proxy=0
   mineru_ascend=0
   public_url=""
   timeout=""
@@ -228,6 +279,8 @@ main() {
     case "$1" in
       --no-pull) skip_pull=1 ;;
       --no-sandbox) no_sandbox=1 ;;
+      --egress-proxy) egress_proxy=1 ;;
+      --no-auto-backup) no_auto_backup=1 ;;
       --mineru-ascend) mineru_ascend=1 ;;
       --url)
         [ $# -ge 2 ] || die "--url 需要一个地址，例如 http://公网IP:8080"
@@ -253,6 +306,7 @@ main() {
   log "启动服务"
   compose up -d --remove-orphans
   wait_ready
+  setup_auto_backup
   [ "$mineru_ascend" -eq 0 ] \
     || log "昇腾 MinerU 第一次要把模型加载到卡上，几分钟：cd $SCRIPT_DIR && docker compose ps，mineru-vlm、mineru-api 都 healthy 就能解析"
 }

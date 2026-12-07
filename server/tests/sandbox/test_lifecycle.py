@@ -166,14 +166,14 @@ async def test_pull_failure_reports_image_unavailable(make):
 
 async def test_pull_timeout_reports_image_unavailable(make, monkeypatch):
     _fake, module = make(FakeDocker(images=set()), pull_timeout_seconds=0.05)
-    original = type(module.engine)._call
+    original = type(module.backend.engine)._call
 
     async def slow(self, action, fn):
         if action == "pull":
             await asyncio.sleep(1)
         return await original(self, action, fn)
 
-    monkeypatch.setattr(type(module.engine), "_call", slow)
+    monkeypatch.setattr(type(module.backend.engine), "_call", slow)
     with pytest.raises(SandboxError, match="镜像不可用"):
         await _touch(module)
 
@@ -219,7 +219,7 @@ async def test_losing_the_create_race_to_another_process_uses_its_container(make
         created.append((workspace_id, session_id))
 
     module.on_created(hook)
-    engine = module.containers._engine
+    engine = module.containers._backend.engine
     first_look = engine.inspect_container
 
     async def racing_inspect(ref):  # 返回 None：这边看的时候还没有
@@ -235,7 +235,7 @@ async def test_losing_the_create_race_to_another_process_uses_its_container(make
 
 async def test_create_conflict_with_someone_elses_container_is_still_refused(make):
     fake, module = make()
-    engine = module.containers._engine
+    engine = module.containers._backend.engine
     first_look = engine.inspect_container
 
     async def racing_inspect(ref):
@@ -294,8 +294,8 @@ async def test_read_file_takes_one_file_out_of_a_container(make):
         member = tarfile.TarInfo("a.docx")
         member.size = 5
         tar.addfile(member, io.BytesIO(b"hello"))
-    await module.engine.put_archive(container["Id"], "/work", buffer.getvalue())
-    assert await module.engine.read_file(container["Id"], "/work/a.docx", max_bytes=10) == b"hello"
-    assert await module.engine.read_file(container["Id"], "/work/missing.docx", max_bytes=10) is None
+    await module.backend.engine.put_archive(container["Id"], "/work", buffer.getvalue())
+    assert await module.backend.engine.read_file(container["Id"], "/work/a.docx", max_bytes=10) == b"hello"
+    assert await module.backend.engine.read_file(container["Id"], "/work/missing.docx", max_bytes=10) is None
     with pytest.raises(SandboxError, match="太大"):
-        await module.engine.read_file(container["Id"], "/work/a.docx", max_bytes=4)
+        await module.backend.engine.read_file(container["Id"], "/work/a.docx", max_bytes=4)

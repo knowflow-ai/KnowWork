@@ -36,12 +36,19 @@ async def test_initial_rotation_retries_then_succeeds():
     await rotator.stop()
 
 
-async def test_initial_rotation_gives_up_after_limit():
-    host = Host(failures=10)
+async def test_a_host_not_ready_at_startup_does_not_stop_the_service():
+    """宿主还没就绪（K8s 上它在等业务服务的内部端口）：试几次不成也照常启动，后台按短退避接着试，宿主好了就补上，
+    不等满一个间隔"""
+    host = Host(failures=5)
     rotator = CredentialRotator(host.push, issuer(), interval=60, retry_delays=(0.01,), initial_attempts=3)
-    with pytest.raises(ConnectionError):
-        await rotator.start()
-    assert host.calls == 3
+    await rotator.start()
+    assert host.calls == 3 and host.tokens == []
+    for _ in range(100):
+        if host.tokens:
+            break
+        await asyncio.sleep(0.01)
+    assert len(host.tokens) == 1, "宿主好了以后没补发令牌"
+    await rotator.stop()
 
 
 async def test_failed_rotation_retries_quickly_not_after_full_interval():
@@ -108,3 +115,39 @@ async def test_loop_rotates_soon_after_waking_not_a_full_interval_later():
         await asyncio.sleep(0.02)
     await rotator.stop()
     assert host.tokens == ["token-0", "token-1"]
+
+
+async def test_startup_waits_only_briefly_for_a_host_that_does_not_answer():
+    """宿主那边连接一直不回（K8s 上它在等业务服务的内部端口）：启动最多等 initial_timeout，不被 30 秒的连接超时拖住"""
+    answered = asyncio.Event()
+
+    async def hanging(token):
+        await answered.wait()
+
+    rotator = CredentialRotator(hanging, issuer(), interval=60, retry_delays=(0.01,), initial_timeout=0.05)
+    started = asyncio.get_running_loop().time()
+    await rotator.start()
+    assert asyncio.get_running_loop().time() - started < 1.0
+    await rotator.stop()
+
+
+async def test_models_follow_the_token_when_the_host_becomes_ready():
+    """令牌下发成了就推可选模型：启动时一次成推一次；后来失败又成了（宿主刚就绪、刚重启）再推；平常定期轮换不推"""
+    host, pushed = Host(), []
+
+    async def push_models():
+        pushed.append(len(host.tokens))
+
+    rotator = CredentialRotator(host.push, issuer(), interval=0.05, retry_delays=(0.01,))
+    rotator.on_recovered(push_models)
+    await rotator.start()
+    assert pushed == [1]
+    await asyncio.sleep(0.2)
+    assert pushed == [1] and len(host.tokens) >= 2, "定期轮换不该再推模型"
+    host.failures = 2
+    for _ in range(100):
+        if len(pushed) == 2:
+            break
+        await asyncio.sleep(0.01)
+    assert len(pushed) == 2, "宿主恢复后没补推模型"
+    await rotator.stop()

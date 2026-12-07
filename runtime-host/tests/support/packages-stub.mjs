@@ -45,7 +45,7 @@ const AGENT_TOOL = `  ctx.tools.register(defineTool({
       if (exec.agent === undefined) throw new Error('no agent')
       const batch = await ctx.tools.execute({
         calls: [{ type: 'tool-call', id: exec.callId + '-kb', name: 'kw_kb', arguments: { q: args.text } }],
-        signal: exec.signal, agent: exec.agent, toolSet: exec.toolSet,
+        signal: exec.signal, agent: exec.agent, ...exec.toolStep !== undefined ? { toolStep: exec.toolStep } : {},
       })
       const found = batch.results[0].result
       const run = await ctx.subagents.startActivation({

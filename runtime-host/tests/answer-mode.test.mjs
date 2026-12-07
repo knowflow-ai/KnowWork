@@ -197,3 +197,21 @@ test('扩展登记的回答方式：没放行的官方工具凭空调用也不�
     await host.stop()
   }
 })
+
+test('会话策略禁用了快速问答能用的业务工具：快速问答照常回答，被禁的模型看不到（放行名单里有它也不出错）', async () => {
+  const tools = [quickTool('knowledge_search'), quickTool('knowledge_read'), bizTool('crm_lookup')]
+  const stub = await startToolsStub({ toolsByToken: { [TOKEN]: tools } })
+  const host = await startHost({ sequence: ['success'], successText: '好' }, { KNOWWORK_TOOLS_BASE_URL: stub.baseUrl })
+  try {
+    const opened = await host.call('POST', '/v1/sessions',
+      { sessionId: 'am-deny', tools: { token: TOKEN }, policy: { deny: ['knowledge_read'] } })
+    assert.ok(opened.status < 300, JSON.stringify(opened.body))
+    const sent = await host.call('POST', '/v1/sessions/am-deny/messages', { text: '报销标准', answerMode: 'quick' })
+    assert.equal(sent.status, 202, JSON.stringify(sent.body))
+    await collectEvents(host, 'am-deny', isTurnEnd)
+    assert.deepEqual(toolNamesOf(host.llm.requests[0]), ['knowledge_search'])
+  } finally {
+    await host.stop()
+    await stub.close()
+  }
+})

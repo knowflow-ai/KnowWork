@@ -34,7 +34,8 @@ def test_identified_tokens_carry_no_visitor():
 
 
 @pytest.mark.parametrize("mangle", [
-    lambda t: t[:-2] + ("A" if t[-1] != "A" else "B") + t[-1],  # 改了签名
+    # 改了签名：倒数第二个字符换成别的（原来看的是最后一个，倒数第二个本来就是 A 时没改动，1/64 偶发失败）
+    lambda t: t[:-2] + ("A" if t[-2] != "A" else "B") + t[-1],
     lambda t: t.removeprefix("emb_"),  # 没有前缀
     lambda t: "emb_" + t[4:].split(".")[0],  # 没有签名
     lambda t: "emb_garbage.garbage",
