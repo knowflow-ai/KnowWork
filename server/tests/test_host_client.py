@@ -453,3 +453,79 @@ async def test_restoring_a_log_streams_ndjson_and_maps_refusals():
     with pytest.raises(SessionLogExists):
         await kernel.restore_log("s/1", {"id": "s/1"}, events())
     await kernel.aclose()
+
+
+async def test_im_assistant_calls_follow_the_host_admin_routes():
+    """个人助理的机器人管理（宿主 multi-user/im-admin.mjs）：路径、参数、驼峰字段到合同模型；宿主的错误码转成对应的异常。"""
+    from knowwork_server.kernel.contract import ImNotFound, ImOwner, ImUnavailable
+
+    seen = []
+    bot = {"id": "bot-1", "label": "张三的助理", "platform": "lark", "appId": "cli_1", "enabled": True,
+           "owner": {"workspaceId": "w1", "userId": "u1"}, "createdAt": 5, "state": {"kind": "failed", "error": "连不上"}}
+
+    def handler(request):
+        seen.append((request.method, request.url.path, dict(request.url.params),
+                     request.content.decode() if request.content else ""))
+        path = request.url.path
+        if path == "/v1/im/provisions":
+            return httpx.Response(201, json={"id": "p1", "state": "waiting", "owner": {"workspaceId": "w1", "userId": "u1"},
+                                             "url": "https://open.feishu.cn/x", "code": "AB"})
+        if path == "/v1/im/bots":
+            return httpx.Response(200, json=[bot])
+        if path == "/v1/im/bots/bot-1/check":
+            return httpx.Response(200, json={"kind": "incomplete", "issues": [{"code": "scopes", "message": "m", "items": ["a"]}]})
+        if request.url.raw_path == b"/v1/im/bots/bot%2F2":  # 路径参数整段编码，斜杠改变不了路由
+            return httpx.Response(404, json={"error": {"code": "bot_not_found", "message": "没有"}})
+        return httpx.Response(503, json={"error": {"code": "im_unavailable", "message": "没挂"}})
+
+    client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
+    kernel = HostKernel("http://h", "t" * 32, client=client)
+    run = await kernel.im_start_provision(ImOwner(workspace_id="w1", user_id="u1"), "张三的助理")
+    assert (run.id, run.state, run.owner.user_id, run.url, run.code) == ("p1", "waiting", "u1", "https://open.feishu.cn/x", "AB")
+    assert '"workspaceId":"w1"' in seen[0][3].replace(" ", "")
+    bots = await kernel.im_bots("w1", "u1")
+    assert seen[1][2] == {"workspaceId": "w1", "userId": "u1"}
+    assert (bots[0].app_id, bots[0].created_at, bots[0].state.kind, bots[0].state.error) == ("cli_1", 5, "failed", "连不上")
+    report = await kernel.im_check("bot-1")
+    assert (report.kind, report.issues[0].items) == ("incomplete", ("a",))
+    with pytest.raises(ImNotFound):
+        await kernel.im_bot("bot/2")
+    with pytest.raises(ImUnavailable):
+        await kernel.im_remove("bot-3")
+    await kernel.aclose()
+
+
+async def test_im_assistant_existing_app_and_binding_codes():
+    """填已有应用的凭据建机器人、重新要绑定码：字段名照宿主，待绑定的 bound 是 False；应用重复、已经绑定都转成 ImConflict。"""
+    from knowwork_server.kernel.contract import ImConflict, ImOwner
+
+    seen = []
+    bot = {"id": "bot-1", "label": "张三的助理", "platform": "lark", "appId": "cli_1", "enabled": True, "bound": False,
+           "owner": {"workspaceId": "w1", "userId": "u1"}, "createdAt": 5, "state": {"kind": "starting"}}
+
+    def handler(request):
+        seen.append((request.method, request.url.path, json.loads(request.content) if request.content else None))
+        if request.method == "POST" and request.url.path == "/v1/im/bots":
+            if seen[-1][2]["appId"] == "cli_dup":
+                return httpx.Response(409, json={"error": {"code": "bot_conflict", "message": "接过了"}})
+            return httpx.Response(201, json={"bot": bot, "binding": {"code": "012345", "expiresAt": 600000}})
+        if request.url.path == "/v1/im/bots/bot-1/binding":
+            return httpx.Response(201, json={"code": "543210", "expiresAt": 700000})
+        return httpx.Response(409, json={"error": {"code": "bot_bound", "message": "绑定过了"}})
+
+    client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
+    kernel = HostKernel("http://h", "t" * 32, client=client)
+    owner = ImOwner(workspace_id="w1", user_id="u1")
+    created, binding = await kernel.im_create_bot(owner, "张三的助理", "cli_1", "s3cret")
+    assert seen[0][2] == {"owner": {"workspaceId": "w1", "userId": "u1"}, "label": "张三的助理", "appId": "cli_1",
+                          "secret": "s3cret"}
+    assert (created.id, created.bound, binding.code, binding.expires_at) == ("bot-1", False, "012345", 600000)
+    renewed = await kernel.im_issue_binding("bot-1")
+    assert (seen[1][:2], renewed.code) == (("POST", "/v1/im/bots/bot-1/binding"), "543210")
+    with pytest.raises(ImConflict) as conflict:
+        await kernel.im_create_bot(owner, "x", "cli_dup", "s")
+    assert conflict.value.code == "bot_conflict"
+    with pytest.raises(ImConflict) as bound:
+        await kernel.im_issue_binding("bot-2")
+    assert bound.value.code == "bot_bound"
+    await kernel.aclose()

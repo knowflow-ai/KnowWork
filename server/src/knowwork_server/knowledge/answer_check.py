@@ -29,7 +29,6 @@
 
 import json
 import logging
-import re
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field
@@ -47,6 +46,7 @@ from ..conversations.summaries import TurnEnded
 from ..jobs import Done, JobContext, JobError, JobKind, JobRunner, enqueue
 from ..models.catalog import DEFAULT_ALIAS
 from ..models.client import ModelCallError, ModelClient
+from ..models.replies import json_list
 from ..profile.facts import VISION_TOOLS
 from .citations import marked_numbers
 from .fetch_tool import FETCH_NAME
@@ -206,12 +206,7 @@ async def check_now(session: AsyncSession, workspace_id: str) -> None:
 
 def parse_verdicts(text: str, ids: Sequence[str]) -> dict[str, Verdict]:
     """模型的返回里取出这几轮的结论；看不懂的、不认识的 id、取值不对的都跳过（留着下次再判）。"""
-    match = re.search(r"\{.*\}", text, re.DOTALL)
-    try:
-        body = json.loads(match.group(0)) if match else None
-    except ValueError:
-        body = None
-    items = body.get("results") if isinstance(body, dict) else None
+    items = json_list(text, "results")
     wanted = set(ids)
     found: dict[str, Verdict] = {}
     for item in items if isinstance(items, list) else ():

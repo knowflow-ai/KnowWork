@@ -58,8 +58,12 @@ def turn_body(turn: TurnInput) -> dict:
 
 
 def models_body(models: tuple[HostModel, ...]) -> dict:
-    """可选对话模型的清单：宿主据此声明官方模型适配器的路由，没声明的模型选了也发不出去。"""
-    return {"models": [{"id": m.id, "name": m.name, "vision": m.vision} for m in models]}
+    """可选对话模型的清单：宿主据此声明官方模型适配器的路由，没声明的模型选了也发不出去。上下文长度与最大输出有值才写
+    （宿主的 model-catalog.mjs 按它们填官方的 contextWindow、maxTokens）。"""
+    return {"models": [{"id": m.id, "name": m.name, "vision": m.vision,
+                        **({"contextWindow": m.context_window} if m.context_window else {}),
+                        **({"maxTokens": m.max_output} if m.max_output else {}),
+                        **({"default": True} if m.default else {})} for m in models]}
 
 
 def host_mentions(mentions: tuple[TurnMention, ...] | list[TurnMention]) -> list[dict]:

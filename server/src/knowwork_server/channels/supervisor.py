@@ -120,6 +120,13 @@ class ChannelSupervisor:
     def running(self, channel_id: str) -> bool:
         return channel_id in self._running
 
+    def connection(self, channel_id: str) -> tuple[object, Channel] | None:
+        """这个渠道正连着的连接和启动它时的渠道配置（主动推回 IM 用，push.py）；没连着（停了、在等别的进程放锁）为空。"""
+        running = self._running.get(channel_id)
+        if running is None or running.connection is None or running.channel is None:
+            return None
+        return running.connection, running.channel
+
     async def _launch(self, channel: Channel) -> None:
         factory = self._factories.get(channel.platform)
         if factory is None:

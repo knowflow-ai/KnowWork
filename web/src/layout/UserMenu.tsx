@@ -1,6 +1,7 @@
 /**
  * 侧栏底部的用户菜单，使用端与管理端共用：个人设置、回答语言（仅使用端）、切换工作空间（能进两个以上时）、
- * 管理后台（仅管理员、仅使用端）、退出登录。切换空间后重置查询缓存回到首页：会话、成员、授权都是按空间的，不能串。
+ * 管理后台（仅管理员、仅使用端）、退出登录。管理员有成员提交上来、等他处理的技能或插件时，账号按钮和「管理后台」旁边
+ * 显示个数，点进去直接到那一页（没有站内通知，提醒放在界面上，见 features/admin/pendingReminder.ts）。切换空间后重置查询缓存回到首页：会话、成员、授权都是按空间的，不能串。
  * 回答语言照 ChatGPT 放在设置类入口里，不占输入框；所选语言随每条消息带给服务端（明确指定优先）。
  */
 import { Avatar } from '@openai/apps-sdk-ui/components/Avatar';
@@ -12,8 +13,11 @@ import { logout } from '../api/auth';
 import { REPLY_LANGUAGES, type ReplyLanguage } from '../api/conversations';
 import { useReplyLanguage } from '../stores/replyLanguage';
 import { useWorkspaceStore } from '../stores/workspace';
+import { useAdminPending } from '../features/admin/pendingReminder';
 import { useIsWorkspaceAdmin, useMe, useMyWorkspaces } from '../features/auth/queries';
 import { toast } from '../ui/toastStore';
+import { Notifications } from './Notifications';
+import { SidebarCount } from './SidebarCount';
 
 /** compact：侧栏收起时只显示头像。 */
 export function UserMenu({
@@ -27,6 +31,7 @@ export function UserMenu({
   const client = useQueryClient();
   const me = useMe();
   const admin = useIsWorkspaceAdmin();
+  const pending = useAdminPending(admin.data === true && !inAdmin);
   const workspaces = useMyWorkspaces().data ?? [];
   const current = useWorkspaceStore((s) => s.id);
   const enter = useWorkspaceStore((s) => s.enter);
@@ -53,9 +58,15 @@ export function UserMenu({
   };
   return (
     <div className="kw-sidebar-footer">
+      {/* 站内通知：账号按钮旁边（同 DSH 官方账号通知的位置），收起侧栏时叠在头像上面 */}
+      <Notifications />
       <Menu>
         <Menu.Trigger>
-          <button type="button" className="kw-sidebar-link" aria-label="账号菜单">
+          <button
+            type="button"
+            className="kw-sidebar-link"
+            aria-label={pending.count > 0 ? `账号菜单，${pending.count} 个待处理` : '账号菜单'}
+          >
             <Avatar name={name} size={28} />
             {compact ? null : (
               <span className="kw-user-meta">
@@ -65,6 +76,7 @@ export function UserMenu({
                 </small>
               </span>
             )}
+            {compact ? null : <SidebarCount count={pending.count} label="个待处理" />}
           </button>
         </Menu.Trigger>
         <Menu.Content side="top" align="start" minWidth={220}>
@@ -111,9 +123,15 @@ export function UserMenu({
             </Menu.Sub>
           ) : null}
           {admin.data && !inAdmin ? (
-            <Menu.Item onSelect={() => navigate('/admin')}>
+            <Menu.Item onSelect={() => navigate(pending.to)}>
               <BuildingWorkspace />
-              管理后台
+              {pending.count > 0 ? (
+                <span className="kw-menu-with-value">
+                  管理后台<span className="kw-menu-value">{pending.count} 个待处理</span>
+                </span>
+              ) : (
+                '管理后台'
+              )}
             </Menu.Item>
           ) : null}
           <Menu.Separator />

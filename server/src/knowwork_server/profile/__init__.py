@@ -1,8 +1,8 @@
 """运行配置编译：按用户、空间角色、授权与本轮选择编出不可变快照，SHA-256 作版本号。
 
 主线整合（不改本包以外的装配，见各函数文档）：
-    clearance = ToolClearance(access, builtin=frozenset(t.spec.name for t in (KW_NOW, *knowledge.tools)))
-    registry = AuthorizedToolRegistry(StaticToolRegistry.of([KW_NOW, *knowledge.tools]), clearance)
+    clearance = ToolClearance(access, builtin=frozenset(t.spec.name for t in knowledge.tools))
+    registry = AuthorizedToolRegistry(StaticToolRegistry.of(knowledge.tools), clearance)
     tools = build_tool_service(..., registry=registry, ...)        # 列工具与执行前都按当前授权重判
     profiles = build_profiles(scoped, registry, clearance, skills=skills.delivery.catalog,
                               models=models.catalog, knowledge=knowledge.admin)

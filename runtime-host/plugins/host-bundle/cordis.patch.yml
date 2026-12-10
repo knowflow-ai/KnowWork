@@ -193,10 +193,13 @@
 
     # 官方凭据服务：网关短期令牌经 ctx.credentials 轮换，下一次请求即生效，无需重启。
     # 存储文件放在宿主私有目录（容器里挂 tmpfs），宿主不开放 shell 与文件工具，Agent 读不到。
+    # 换成继承官方本地提供方的 remote-credentials：引用（网关令牌）照旧在这个文件里；记录（个人助理的机器人密钥）
+    # 设了 KNOWWORK_HOST_CREDENTIALS_BASE_URL 时存业务服务（内存盘一重启就清空，机器人就连不上了），试装宿主、测试不设
     - id: credentials-local
-      name: '@deepseek-ai/dsh-credentials-local'
+      name: '@knowwork/dsh-host/remote-credentials'
       config:
         path: !!js process.env.KNOWWORK_CREDENTIALS_PATH ?? dshHomePath('knowwork-credentials.yaml')
+        recordsBaseUrl: !!js process.env.KNOWWORK_HOST_CREDENTIALS_BASE_URL ?? ''
 
     - id: llm-knowwork-gateway
       name: '@deepseek-ai/dsh-llm-pi-ai'
@@ -249,8 +252,8 @@
       config:
         allowParallelInProgress: true
 
-    # 官方键值存储（照 dsh-base 的三行）：定时任务的任务表、属主账本存在这里，默认放在 DSH 数据目录下。
-    # 共享宿主（设了 KNOWWORK_HOST_STORAGE_BASE_URL）把这两个领域路由到业务服务（dsh-host/src/remote-storage.mjs）：
+    # 官方键值存储（照 dsh-base 的三行）：定时任务的任务表、属主账本、官方 IM 的机器人记录与消息存在这里，默认放在 DSH 数据目录下。
+    # 共享宿主（设了 KNOWWORK_HOST_STORAGE_BASE_URL）把这些领域路由到业务服务（dsh-host/src/remote-storage.mjs）：
     # 宿主换机器、重启都不丢，数据目录只剩缓存（K8s 上宿主随便挪）；第一次打开时把本地的老数据导过去。
     # 一次性的试装宿主、测试不设，照旧存本地（它们不能写共享宿主的那份）
     - id: storage
@@ -268,7 +271,7 @@
       name: '@deepseek-ai/dsh-storage-domain'
       config:
         backend: json
-        routes: !!js "process.env.KNOWWORK_HOST_STORAGE_BASE_URL ? { schedule: 'knowwork', knowwork_owners: 'knowwork' } : {}"
+        routes: !!js "process.env.KNOWWORK_HOST_STORAGE_BASE_URL ? { schedule: 'knowwork', knowwork_owners: 'knowwork', im_connector: 'knowwork', im_messages: 'knowwork', im_sessions: 'knowwork', im_receipts: 'knowwork' } : {}"
 
     # 多用户适配层（dsh-host/src/multi-user/）：DSH 一个宿主只有一个属主，KnowWork 一个宿主服务所有空间、所有人。
     # 属主服务：工具执行时带上调用者（哪个空间的哪个人），属主账本记下属主级资源和发起它的对话归谁；
@@ -284,6 +287,41 @@
       name: '@knowwork/dsh-host/schedule'
     - id: tool-schedule
       name: '@deepseek-ai/dsh-tool-schedule'
+
+    # 个人助理：官方 IM 照官方组合包 dsh-im-bundle 0.2.3-alpha.4 的补丁挂，
+    # 不挂 QQ（不是企业场景）和官方机器人页面（前端用我们的）。常挂：没有机器人时连接器什么都不跑，官方的两段系统提示
+    # 对别的会话是空串；im_* 工具挂在全局，业务服务给不是个人助理的对话下发 deny（profile/facts.py 的 IM_TOOLS）。
+    # isolate: { http: im } 照抄官方：IM 自己的 http 服务（超时放宽到 120 秒，大文件上传也够），不改宿主别处的 http
+    - id: im-http
+      name: '@deepseek-ai/cordis-plugin-http'
+      isolate:
+        http: im
+      config:
+        timeout: 120000
+    - id: im-core
+      name: '@deepseek-ai/cordis-plugin-im-core'
+      isolate:
+        http: im
+    - id: im-markdown
+      name: '@deepseek-ai/cordis-plugin-im-markdown'
+    - id: im
+      name: '@deepseek-ai/dsh-im'
+      isolate:
+        http: im
+    - id: im-session-commands
+      name: '@deepseek-ai/dsh-im-session-commands'
+    - id: im-connector
+      name: '@deepseek-ai/dsh-im-connector'
+      isolate:
+        http: im
+    - id: im-connector-lark
+      name: '@deepseek-ai/dsh-im-connector-lark'
+      isolate:
+        http: im
+    # 我们补的（multi-user/im.mjs）：登记个人助理对话的会话预设、消息先激活主人名下的对话再交给官方、
+    # 填凭据建的机器人认主人（multi-user/im-binding.mjs）
+    - id: knowwork-im-assistant
+      name: '@knowwork/dsh-host/im'
 
     # 官方子 Agent：委派服务、进程内 spawn 后端、委派工具（照官方 dsh-base 的行）。
     # 子会话的工具收窄、审批、事件按父会话继承，见 knowwork-subagent-policy。

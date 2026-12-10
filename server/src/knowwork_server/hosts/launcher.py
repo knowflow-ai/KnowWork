@@ -102,6 +102,16 @@ def extra_layers(runtime: Path, names: str | None) -> dict[str, Path]:
     return layers
 
 
+def profile_packages(runtime: Path) -> dict[str, Path]:
+    """宿主另装、我们的配置补丁按包名引用的官方包（DSH 自己不带的，例如官方 IM）：宿主的加载器按配置档所在的位置解析包名，
+    往上找不到 runtime-host/node_modules，要和我们的配置层一样链进配置档。清单在 host-bundle/package.json 的
+    knowwork.profilePackages；建配置档的几处（开发栈、两边的测试、试装宿主、镜像的入口脚本）都照它链。只列这几个，DSH 自己
+    带的包照旧由它自己解析，不另链一份。"""
+    manifest = json.loads((runtime / "plugins" / "host-bundle" / "package.json").read_text())
+    names = manifest.get("knowwork", {}).get("profilePackages", [])
+    return {name: runtime / "node_modules" / name for name in names}
+
+
 def install_profile(home: Path, *, template: Path, bundles: Mapping[str, Path], plugins: Mapping[str, Path],
                     layers: Mapping[str, Path] | None = None) -> None:
     """按模板重装配置档：template 是 runtime-host/profile；bundles 是我们自己的配置层（包名 → 目录，模板里已经列着）；
@@ -112,7 +122,8 @@ def install_profile(home: Path, *, template: Path, bundles: Mapping[str, Path], 
     profile.mkdir(parents=True)
     for name in PROFILE_FILES:
         shutil.copy(template / name, profile / name)
-    for name, target in {**plugins, **layers, **bundles}.items():  # 同名时我们自己的配置层说了算
+    official = profile_packages(template.parent)
+    for name, target in {**plugins, **layers, **official, **bundles}.items():  # 同名时我们自己的配置层说了算
         link = profile / "node_modules" / name
         link.parent.mkdir(parents=True, exist_ok=True)
         link.symlink_to(target)

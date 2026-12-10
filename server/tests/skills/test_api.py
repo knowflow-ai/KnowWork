@@ -16,7 +16,7 @@ from .conftest import skill_zip
 
 pytestmark = pytest.mark.anyio
 ZIP = {"content-type": "application/zip"}
-EXTRACT = {"allowed": "extract_records kw_now", "completion": "extract_records"}
+EXTRACT = {"allowed": "extract_records subagent", "completion": "extract_records"}
 
 
 async def principal(request: Request) -> Principal:

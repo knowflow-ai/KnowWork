@@ -40,4 +40,8 @@ jobs:
           test "$(node -p "require('@deepseek-ai/dsh-ssh/package.json').version")" = "0.2.3-alpha.4"
           test "$(node -p "require('@deepseek-ai/dsh-subprocess-ssh/package.json').version")" = "0.2.3-alpha.4"
           grep -qx 'ARG DSH_VERSION=0.2.3-alpha.4' ../deploy/docker/sandbox.Dockerfile
+          # 宿主另装的官方包（个人助理用的官方 IM，不是 DSH 自带的）：跟 DSH 同一版本一起升
+          for pkg in dsh-im dsh-im-connector dsh-im-connector-lark dsh-im-session-commands; do
+            test "$(node -p "require('@deepseek-ai/$pkg/package.json').version")" = "0.2.3-alpha.4"
+          done
       - run: npm test

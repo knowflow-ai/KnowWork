@@ -88,14 +88,15 @@ test('前台等待期内作答：回答先核对再交回，工具结果就是�
       assert.equal(rejected.status, 400, JSON.stringify(answers))
       assert.equal(rejected.body.error.code, 'invalid_answer')
     }
-    const accepted = await host.call('POST', '/v1/sessions/q-open/questions/call_1', { answers: [{ id: 'fmt', selected: ['PDF'] }] })
+    // 前端提交推荐项时去掉推荐标记（同官方页面 0.2.3-alpha.4），宿主要认
+    const accepted = await host.call('POST', '/v1/sessions/q-open/questions/call_1', { answers: [{ id: 'fmt', selected: ['Excel'] }] })
     assert.deepEqual(accepted.body, { questionId: 'call_1', state: 'answered' })
 
     const rest = await collectEvents(host, 'q-open', isTurnEnd, { after: lastCursor(asked) })
-    assert.deepEqual(resultOf(rest, 'call_1'), { isError: false, body: { answers: [{ id: 'fmt', selected: ['PDF'] }] } })
+    assert.deepEqual(resultOf(rest, 'call_1'), { isError: false, body: { answers: [{ id: 'fmt', selected: ['Excel'] }] } })
     assert.ok(noQuestionFrames([...asked, ...rest]), '不另发提问帧，只认官方日志')
     assert.equal(turnEndReason(rest), 'completed')
-    assert.ok(messagesText(env.gateway.requests[1]).includes('\\"selected\\":[\\"PDF\\"]'), '模型没有收到回答')
+    assert.ok(messagesText(env.gateway.requests[1]).includes('\\"selected\\":[\\"Excel\\"]'), '模型没有收到回答')
     assert.deepEqual((await host.call('GET', '/v1/sessions/q-open/questions')).body, [])
     assert.equal((await host.call('POST', '/v1/sessions/q-open/questions/call_1', { answers: [{ id: 'fmt', selected: ['PDF'] }] })).status, 404)
   } finally {
@@ -120,12 +121,12 @@ test('前台等待到期：问题转入 continued，迟到回答以官方 user-q
     const listed = await host.call('GET', '/v1/sessions/q-late/questions')
     assert.deepEqual(listed.body.map(q => [q.id, q.state]), [['call_1', 'continued']])
     assert.equal((await host.call('POST', '/v1/sessions/q-late/questions/call_1', { answers: [{ id: 'fmt', selected: ['Word'] }] })).status, 400)
-    const queued = await host.call('POST', '/v1/sessions/q-late/questions/call_1', { answers: [{ id: 'fmt', selected: ['PDF'] }] })
+    const queued = await host.call('POST', '/v1/sessions/q-late/questions/call_1', { answers: [{ id: 'fmt', selected: ['Excel'] }] })
     assert.deepEqual(queued.body, { questionId: 'call_1', state: 'queued' })
 
     const second = await collectEvents(host, 'q-late', isTurnEnd, { after: lastCursor(first) })
     assert.ok(sessionEvents(second).some(e => e.type === 'turn/start'), '迟到回答应开新一轮')
-    assert.deepEqual(lateReplyOf(second, 'call_1'), [{ id: 'fmt', selected: ['PDF'] }], '迟到回答记成 user-question-reply 消息')
+    assert.deepEqual(lateReplyOf(second, 'call_1'), [{ id: 'fmt', selected: ['Excel'] }], '迟到回答记成 user-question-reply 消息')
     assert.ok(noQuestionFrames([...first, ...second]))
     assert.equal(turnEndReason(second), 'completed')
     assert.ok(messagesText(env.gateway.requests.at(-1)).includes('answer_to_pending_question'), '模型没有收到迟到回答')

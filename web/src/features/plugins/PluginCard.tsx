@@ -1,7 +1,7 @@
 /**
  * 插件页的一张卡片（ui/CapabilityCard）：右上角开关（不能动的悬停说原因），名字点开详情（管理页同一个详情），
  * 试装中、没通过的在卡片里写结果。mine 时是「我的插件」页签：自己装的，多「修改」（扩展登记在 plugins.item.actions）、
- * 「…」里的提交到空间与删除。带右侧界面、能用的给「打开」：新开一段对话，进去就在右边打开这个界面。
+ * 「…」里的提交到空间（已提交的是撤回提交）与删除；管理员退回的在卡片里写原因。带右侧界面、能用的给「打开」：新开一段对话，进去就在右边打开这个界面。
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -13,7 +13,7 @@ import { Switch } from '@openai/apps-sdk-ui/components/Switch';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
 import { createConversation } from '../../api/conversations';
 import { readableError } from '../../api/http';
-import { deleteMyPlugin, submitMyPlugin } from '../../api/plugins';
+import { deleteMyPlugin, submitMyPlugin, withdrawMyPlugin } from '../../api/plugins';
 import { listPluginUis } from '../../api/pluginUis';
 import { slotItems } from '../../slots/registry';
 import { CapabilityCard } from '../../ui/CapabilityCard';
@@ -92,6 +92,14 @@ export function PluginCard({
     },
     onError: (error) => toast.error(readableError(error, '没能提交，请稍后重试')),
   });
+  const withdraw = useMutation({
+    mutationFn: () => withdrawMyPlugin(row.id),
+    onSuccess: async () => {
+      await onChanged();
+      toast.success('已撤回提交');
+    },
+    onError: (error) => toast.error(readableError(error, '没能撤回，请稍后重试')),
+  });
   const remove = useMutation({
     mutationFn: () => deleteMyPlugin(row.id),
     onSuccess: async () => {
@@ -134,7 +142,7 @@ export function PluginCard({
             switchControl
           )
         }
-        note={row.trial ? <TrialNote plugin={row.trial} /> : row.updateFailed}
+        note={row.trial ? <TrialNote plugin={row.trial} /> : (row.updateFailed ?? row.rejected)}
         status={row.status}
         onOpen={() => setViewing(true)}
         actions={
@@ -167,9 +175,15 @@ export function PluginCard({
                   </Button>
                 </Menu.Trigger>
                 <Menu.Content align="end" minWidth={160}>
-                  <Menu.Item disabled={row.submitted || submit.isPending} onSelect={() => submit.mutate()}>
-                    {row.submitted ? '已提交到空间' : '提交到空间'}
-                  </Menu.Item>
+                  {row.submitted ? (
+                    <Menu.Item disabled={withdraw.isPending} onSelect={() => withdraw.mutate()}>
+                      撤回提交
+                    </Menu.Item>
+                  ) : (
+                    <Menu.Item disabled={submit.isPending} onSelect={() => submit.mutate()}>
+                      提交到空间
+                    </Menu.Item>
+                  )}
                   <Menu.Item className="kw-menu-danger" onSelect={() => void confirmRemove()}>
                     删除
                   </Menu.Item>

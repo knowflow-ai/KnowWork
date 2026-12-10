@@ -2,7 +2,7 @@
 
 口径（与 access/rules.py 的默认策略、以及现状一致）：
 - 先要是空间成员（workspace:use）；
-- **内置工具**（kw_now、knowledge_search、knowledge_read 这类随服务发布、对所有成员开放的工具）不需要
+- **内置工具**（show_result、knowledge_search、knowledge_read 这类随服务发布、对所有成员开放的工具）不需要
   tool 授权：现状里所有成员都能用它们，而默认策略只给 owner、admin 授了 `tool:*`，若内置工具也要授权，
   编辑者与查看者升级后会突然失去它们。知识工具另按知识库授权（knowledge_base 的 use）收窄范围；
   扩展提供的工具（tools/provided.py，例如记忆写入）算内置工具，它们只碰调用者自己的数据，给不给由扩展按会话判断；

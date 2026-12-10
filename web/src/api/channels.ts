@@ -5,7 +5,8 @@
  * 回答方式：内置两种查知识库；扩展登记、写了查哪类资源的也能选（例如查数据源的），选的资料在 resources。
  * 不认人（public）：私聊、群聊都用渠道账号（和渠道同 id）回答，能查的就是选的资料。
  * 认人（member）：私聊按提问人本人的权限回答，用选的组织来源认人；选的资料只管群聊（群里仍用渠道账号）。
- * 网页嵌入可以挂一个扩展登记的对象（settings.target，例如 expert:<id>）：照它答，回答方式与资料都跟着它，不在渠道上选。
+ * 网页嵌入和 IM 机器人都可以挂一个扩展登记的对象（settings.target，例如 expert:<id>；把专家发布到网页和 IM）：照它答，
+ * 回答方式与资料都跟着它，不在渠道上选。
  */
 import { request, seg } from './http';
 import { bool, isRecord, listOf, num, str, strings, text } from './parse';
@@ -43,7 +44,7 @@ export const PLATFORMS: readonly PlatformInfo[] = [
     idLabel: 'App ID',
     secretLabel: 'App Secret',
     guide:
-      '飞书开放平台 → 企业自建应用：开启机器人能力；事件订阅选「使用长连接接收事件」并订阅「接收消息」；开通单聊、群聊 @ 机器人消息的读取与发送权限，以及卡片（CardKit）权限；发布版本。',
+      '推荐扫码创建，应用、权限、事件一次建好。手动建：飞书开放平台 → 企业自建应用：开启机器人能力；事件订阅选「使用长连接接收事件」并订阅「接收消息」；开通单聊、群聊 @ 机器人消息的读取与发送权限，以及卡片（CardKit）权限，收图片和文件再开「获取与上传图片或文件资源」；发布版本。',
   },
   {
     value: 'dingtalk',
@@ -109,7 +110,7 @@ export interface ChannelSettings {
   readonly autoCreate: boolean;
   /** 网页嵌入的认证访问：接入方的组 → 用户组 id（外部用户每次进来按它同步这几个组） */
   readonly groupMap: Readonly<Record<string, string>>;
-  /** 网页嵌入挂的对象（例如 expert:<id>）；没挂为 null */
+  /** 挂的对象（例如 expert:<id>）；没挂为 null */
   readonly target: string | null;
 }
 
@@ -162,6 +163,8 @@ export interface ChannelInput {
   readonly audience: ChannelAudience;
   /** 网页嵌入的公开配置（platform 是 web 时才发） */
   readonly web: WebOptions;
+  /** 飞书扫码建的应用（新建时代替 App ID 与 Secret，凭据不经过浏览器）；没扫码为 null */
+  readonly registration?: string | null;
 }
 
 /** 渠道里的一个对话位置：私聊的一个人，或某个群里的一个人。 */
@@ -379,6 +382,7 @@ function webBody(web: WebOptions) {
 function body(input: ChannelInput) {
   return {
     ...(input.platform === 'web' ? { web: webBody(input.web) } : {}),
+    ...(input.platform === 'feishu' && input.registration ? { registration: input.registration } : {}),
     name: input.name.trim(),
     platform: input.platform,
     enabled: input.enabled,
@@ -394,7 +398,7 @@ function body(input: ChannelInput) {
       ...(input.platform === 'web' && input.audience === 'member'
         ? { auto_create: input.settings.autoCreate, group_map: input.settings.groupMap }
         : {}),
-      ...(input.platform === 'web' ? { target: input.settings.target } : {}),
+      target: input.settings.target,
     },
   };
 }
@@ -414,6 +418,90 @@ export async function updateChannel(id: string, input: ChannelInput): Promise<Ch
 
 export async function setChannelEnabled(id: string, enabled: boolean): Promise<unknown> {
   return request(base(`/${seg(id)}/enabled`), { method: 'POST', body: { enabled } });
+}
+
+/** 机器人还缺的一项：code 同服务端（飞书照官方连接器的问题代码），items 是缺的权限、事件，url 是去处理的页面 */
+export interface ReadinessIssue {
+  readonly code: string;
+  readonly message: string;
+  readonly items: readonly string[];
+  readonly url: string | null;
+}
+
+/** 就绪检查的结果（server 的 channels/readiness.py）：ready 齐了；incomplete 列出缺的；unknown 查不出来（retry 是正在连接，过几秒再查） */
+export interface Readiness {
+  readonly state: 'ready' | 'incomplete' | 'unknown';
+  readonly issues: readonly ReadinessIssue[];
+  readonly reason: string;
+  readonly retry: boolean;
+}
+
+function parseIssue(raw: unknown): ReadinessIssue | undefined {
+  if (!isRecord(raw)) return undefined;
+  return {
+    code: str(raw.code) ?? '',
+    message: str(raw.message) ?? '',
+    items: strings(raw.items),
+    url: text(raw.url) ?? null,
+  };
+}
+
+/** 就绪检查的结果：渠道和个人助理（api/assistant.ts）同一个形状 */
+export function parseReadiness(raw: unknown): Readiness {
+  const body = isRecord(raw) ? raw : {};
+  const state = str(body.state);
+  return {
+    state: state === 'ready' || state === 'incomplete' ? state : 'unknown',
+    issues: listOf(body.issues, parseIssue),
+    reason: str(body.reason) ?? '',
+    retry: bool(body.retry),
+  };
+}
+
+/** 检查机器人还缺什么（飞书查应用的发布版本、权限、事件；企业微信、钉钉看连没连上） */
+export async function checkChannel(id: string): Promise<Readiness> {
+  return parseReadiness(await request<unknown>(base(`/${seg(id)}/check`), { method: 'POST' }));
+}
+
+/** 飞书扫码建应用的一次注册（server 的 channels/registrations.py）：扫码页面、过期时间（秒）、进度；建好了只给 App ID */
+export interface FeishuRegistration {
+  readonly id: string;
+  readonly status: 'waiting' | 'created' | 'expired' | 'denied' | 'failed';
+  readonly url: string;
+  readonly expiresAt: number;
+  readonly appId: string;
+  readonly error: string;
+}
+
+function parseRegistration(raw: unknown): FeishuRegistration {
+  const body = isRecord(raw) ? raw : {};
+  const status = str(body.status);
+  return {
+    id: str(body.id) ?? '',
+    status:
+      status === 'created' || status === 'expired' || status === 'denied' || status === 'failed'
+        ? status
+        : 'waiting',
+    url: str(body.url) ?? '',
+    expiresAt: num(body.expires_at) ?? 0,
+    appId: str(body.app_id) ?? '',
+    error: str(body.error) ?? '',
+  };
+}
+
+/** 开始一次飞书扫码建应用，返回扫码页面 */
+export async function startFeishuRegistration(name: string): Promise<FeishuRegistration> {
+  return parseRegistration(
+    await request<unknown>(base('/feishu-registrations'), { method: 'POST', body: { name } }),
+  );
+}
+
+export async function getFeishuRegistration(id: string): Promise<FeishuRegistration> {
+  return parseRegistration(await request<unknown>(base(`/feishu-registrations/${seg(id)}`)));
+}
+
+export async function cancelFeishuRegistration(id: string): Promise<void> {
+  await request(base(`/feishu-registrations/${seg(id)}`), { method: 'DELETE' });
 }
 
 /** 生成或换一个认证密钥（网页嵌入的认证访问，接入方后端用它签 JWT）：明文只在这一次返回 */
@@ -452,7 +540,7 @@ export async function listChannelAnswerModes(): Promise<readonly ChannelAnswerMo
   return listOf(isRecord(page) ? page.items : [], parseAnswerMode);
 }
 
-/** 网页嵌入能挂的对象（扩展登记的，例如专家）；没有扩展登记时为空 */
+/** 渠道能挂的对象（扩展登记的，例如专家）；没有扩展登记时为空 */
 export async function listChannelTargets(): Promise<readonly ChannelTarget[]> {
   const page = await request<unknown>(base('/targets'));
   return listOf(isRecord(page) ? page.items : [], parseTarget);

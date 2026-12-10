@@ -4,10 +4,12 @@
  * 回答方式从接口取：内置两种查知识库，扩展登记的查别的资源（例如数据源），可查的资料跟着回答方式换（ResourceField）。
  * 「提问的人」：不认人时私聊、群聊都只查这里选的资料，能找到机器人的人都能查到，所以页面写明只放大家都可以看的；
  * 认出是谁时私聊按提问人本人的权限查（用选的组织来源认人），选的资料只管群聊、可以不选。没有可选的组织来源时置灰。
- * 网页嵌入可以挂一个扩展登记的对象（例如专家，TargetField）：挂了就不再选回答方式与资料。从对象自己的页面打开时（preset）
- * 平台定为网页嵌入、对象定死。
+ * 网页嵌入和 IM 机器人都可以挂一个扩展登记的对象（例如专家，TargetField；把专家发布到网页和 IM）：挂了就不再选回答方式与资料。
+ * 从对象自己的页面（例如专家的「发布渠道」）打开时（preset）对象定死，平台照样选。
+ * 新建飞书机器人默认扫码创建（FeishuScan）：扫完只拿到 App ID，保存时带注册编号，凭据不经过浏览器；也能填已有应用的凭据。
+ * 保存 IM 机器人以后接着「检查配置」（照 DSH 官方机器人页：建好就查一次，缺什么给处理链接，Readiness.tsx）。
  */
-import { useState } from 'react';
+import { useRef, useState } from 'react';
 import { Input } from '@openai/apps-sdk-ui/components/Input';
 import { RadioGroup } from '@openai/apps-sdk-ui/components/RadioGroup';
 import { Select } from '@openai/apps-sdk-ui/components/Select';
@@ -37,7 +39,10 @@ import { Field } from '../../../ui/Field';
 import { toast } from '../../../ui/toastStore';
 import { KEYS } from '../queries';
 import { useAction } from '../useAction';
+import { FeishuScan } from './FeishuScan';
 import { GroupMapField } from './GroupMapField';
+import { ReadinessDialog } from './Readiness';
+import { channelCheck } from './readinessCheck';
 import { ResourceField } from './ResourceField';
 import { TargetField } from './TargetField';
 import { WebFields } from './WebFields';
@@ -66,7 +71,7 @@ function modeHelp(mode: ChannelAnswerMode | undefined, member: boolean, web: boo
 function initial(channel?: Channel, preset?: ChannelTarget): ChannelInput {
   return {
     name: channel?.name ?? preset?.name ?? '',
-    platform: channel?.platform ?? (preset ? 'web' : 'wecom'),
+    platform: channel?.platform ?? 'wecom',
     enabled: channel?.enabled ?? true,
     botId: channel?.botId ?? '',
     botName: channel?.botName ?? '',
@@ -82,7 +87,19 @@ function initial(channel?: Channel, preset?: ChannelTarget): ChannelInput {
     },
     audience: channel?.audience ?? 'public',
     web: channel?.web ?? DEFAULT_WEB_OPTIONS,
+    registration: null,
   };
+}
+
+/** IM「提问的人」下面那句说明；挂了对象（followed 是它的叫法，例如「专家」）时资料跟着对象 */
+function askerHelp(member: boolean, followed: string | null): string {
+  if (followed)
+    return member
+      ? `私聊按提问人自己的权限、只在${followed}能查的资料里查，会话记在本人名下；群聊回答全群可见，用机器人自己的身份查${followed}的资料`
+      : `所有人都用机器人自己的身份查，能查的就是${followed}选的资料，只放大家都可以看的`;
+  return member
+    ? '私聊按提问人自己的知识库、数据权限回答，会话记在本人名下；群聊回答全群可见，仍按下面的群聊范围查'
+    : '所有人都用机器人自己的身份查，能查的就是下面选的知识库';
 }
 
 const AUDIENCES: readonly { readonly value: ChannelAudience; readonly label: string }[] = [
@@ -104,9 +121,11 @@ function problem(
   input: ChannelInput,
   editing: boolean,
   mode: ChannelAnswerMode | undefined,
+  scanning = false,
 ): string | undefined {
   const platform = platformOf(input.platform);
   if (!input.name.trim()) return '请填写名称';
+  if (scanning && !input.registration) return '请先用飞书扫码创建应用';
   if (input.platform === 'web') {
     const found = webProblem(input.web);
     if (found) return found;
@@ -119,7 +138,10 @@ function problem(
   if (!input.botId.trim()) return `请填写 ${platform.idLabel}`;
   if (looksLikeAgentId(input))
     return '这像是自建应用的 AgentId：请填「智能机器人」API 模式（使用长连接）页面上的 Bot ID';
-  if (!editing && !input.secret.trim()) return `请填写 ${platform.secretLabel}`;
+  if (!editing && !scanning && !input.secret.trim()) return `请填写 ${platform.secretLabel}`;
+  // 挂了对象：回答方式与资料跟着它（服务端再核对对象在不在、不认人时选没选资料），认人照样要选组织来源
+  if (input.settings.target)
+    return input.audience === 'member' && !input.settings.identitySource ? '请选认人用的组织来源' : undefined;
   if (!mode) return '请选回答方式';
   if (input.audience === 'member') return input.settings.identitySource ? undefined : '请选认人用的组织来源';
   const chosen = mode.resourceType === KNOWLEDGE_RESOURCE ? input.settings.bases : input.settings.resources;
@@ -132,17 +154,19 @@ export function ChannelDialog({
   onClose,
 }: {
   readonly channel?: Channel;
-  /** 从对象自己的页面（例如专家的「嵌入网页」）打开：平台定为网页嵌入，挂的对象定死 */
+  /** 从对象自己的页面（例如专家的「发布渠道」）打开：挂的对象定死 */
   readonly preset?: ChannelTarget;
   readonly onClose: () => void;
 }) {
   const editing = channel !== undefined;
   const [input, setInput] = useState<ChannelInput>(() => initial(channel, preset));
+  // 新建飞书机器人：扫码创建（默认）或填已有应用的凭据
+  const [manual, setManual] = useState(false);
   const modes = useQuery({ queryKey: [...KEYS.channels, 'answer-modes'], queryFn: listChannelAnswerModes });
   const targets = useQuery({
     queryKey: [...KEYS.channels, 'targets'],
     queryFn: listChannelTargets,
-    enabled: input.platform === 'web' && !preset,
+    enabled: !preset,
   });
   const sources = useQuery({
     queryKey: [...KEYS.channels, 'identity-sources', input.platform],
@@ -153,19 +177,30 @@ export function ChannelDialog({
   const canRecognize = sourceList.length > 0 || input.audience === 'member';
   const member = input.audience === 'member';
   const web = input.platform === 'web';
+  const scanning = input.platform === 'feishu' && !editing && !manual;
   const settings = input.settings;
   const targetList = targets.data ?? [];
   // 挂了对象就照它答：不再选回答方式与资料
-  const followed = web && settings.target !== null;
-  const showTarget = web && (preset !== undefined || targetList.length > 0 || followed);
+  const followed = settings.target !== null;
+  const showTarget = preset !== undefined || targetList.length > 0 || followed;
+  // 挂的是哪一类（例如「专家」），写「提问的人」的说明用
+  const followedLabel =
+    (preset ?? targetList.find((target) => target.ref === settings.target))?.label ?? '对象';
   const modeList = modes.data ?? BUILT_IN_CHANNEL_MODES;
   // 取到之前先按内置的显示；原来选的回答方式不在里面（扩展停了）时要重新选
   const mode = modeList.find((item) => item.id === settings.answerMode);
   const patch = (next: Partial<ChannelInput>) => setInput((current) => ({ ...current, ...next }));
   const patchSettings = (next: Partial<ChannelInput['settings']>) =>
     setInput((current) => ({ ...current, settings: { ...current.settings, ...next } }));
+  // 保存好的机器人：IM 机器人接着检查配置
+  const saved = useRef<string | null>(null);
+  const [checking, setChecking] = useState<string | null>(null);
   const action = useAction(
-    (value: ChannelInput) => (channel ? updateChannel(channel.id, value) : createChannel(value)),
+    async (value: ChannelInput) => {
+      const result = channel ? await updateChannel(channel.id, value) : await createChannel(value);
+      saved.current = result?.id ?? channel?.id ?? null;
+      return result;
+    },
     {
       invalidate: [KEYS.channels],
       success:
@@ -178,26 +213,30 @@ export function ChannelDialog({
     },
   );
   const submit = async () => {
-    const found = problem(input, editing, mode);
+    const found = problem(input, editing, mode, scanning);
     if (found) {
       toast.warning(found);
       return;
     }
-    if (await action.run(input)) onClose();
+    if (!(await action.run(input))) return;
+    if (web || saved.current === null) onClose();
+    else setChecking(saved.current);
   };
   const platform = platformOf(input.platform);
   const secretHelp = channel?.secretSet
     ? `已配置（末四位 ${channel.secretMask || '****'}），留空表示不修改`
     : '保存后不再显示';
+  if (checking !== null)
+    return <ReadinessDialog source={channelCheck(checking)} name={input.name.trim()} onClose={onClose} />;
   return (
     <Dialog
-      title={editing ? `修改渠道 · ${platform.label}` : preset ? '添加网页嵌入' : '添加渠道'}
+      title={editing ? `修改渠道 · ${platform.label}` : '添加渠道'}
       size="md"
       onClose={onClose}
       onSubmit={() => void submit()}
       footer={<DialogActions okText="保存" loading={action.pending} onCancel={onClose} />}
     >
-      {editing || preset ? null : (
+      {editing ? null : (
         <Field label="平台" help={platform.guide}>
           <RadioGroup<ChannelPlatform>
             aria-label="平台"
@@ -223,7 +262,28 @@ export function ChannelDialog({
           />
         )}
       </Field>
-      {web ? null : (
+      {input.platform === 'feishu' && !editing ? (
+        <Field label="创建方式">
+          <RadioGroup<'scan' | 'manual'>
+            aria-label="创建方式"
+            direction="row"
+            value={manual ? 'manual' : 'scan'}
+            onChange={(next) => {
+              setManual(next === 'manual');
+              patch({ registration: null, botId: '' });
+            }}
+          >
+            <RadioGroup.Item value="scan">扫码创建（推荐）</RadioGroup.Item>
+            <RadioGroup.Item value="manual">填已有应用的凭据</RadioGroup.Item>
+          </RadioGroup>
+        </Field>
+      ) : null}
+      {scanning ? (
+        <Field label="扫码">
+          <FeishuScan name={input.name} onCreated={(registration, botId) => patch({ registration, botId })} />
+        </Field>
+      ) : null}
+      {web || scanning ? null : (
         <>
           <div className="kw-field-row kw-field-row-narrow">
             <Field
@@ -275,8 +335,9 @@ export function ChannelDialog({
           value={settings.target}
           targets={targetList}
           locked={preset}
-          loading={targets.isPending}
+          loading={targets.isPending && !preset}
           member={member}
+          web={web}
           onChange={(target) =>
             patchSettings(
               target
@@ -333,9 +394,7 @@ export function ChannelDialog({
           help={
             !canRecognize
               ? '要认出是谁，先在「组织架构」里配置同平台的组织来源'
-              : member
-                ? '私聊按提问人自己的知识库、数据权限回答，会话记在本人名下；群聊回答全群可见，仍按下面的群聊范围查'
-                : '所有人都用机器人自己的身份查，能查的就是下面选的知识库'
+              : askerHelp(member, followed ? followedLabel : null)
           }
         >
           <RadioGroup<ChannelAudience>

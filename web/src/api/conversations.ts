@@ -69,6 +69,15 @@ export async function listConversations(before?: string | null): Promise<Convers
   return { items: listOf(record.items, parseSummary), next: text(record.next) ?? null };
 }
 
+/** 个人助理对话的会话预设（server 的 profile/snapshot.py IM_ASSISTANT_PRESET）：侧栏把这种对话置顶 */
+export const ASSISTANT_PRESET = 'im-assistant';
+
+/** 本人某个会话预设的对话（最近有动静的在前，不分页）：侧栏置顶个人助理的对话用 */
+export async function listConversationsByPreset(preset: string): Promise<readonly ConversationSummary[]> {
+  const body = await request<unknown>(workspacePath('/conversations'), { query: { preset } });
+  return listOf(isRecord(body) ? body.items : undefined, parseSummary);
+}
+
 /** 按编号一次取几段本人的对话（最多 50 个，最近有动静的在前；别人的、不存在的不回）：侧栏按别的东西分组时取列表里还没翻到的 */
 export async function listConversationsByIds(
   ids: readonly string[],

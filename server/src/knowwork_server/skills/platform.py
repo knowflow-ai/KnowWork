@@ -7,7 +7,7 @@
 """
 
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from typing import Any
@@ -91,8 +91,10 @@ class PlatformSkillAdmin:
     async def delete(self, user_id: str, skill_id: str) -> None:
         await self._skills.delete(self._actor(user_id), skill_id, scope="platform")
 
-    async def set_env(self, user_id: str, skill_id: str, changes: dict[str, str | None]) -> SkillView:
-        return await self._skills.set_env(self._actor(user_id), skill_id, changes, scope="platform")
+    async def set_env(self, user_id: str, skill_id: str, changes: dict[str, str | None], *,
+                      hosts: dict[str, Sequence[str] | None] | None = None) -> SkillView:
+        """填或清企业技能的环境变量与允许发往的域名（同空间技能）。"""
+        return await self._skills.set_env(self._actor(user_id), skill_id, changes, hosts=hosts, scope="platform")
 
     # ---- 发给哪些空间 ----
 

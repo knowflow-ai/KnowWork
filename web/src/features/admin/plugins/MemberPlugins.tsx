@@ -1,6 +1,7 @@
 /**
  * 成员安装的个人插件与管控开关：允许成员安装个人插件、允许给本机对话装、禁用清单（按包名，成员装了也不生效）。
  * 个人插件只有本人用，管理员不替他开关；不想让某个插件生效就把包名加进禁用清单。
+ * 成员提交上来的排最前：转成空间插件，或者写明原因退回（提交人在插件页看得到）。
  */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -20,6 +21,7 @@ import { useMembers } from '../queries';
 import { useAction } from '../useAction';
 import { capabilitiesText, targetsText, uiFacts } from './labels';
 import { PluginDetail } from './PluginDetail';
+import { RejectDialog } from './RejectDialog';
 import { TrialNote } from './TrialNote';
 import { uploadDetailView } from './detailView';
 import { uploadsKey } from './queries';
@@ -52,6 +54,7 @@ export function MemberPlugins({
   // 提交上来、等转成空间插件的排最前（同一类里保持原来的顺序）
   const rows = [...plugins].sort((a, b) => Number(b.submitted) - Number(a.submitted));
   const [viewing, setViewing] = useState<UploadedPlugin>();
+  const [rejecting, setRejecting] = useState<UploadedPlugin>();
   const nameOf = (userId: string) => {
     const member = members.data?.find((m) => m.userId === userId);
     return member ? memberLabel(member) : userId;
@@ -90,7 +93,15 @@ export function MemberPlugins({
       title: '状态',
       width: 90,
       render: (p) =>
-        p.blocked ? <span className="kw-secondary-text">已禁用</span> : p.submitted ? '已提交给你' : '可用',
+        p.blocked ? (
+          <span className="kw-secondary-text">已禁用</span>
+        ) : p.submitted ? (
+          '已提交给你'
+        ) : p.rejection ? (
+          '已退回'
+        ) : (
+          '可用'
+        ),
     },
     {
       key: 'actions',
@@ -107,6 +118,7 @@ export function MemberPlugins({
               disabled: adopt.pending,
               onClick: () => void adopt.run(p.id),
             },
+            ...(p.submitted ? [{ key: 'reject', label: '退回', onClick: () => setRejecting(p) }] : []),
             p.blocked
               ? { key: 'unblock', label: '解除禁用', onClick: () => void block(p.name, false) }
               : {
@@ -123,6 +135,7 @@ export function MemberPlugins({
   ];
   return (
     <>
+      {rejecting ? <RejectDialog plugin={rejecting} onClose={() => setRejecting(undefined)} /> : null}
       {viewing ? (
         <PluginDetail
           view={uploadDetailView(

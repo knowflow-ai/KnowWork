@@ -31,6 +31,9 @@ MODEL_MODULES = (
     "knowwork_server.content_safety.models",
     "knowwork_server.plugins.models",
     "knowwork_server.host_storage.models",
+    "knowwork_server.host_credentials.models",
+    "knowwork_server.assistant.models",
+    "knowwork_server.notifications.models",
 )
 
 # 带 workspace_id 的业务表。identity 的表是全局的（账号跨空间），不在此列。
@@ -48,6 +51,8 @@ RLS_TABLES = (
     "mcp_connection",
     "mcp_oauth_pending",
     "mcp_workspace_setting",
+    "assistant_setting",
+    "notification",
     "conversation",
     "run_event",
     "answer_feedback",

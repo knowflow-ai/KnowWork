@@ -6,6 +6,10 @@
  *
  * 每段对话用哪个模型由官方的会话级选择定（agent.model.select，存在会话里、从下一步生效），见 http-host.mjs 的 sendMessage。
  * 宿主只记得最近一次推来的清单：没推过（例如刚重启）的模型直接拒，业务服务据此重推一次再发。
+ *
+ * 上下文长度、最大输出用管理后台填的（推来的 contextWindow、maxTokens，官方模型条目的同名字段）：官方按它们算余量、快满时
+ * 先压缩。配置档里「工作空间默认模型」那一条也换成 default 实际落到的那个模型的这两个值；以前它固定 131072，32K 的模型
+ * 一轮里读多了资料会在压缩之前撞上模型服务的上限（12-08 飞书里问一句就失败）。
  */
 
 export const MODEL_ID = /^[A-Za-z0-9_.:-]{1,64}$/
@@ -13,16 +17,16 @@ const MAX_MODELS = 200
 const MAX_NAME = 200
 
 /**
- * 校验推来的清单：[{ id, name, contextWindow?, vision }]。
+ * 校验推来的清单：[{ id, name, contextWindow?, maxTokens?, vision, default? }]。default 标出宿主请求 default 时实际落到的那个。
  * @param {unknown} value
- * @returns {{ id: string, name: string, contextWindow?: number, vision: boolean }[]}
+ * @returns {{ id: string, name: string, contextWindow?: number, maxTokens?: number, vision: boolean, default: boolean }[]}
  */
 export function modelListOf(value) {
   if (!Array.isArray(value) || value.length > MAX_MODELS) throw new Error(`models 必须是数组，最多 ${MAX_MODELS} 个`)
   const seen = new Set()
   return value.map((item) => {
     if (typeof item !== 'object' || item === null) throw new Error('models 里每一项都必须是对象')
-    const { id, name, contextWindow, vision } = item
+    const { id, name, contextWindow, maxTokens, vision } = item
     if (typeof id !== 'string' || !MODEL_ID.test(id)) throw new Error(`模型 id 格式不对：${String(id)}`)
     if (seen.has(id)) throw new Error(`模型 id 重复：${id}`)
     seen.add(id)
@@ -30,13 +34,24 @@ export function modelListOf(value) {
     if (contextWindow !== undefined && (!Number.isInteger(contextWindow) || contextWindow < 1)) {
       throw new Error(`模型 ${id} 的上下文长度不对`)
     }
-    return { id, name, ...(contextWindow === undefined ? {} : { contextWindow }), vision: vision === true }
+    if (maxTokens !== undefined && (!Number.isInteger(maxTokens) || maxTokens < 1)) {
+      throw new Error(`模型 ${id} 的最大输出不对`)
+    }
+    return {
+      id,
+      name,
+      ...(contextWindow === undefined ? {} : { contextWindow }),
+      ...(maxTokens === undefined ? {} : { maxTokens }),
+      vision: vision === true,
+      default: item.default === true,
+    }
   })
 }
 
 /**
  * 在适配器配置上换掉这条路由的模型清单：保留配置档里的默认模型那一条（没选模型的会话还用它），其余换成推来的。
- * id 不是字符串的（没求值的表达式）也当默认那条原样保留。不改原对象。
+ * 默认那条的上下文长度、最大输出换成 default 实际落到的那个模型推来的值（推来的里 id 就是 default 的，或标了 default 的）；
+ * 没推这两个值的照旧用配置档的。id 不是字符串的（没求值的表达式）也当默认那条原样保留。不改原对象。
  * @param {{ providers: Record<string, { models?: any[] }> }} current
  * @param {string} provider
  * @param {string} defaultModel
@@ -46,15 +61,27 @@ export function modelListOf(value) {
 export function withModels(current, provider, defaultModel, models, fallbackWindow) {
   const route = current?.providers?.[provider]
   if (route === undefined) throw new Error(`适配器配置里没有路由 ${provider}`)
-  const kept = (route.models ?? []).filter((m) => typeof m?.id !== 'string' || m.id === defaultModel)
+  const landed = models.find((m) => m.id === defaultModel) ?? models.find((m) => m.default)
+  const kept = (route.models ?? [])
+    .filter((m) => typeof m?.id !== 'string' || m.id === defaultModel)
+    .map((m) => (m?.id === defaultModel && landed !== undefined ? { ...m, ...limitsOf(landed) } : m))
   const synced = models.filter((m) => m.id !== defaultModel).map((m) => ({
     id: m.id,
     name: m.name,
     contextWindow: m.contextWindow ?? fallbackWindow,
+    ...(m.maxTokens === undefined ? {} : { maxTokens: m.maxTokens }),
     // 声明能收图片的才发图；不能看图的模型在业务服务那边也会收掉 read_image
     input: m.vision ? ['text', 'image'] : ['text'],
   }))
   return { ...current, providers: { ...current.providers, [provider]: { ...route, models: [...kept, ...synced] } } }
+}
+
+/** 推来的上下文长度与最大输出（官方模型条目的 contextWindow、maxTokens），没推的不写 */
+function limitsOf(model) {
+  return {
+    ...(model.contextWindow === undefined ? {} : { contextWindow: model.contextWindow }),
+    ...(model.maxTokens === undefined ? {} : { maxTokens: model.maxTokens }),
+  }
 }
 
 /**

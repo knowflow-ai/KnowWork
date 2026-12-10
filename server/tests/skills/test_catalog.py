@@ -11,7 +11,7 @@ from .conftest import actor, skill_zip
 
 pytestmark = pytest.mark.anyio
 
-EXTRACT = {"allowed": "extract_records kw_now", "completion": "extract_records"}
+EXTRACT = {"allowed": "extract_records subagent", "completion": "extract_records"}
 
 
 async def published(env, user, scope, name, **kwargs):
@@ -39,7 +39,7 @@ async def test_catalog_contents_and_filters(env):
     assert host["version"] == "2.0.0"
     assert host["unlocks"] == ["extract_records"]
     assert host["completionTools"] == ["extract_records"]
-    assert host["allowedTools"] == ["extract_records", "kw_now"]
+    assert host["allowedTools"] == ["extract_records", "subagent"]
     assert host["contentDigest"] == hashlib.sha256("按步骤抽取合同字段。".encode()).hexdigest()
     assert [e.name for e in await catalog.for_session("ws1", "carol")] == []  # 别人的个人技能看不到
 
@@ -93,7 +93,7 @@ async def test_personal_upload_is_live_at_once_and_old_version_stays_pinned(env)
 async def test_inactive_reasons_for_personal_skills(env):
     catalog = env.skills.delivery.catalog
     ws_summary = await published(env, "bob", "workspace", "summary")
-    ws_extract = await published(env, "bob", "workspace", "contract-extract", allowed="kw_now")
+    ws_extract = await published(env, "bob", "workspace", "contract-extract", allowed="subagent")
     await env.access.set_users("alice", "ws1", f"skill:{ws_summary.id}", [])  # 新建的默认全体成员，先收窄才测得出授权
     await env.access.set_users("alice", "ws1", f"skill:{ws_extract.id}", [])  # 新建的默认全体成员，先收窄才测得出授权
     mine = await published(env, "dave", "personal", "summary", description="我的版本")

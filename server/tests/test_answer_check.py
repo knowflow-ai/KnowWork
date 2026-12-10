@@ -282,6 +282,8 @@ def test_parse_verdicts_skips_what_it_cannot_use():
         "verdict": "unanswered", "missing": "年假 天数", "reason": "content_missing", "about": ["builtin.kb1"]}, \
         "认不出的原因按「片段里没有」，认不出的反应不记，相关片段只认数字"
     assert parse_verdicts("看不懂", ["a"]) == {}
+    bare = '判断如下：\n[{"id": "a", "verdict": "answered", "refs": [1]}]'
+    assert list(parse_verdicts(bare, ["a"])) == ["a"], "省掉外层直接回数组的也认（qwen3.8 常这样回）"
 
 
 async def test_the_judge_sees_what_was_asked_before_and_what_the_user_said_next(sessionmaker):

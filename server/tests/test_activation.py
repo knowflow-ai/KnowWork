@@ -42,7 +42,9 @@ async def world(app_db):
     service = ConversationService(kernel, sessionmaker, pump, EventFeed(sessionmaker, writer, broadcaster,
                                                                          pump.produced_upto))
     app = FastAPI()
-    app.include_router(build_activation_router(service, HOST_TOKEN, member=lambda user, ws: (user, ws) in MEMBERS))
+    activated: list[tuple[str, str, str]] = []  # 激活成功后的通知（渠道据此把结果推回 IM）
+    app.include_router(build_activation_router(service, HOST_TOKEN, member=lambda user, ws: (user, ws) in MEMBERS,
+                                               on_activated=lambda *args: activated.append(args)))
     http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://internal")
     with in_workspace("ws_a"):
         conversation = await service.create(workspace_id="ws_a", user_id="u1")
@@ -51,7 +53,8 @@ async def world(app_db):
         return await http.post("/internal/host/v1/activations", json=body,
                                headers={"Authorization": f"Bearer {token}"})
 
-    yield SimpleNamespace(kernel=kernel, conversation=conversation, activate=activate, service=service)
+    yield SimpleNamespace(kernel=kernel, conversation=conversation, activate=activate, service=service,
+                          activated=activated)
     await http.aclose()
     await pump.close()
     await engine.dispose()
@@ -68,6 +71,7 @@ async def test_reopens_a_released_conversation_with_its_owner(world):
     reopened = kernel.opened[-1]
     assert (reopened.session_id, reopened.resume) == (conversation.id, True)
     assert reopened.owner == SessionOwner(workspace_id="ws_a", user_id="u1")
+    assert world.activated == [("ws_a", conversation.id, "schedule")]
 
 
 async def test_an_open_conversation_is_not_reopened(world):
@@ -76,6 +80,21 @@ async def test_an_open_conversation_is_not_reopened(world):
     response = await world.activate(_body(conversation.id))
     assert response.status_code == 200, response.text
     assert len(kernel.opened) == 1 and kernel.disposed == [], "开着的对话不重开，只有建对话时打开过一次"
+
+
+async def test_im_assistant_creates_the_owners_conversation(world):
+    """个人助理：消息到了，按官方分派会话的 ID 在主人名下新建对话（会话预设 im-assistant）并打开；再来同一个 ID 只激活。"""
+    session_id = "im-" + "a" * 32
+    first = await world.activate(_body(session_id, kind="im"))
+    assert first.status_code == 200, first.text
+    with in_workspace("ws_a"):
+        conversation = await world.service.get(conversation_id=session_id, workspace_id="ws_a", user_id="u1")
+    assert (conversation.title, conversation.source, conversation.preset) == ("个人助理（飞书）", "feishu", "im-assistant")
+    assert world.kernel.opened[-1].session_id == session_id
+    opened = len(world.kernel.opened)
+    assert (await world.activate(_body(session_id, kind="im"))).status_code == 200
+    assert (await world.activate(_body(session_id, kind="im", user_id="u2"))).status_code == 404, "ID 归别人的不认"
+    assert len(world.kernel.opened) >= opened
 
 
 async def test_refusals(world):
@@ -88,6 +107,7 @@ async def test_refusals(world):
     assert (await world.activate(_body("c_missing"))).status_code == 404
     assert (await world.activate({"kind": "schedule", "sessionId": conversation_id})).status_code == 422
     assert len(world.kernel.opened) == 1, "拒绝时不碰宿主"
+    assert world.activated == [], "没激活的不通知"
 
 
 async def test_host_failure_is_reported(world):

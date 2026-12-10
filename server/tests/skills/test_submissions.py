@@ -10,7 +10,7 @@ from .conftest import actor, skill_zip
 
 pytestmark = pytest.mark.anyio
 
-EXTRACT = {"allowed": "extract_records kw_now", "completion": "extract_records"}
+EXTRACT = {"allowed": "extract_records subagent", "completion": "extract_records"}
 
 
 async def mine(env, user="dave", name="my-notes", **kwargs):

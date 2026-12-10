@@ -80,6 +80,7 @@ class FakeConversations:
     approvals_waiting: list = field(default_factory=list)  # 等着批准的操作
     asks: dict = field(default_factory=dict)  # 事件流走到这个 id 的 run.waiting 时，这次提问开始等回答
     answered: list = field(default_factory=list)
+    attached: list = field(default_factory=list)  # 每一轮带的附件 id
     send_error: Exception | None = None
 
     async def create(self, *, workspace_id, user_id, title="", selection=None, channel_id=None, source=""):
@@ -96,7 +97,7 @@ class FakeConversations:
             raise ConversationNotFound(conversation_id)
         return SimpleNamespace(id=conversation_id, workspace_id=workspace_id, user_id=user_id)
 
-    async def send(self, conversation, turn, selection=None):
+    async def send(self, conversation, turn, selection=None, attachment_ids=()):
         if self.send_error is not None:  # 准备这一轮时被拒（例如额度用完）
             raise self.send_error
         # 同 ConversationService：这个人此刻用不了这种回答方式就发不出去
@@ -104,6 +105,7 @@ class FakeConversations:
         if turn.answer_mode not in {mode.id for mode in offered}:
             raise UnknownAnswerMode(turn.answer_mode)
         self.sent.append((conversation.id, turn, selection))
+        self.attached.append(tuple(attachment_ids))
         return "msg-1"
 
     async def events(self, conversation, cursor):
@@ -148,9 +150,15 @@ class FakeStream:
 class FakeConnection:
     replies: list = field(default_factory=list)
     streams: list = field(default_factory=list)
+    files: dict = field(default_factory=dict)  # 消息带的图片、文件：ref → (内容, 平台给的文件名)；没有的下载失败
 
     async def reply(self, message, text):
         self.replies.append(text)
+
+    async def download(self, message, media, *, limit=None):
+        if media.ref not in self.files:
+            raise RuntimeError("download failed")
+        return self.files[media.ref]
 
     async def stream(self, message, placeholder):
         stream = FakeStream(placeholder)

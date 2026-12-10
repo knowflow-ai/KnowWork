@@ -22,10 +22,11 @@ from knowwork_server.kernel.contract import LIVE_SOURCE, TurnInput
 from knowwork_server.kernel.host_client import HostKernel
 from knowwork_server.tools import build_tool_service
 from knowwork_server.tools.api import build_internal_router as tools_internal_router
-from knowwork_server.tools.registry import KW_NOW, StaticToolRegistry
+from knowwork_server.tools.registry import StaticToolRegistry
 
 from ..support import HostProcess, Served, free_port
 from ..support_mock_llm import OVERLAY, MockLlmProcess
+from ..tool_samples import KW_NOW
 
 pytestmark = pytest.mark.anyio
 SESSION = "conv-content-safety-e2e"

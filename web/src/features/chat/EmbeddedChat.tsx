@@ -1,7 +1,8 @@
 /**
  * 嵌在别的页面里的会话（例如扩展页面的右栏）：回答方式固定，不显示回答方式下拉；还没有会话时只有输入框，
  * 发第一句时新建会话，先调 onCreated（外层把会话绑到自己的范围），再发出去，之后就是同一个会话视图。
- * 已有会话时传 conversationId 接着聊。还没开始时可以摆几句现成的问题（starters，点了就照这句发出去）和外层给的一块内容
+ * 已有会话时传 conversationId 接着聊。外层给了会话预设（preset）就在建会话时带上：建对话时定、之后不改，只给某类对话的
+ * 工具跟着它走（例如扩展页面右栏那种对话专用的）。还没开始时可以摆几句现成的问题（starters，点了就照这句发出去）和外层给的一块内容
  * （extra，例如不走对话的后台任务按钮）。
  */
 import { useState, type ReactNode } from 'react';
@@ -21,6 +22,8 @@ import { startConversation } from './startConversation';
 
 interface Props {
   readonly answerMode: AnswerMode;
+  /** 会话预设：建会话时带上 */
+  readonly preset?: string;
   readonly conversationId?: string;
   readonly placeholder?: string;
   /** 输入框下面那行小字（见 Composer） */
@@ -55,6 +58,7 @@ interface Started {
 
 export function EmbeddedChat({
   answerMode,
+  preset,
   conversationId,
   placeholder,
   footnote,
@@ -120,6 +124,7 @@ export function EmbeddedChat({
         mentions,
         answerMode,
         onCreated,
+        ...(preset ? { preset } : {}),
       });
       void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
       setStarted(next);

@@ -23,6 +23,7 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { createAnswers } from './answers.mjs'
+import { createImAdmin } from './multi-user/im-admin.mjs'
 import { hostMount } from './workpath.mjs'
 import { EPOCH, LIVE_SOURCE, ROOT_SOURCE, childIdOfKey, childSessionsOf, deliver, dropSession, getSession, mergeByTime, publish, publishLive, resolveRootSession, sourceOf } from './state.mjs'
 import { createIdleTracker, idleMsOf, releasable, sweepMsOf } from './idle-sessions.mjs'
@@ -446,6 +447,8 @@ export function apply(ctx, config) {
 
   // 审批与提问的决定经业务服务交来，收法和本机宿主经主进程收的是同一份（answers.mjs）
   const answers = createAnswers(ctx, { agentOf: liveAgent })
+  // 个人助理的机器人管理（官方 IM 接入服务，按业务服务给的属主记账，multi-user/im-admin.mjs）
+  const imAdmin = createImAdmin(ctx)
 
   /**
    * 宿主自带的技能：业务服务的「技能」页、@ 菜单与「公共与自带」页要列出来，业务服务自己不知道有哪些。
@@ -487,6 +490,10 @@ export function apply(ctx, config) {
     if (req.method === 'PUT' && path === '/v1/models') return send(res, 200, await syncModels(await readJson(req)))
     if (req.method === 'GET' && path === '/v1/skills/bundled') return send(res, 200, bundledSkills())
     if (req.method === 'GET' && path === '/v1/plugins') return send(res, 200, await pluginInventory())
+    if (path.startsWith('/v1/im/')) {
+      const [status, body] = await imAdmin.handle(req.method, path, url.searchParams, () => readJson(req))
+      return send(res, status, body)
+    }
 
     const match = /^\/v1\/sessions\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(path)
     if (match === null) throw new HttpError(404, 'not_found', '路径不存在')

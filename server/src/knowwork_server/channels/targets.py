@@ -1,15 +1,15 @@
-"""渠道可以挂的对象（扩展登记，例如专家）：网页渠道挂上一个，就照它来答。
+"""渠道可以挂的对象（扩展登记，例如专家）：网页嵌入、企业微信、飞书、钉钉渠道挂上一个，就照它来答（把专家发布到网页和 IM）。
 
 开源这边只认 `<类型>:<id>` 的形状（channel.settings.target），具体是什么、怎么答由登记它的扩展说了算：
 - 名字、回答方式、能查的资料（`<类型>:<id>`，例如 knowledge_base:x、data_source:y）、开场白、快捷提问；
 - 从渠道开的会话挂到它上面（attach），之后这段对话的范围、说明都由扩展自己登记的对话范围与每轮上下文给；
-- 它改了（例如专家换了能查的资料）、删了，扩展调 changed：挂着它的渠道重新同步渠道账号的授权（公开访问时访客用渠道
-  账号查），删了的入口跟着关掉（channels/admin.py、channels/web.py）。
+- 它改了（例如专家换了能查的资料）、删了，扩展调 changed：挂着它的渠道重新同步渠道账号的授权（公开访问、不认人和群聊
+  用渠道账号查），删了的入口跟着关掉：网页嵌入打不开（channels/web.py），IM 机器人回一句不再作答（channels/service.py）。
 扩展在业务服务启动时登记（ApiContext.channel_targets），之后只读。
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -31,6 +31,11 @@ class Target:
     @property
     def ref(self) -> str:
         return f"{self.kind}:{self.id}"
+
+    def granted(self, managed: Collection[str]) -> list[str]:
+        """能查的资料里渠道管的那几类（managed 是 answer_modes.channel_types）：渠道账号的授权同步成这些，
+        渠道账号查的时候（公开访问、不认人、群聊）能查的也就是这些。"""
+        return [item for item in self.resources if item.partition(":")[0] in managed]
 
 
 class TargetKind(Protocol):

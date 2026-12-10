@@ -108,9 +108,9 @@ export function useSkillActions() {
   };
 }
 
-/** 待审核的提交（技能页的标签与侧栏菜单上的数都用它）。 */
-export const usePendingSubmissions = (enabled = true) =>
-  useQuery({ queryKey: SKILL_KEYS.pending, queryFn: listPendingSubmissions, enabled });
+/** 待审核的提交（技能页的标签、侧栏菜单上的数、使用端给管理员的提醒都用它）。refetchInterval：开着页面时隔多久再取 */
+export const usePendingSubmissions = (enabled = true, refetchInterval?: number) =>
+  useQuery({ queryKey: SKILL_KEYS.pending, queryFn: listPendingSubmissions, enabled, refetchInterval });
 
 export const useSubmission = (id: string | undefined) =>
   useQuery({

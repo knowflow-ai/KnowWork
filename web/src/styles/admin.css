@@ -548,6 +548,83 @@
   flex: 1;
 }
 
+/* 飞书扫码建应用（channels/FeishuScan.tsx）：左边二维码，右边说明、打开与复制链接、等扫码的状态；窄屏上下排 */
+.kw-feishu-scan {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+}
+
+.kw-feishu-scan svg {
+  flex: none;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg, 8px);
+}
+
+.kw-feishu-scan-side {
+  display: flex;
+  flex: 1 1 200px;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kw-feishu-scan-side p,
+.kw-feishu-scan-done p {
+  margin: 0;
+}
+
+.kw-feishu-scan-links {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.kw-feishu-scan-done,
+.kw-feishu-scan-start {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+/* 个人助理的绑定码（settings/AssistantConnect.tsx）：6 位数字放大、等宽，照着在飞书里输 */
+.kw-assistant-code {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--font-heading-xl-size);
+  letter-spacing: 0.2em;
+  user-select: all;
+}
+
+/* 机器人的就绪检查（channels/Readiness.tsx）：一行结论，下面列缺的项，每项一句话、缺的权限名、去处理的链接 */
+.kw-readiness {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.kw-readiness-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin: 0;
+  padding-left: 20px;
+}
+
+.kw-readiness-issue {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+}
+
+.kw-readiness-items {
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, Menlo, monospace);
+  font-size: var(--font-text-xs-size);
+  color: var(--color-text-secondary);
+  word-break: break-all;
+}
+
 .kw-group-map {
   display: flex;
   flex-direction: column;

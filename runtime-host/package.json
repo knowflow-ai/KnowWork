@@ -1,16 +1,24 @@
 {
   "name": "@knowwork/runtime-host",
   "private": true,
-  "version": "0.1.6",
+  "version": "0.1.7",
   "type": "module",
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
   },
   "description": "KnowWork 运行时宿主：基于 DeepSeek Harness 官方配置档机制",
   "dependencies": {
+    "@deepseek-ai/cordis-plugin-http": "~1.6.1-alpha.3",
+    "@deepseek-ai/cordis-plugin-im-adapter-lark": "~4.0.1-alpha.3",
+    "@deepseek-ai/cordis-plugin-im-core": "~5.0.1-alpha.3",
+    "@deepseek-ai/cordis-plugin-im-markdown": "~4.0.1-alpha.3",
     "@deepseek-ai/dsh": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-app-boot": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-host-plugin-inventory": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-im": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-im-connector": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-im-connector-lark": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-im-session-commands": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-session-store": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-ssh": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-subprocess-ssh": "0.2.3-alpha.4",

@@ -63,6 +63,15 @@ describe('EmbeddedChat', () => {
     expect(screen.queryByLabelText('回答方式')).not.toBeInTheDocument();
   });
 
+  it('外层给了会话预设：建会话时带上（建对话时定、之后不改），没给就不带', async () => {
+    renderWithApp(<EmbeddedChat answerMode="ext_mode" preset="ext-preset" />);
+    await userEvent.type(screen.getByRole('textbox'), '改一下');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(screen.getByText('改一下')).toBeInTheDocument());
+    const created = calls.find((c) => c.url === '/api/workspaces/default/conversations');
+    expect(JSON.parse(created?.body ?? '{}')).toMatchObject({ preset: 'ext-preset' });
+  });
+
   it('还没开始时摆着标题、说明、现成问题与外层给的一块；点现成问题就照这句建会话发出去', async () => {
     const onCreated = vi.fn(async () => undefined);
     renderWithApp(

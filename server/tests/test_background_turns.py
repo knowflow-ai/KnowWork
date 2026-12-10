@@ -89,6 +89,22 @@ async def test_create_send_state_and_cancel(world):
     assert kernel.cancelled == [conversation_id]
 
 
+async def test_background_conversations_can_carry_a_session_preset(world):
+    """扩展替人建后台对话时可以带会话预设（例如只给某类对话的工具跟着预设走）：记在对话上、带进开会话的合同；
+    不合规的名字拒绝。不带就是没有。"""
+    preset = await world.turns.create("ws_a", "u1", title="AI 起草", preset="kw-draft")
+    plain = await world.turns.create("ws_a", "u1", title="评测")
+    local = await world.local.create("ws_a", "u1", title="本进程", preset="kw-draft")
+    with in_workspace("ws_a"):
+        async with world.sessionmaker() as session:
+            saved = [(await session.get(Conversation, cid)).preset for cid in (preset, plain, local)]
+    assert saved == ["kw-draft", "", "kw-draft"]
+    assert [spec.preset for spec in world.kernel.opened] == ["kw-draft", None, "kw-draft"]
+    with pytest.raises(BackgroundTurnError) as refused:
+        await world.turns.create("ws_a", "u1", preset="Bad Preset")
+    assert refused.value.status == 422
+
+
 async def test_background_conversations_stay_out_of_recents_and_search(world):
     service = world.service
     hidden = await world.turns.create("ws_a", "u1", title="评测：退款率")

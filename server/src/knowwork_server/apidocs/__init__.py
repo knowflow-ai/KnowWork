@@ -40,6 +40,7 @@ TAGS: tuple[tuple[str, str], ...] = (
     ("工作流", "运行工作流、审批步骤、事件流"),
     ("工具（MCP）", "接入的 MCP 服务与它们的工具"),
     ("渠道", "企业微信、飞书、钉钉机器人与网页嵌入"),
+    ("通知", "站内通知：本人的通知列表与标已读"),
     ("成员与权限", "成员、部门、用户组、邀请、授权"),
     ("模型", "模型厂商、模型与文档解析服务（系统管理员）"),
     ("空间管理", "多个工作空间（系统管理员）"),
@@ -57,7 +58,7 @@ TAGS: tuple[tuple[str, str], ...] = (
 )
 
 _SEGMENTS = {
-    "conversations": "对话", "attachments": "对话", "answer-modes": "对话", "chat-models": "对话", "runs": "运行记录", "usage": "用量", "insights": "问答大盘", "channels": "渠道",
+    "conversations": "对话", "attachments": "对话", "answer-modes": "对话", "chat-models": "对话", "runs": "运行记录", "usage": "用量", "insights": "问答大盘", "channels": "渠道", "assistant": "渠道",
     "knowledge-sources": "知识源", "knowledge-bases": "知识源", "mcp-servers": "工具（MCP）", "enterprise-mcp": "工具（MCP）", "skills": "技能",
     "skill-submissions": "技能", "platform-skills": "技能", "workflow-runs": "工作流", "jobs": "后台任务", "audit-logs": "审计", "content-safety": "内容安全", "plugins": "插件", "plugin-uis": "插件", "members": "成员与权限",
     "departments": "成员与权限", "groups": "成员与权限", "grants": "成员与权限", "invitations": "成员与权限",
@@ -102,6 +103,10 @@ def tag_of(path: str) -> str | None:
                 return "技能"
             if len(rest) > 1 and rest[1] == "plugins":
                 return "插件"
+            if len(rest) > 1 and rest[1] == "assistant":
+                return "渠道"
+            if len(rest) > 1 and rest[1] == "notifications":
+                return "通知"
             return "工具（MCP）" if len(rest) > 1 and rest[1] == "mcp-connections" else "成员与权限"
         return _SEGMENTS.get(rest[0])
     return None

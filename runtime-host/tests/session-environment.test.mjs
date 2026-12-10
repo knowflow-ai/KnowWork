@@ -27,6 +27,8 @@ const ENV_DIR = process.env.KNOWWORK_TEST_ENVIRONMENT_DIR
 const TOKEN = 'environment-token-'.padEnd(40, 'e')
 const SKILLS_TOKEN = 'environment-skills-'.padEnd(40, 's')
 const SESSION = 'env-1'
+// 同 server/src/knowwork_server/profile/facts.py 的 IM_TOOLS
+const IM_TOOLS = ['im_history', 'im_members', 'im_read', 'im_read_file', 'im_read_image', 'im_reply', 'im_send', 'im_send_file']
 // 与业务服务 containers.CAPABILITIES、scripts._ENTRY 一致
 const CAPABILITIES = ['CHOWN', 'DAC_OVERRIDE', 'FOWNER', 'FSETID', 'SETGID', 'SETUID', 'KILL']
 const ENTRY = 'touch /var/lib/knowwork-sandbox-activity 2>/dev/null; chmod 666 /var/lib/knowwork-sandbox-activity 2>/dev/null; '
@@ -88,8 +90,10 @@ async function setup(script, { bizTools = [], available = true, skills = [] } = 
     KNOWWORK_SKILLS_BASE_URL: skillsStub.baseUrl,
     KNOWWORK_LOG_LEVEL: 'info',
   })
-  assert.equal((await host.call('POST', '/v1/sessions',
-    { sessionId: SESSION, tools: { token: TOKEN }, skills: { token: SKILLS_TOKEN } })).status, 201)
+  // 照业务服务：不是个人助理的对话 deny 掉官方 IM 的 im_* 工具（profile/facts.py 的 IM_TOOLS）。它们挂在宿主全局、
+  // 没声明执行环境，留着的话这段对话一直走老路
+  assert.equal((await host.call('POST', '/v1/sessions', { sessionId: SESSION, tools: { token: TOKEN },
+    skills: { token: SKILLS_TOKEN }, policy: { deny: IM_TOOLS } })).status, 201)
   let positions  // 接着上一轮读事件：不带的话从头读，第二轮会撞上第一轮的结束
   const ask = async text => {
     const before = sandbox.requests.length
@@ -221,9 +225,11 @@ test('跑过子智能体以后加载要注入凭据的技能：切回老路，�
     await env.ask('先用一次容器')
     await env.selected()
     await env.ask('派个子任务')
-    const operations = await env.ask('加载技能再跑')
+    await env.ask('加载技能再跑')
     assert.ok(env.host.stderr().includes(`会话 ${SESSION} 切回老路`), '加载了要注入凭据的技能，这段对话切回老路')
-    assert.deepEqual(operations.filter(op => op === 'exec'), ['exec'], `加载技能后的命令走沙箱执行接口：${operations}`)
+    // 按命令认，不按轮次数请求：子智能体在后台跑，它结束后父会话有时在上一轮里就接着把加载技能、跑命令做完了
+    const commands = env.sandbox.requests.filter(r => r.operation === 'exec').map(r => r.body?.argv?.at(-1))
+    assert.ok(commands.includes('cat sub.txt'), `加载技能后的命令走沙箱执行接口：${commands}`)
     assert.ok(lastToolResults(env.gateway).at(-1).includes('子'), '老路读到子智能体写的文件')
     assert.equal((await env.host.call('GET', '/v1/sessions/' + SESSION)).status, 200, '宿主还活着')
   } catch (error) {

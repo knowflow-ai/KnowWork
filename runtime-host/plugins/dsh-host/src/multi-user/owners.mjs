@@ -87,6 +87,25 @@ export default class KnowWorkOwners extends Service {
     }
   }
 
+  /** 业务服务替某人建的属主级资源（个人助理的机器人）：没有发起它的对话，只记资源归谁。 */
+  async assign(kind, id, owner) {
+    const { table } = await this.ready
+    await table.put(keyOf(kind, id), ownerRecord(owner))
+  }
+
+  /** 资源删了，账本里的那一笔也删掉；返回原来有没有。 */
+  async release(kind, id) {
+    const { table } = await this.ready
+    return await table.delete(keyOf(kind, id))
+  }
+
+  /** 某一种资源的全部：[[编号, 属主], …]（按空间、按人列个人助理的机器人用）。 */
+  async owned(kind) {
+    const { table } = await this.ready
+    const prefix = `${kind}:`
+    return [...table.entries()].filter(([key]) => key.startsWith(prefix)).map(([key, owner]) => [key.slice(prefix.length), owner])
+  }
+
   /** 一段对话的属主：宿主上开着就取会话状态里的，否则取账本里记的；都没有是 undefined。 */
   async sessionOwner(sessionId) {
     const live = getSession(sessionId)?.owner

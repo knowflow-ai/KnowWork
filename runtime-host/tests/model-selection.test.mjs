@@ -33,6 +33,31 @@ test('推来的清单换掉路由的模型（保留配置档里默认那条，�
   }
 })
 
+test('默认那条的上下文长度、最大输出换成 default 实际落到的那个推来的值，其余模型也带最大输出', () => {
+  const current = { providers: { gw: { models: [
+    { id: 'default', name: '工作空间默认模型', contextWindow: 131072, input: ['text', 'image'] },
+  ] } } }
+  // 别名不叫 default，靠标记认出 default 落到的那个
+  const landed = withModels(current, 'gw', 'default', modelListOf([
+    { id: 'qwen', name: 'qwen3.8-27b', contextWindow: 32768, maxTokens: 8192, vision: false, default: true },
+    { id: 'ds', name: 'DeepSeek', vision: false },
+  ]), 131072)
+  assert.deepEqual(landed.providers.gw.models, [
+    { id: 'default', name: '工作空间默认模型', contextWindow: 32768, maxTokens: 8192, input: ['text', 'image'] },
+    { id: 'qwen', name: 'qwen3.8-27b', contextWindow: 32768, maxTokens: 8192, input: ['text'] },
+    { id: 'ds', name: 'DeepSeek', contextWindow: 131072, input: ['text'] },
+  ])
+  // 别名就叫 default 的：按它；没推这两个值的照旧用配置档的
+  const named = withModels(current, 'gw', 'default',
+    modelListOf([{ id: 'default', name: 'qwen', contextWindow: 65535, vision: false }]), 131072)
+  assert.deepEqual(named.providers.gw.models, [
+    { id: 'default', name: '工作空间默认模型', contextWindow: 65535, input: ['text', 'image'] },
+  ])
+  const bare = withModels(current, 'gw', 'default', modelListOf([{ id: 'default', name: 'qwen', vision: false }]), 131072)
+  assert.deepEqual(bare.providers.gw.models, current.providers.gw.models)
+  assert.throws(() => modelListOf([{ id: 'a', name: 'x', maxTokens: 0 }]))
+})
+
 test('真实宿主：推清单后按对话选模型，之后的消息沿用；没推过的模型拒收', async () => {
   const gateway = await startOpenAiStub({ script: [{ text: '第一句' }, { text: '第二句' }, { text: '第三句' }], token: () => TOKEN })
   const host = await startHost({ sequence: ['success'] }, {

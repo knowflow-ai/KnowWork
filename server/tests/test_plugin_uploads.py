@@ -440,6 +440,66 @@ async def test_personal_plugins_and_admin_controls(env):
     assert (await http.delete(f"{base}/me/plugins/uploads/{pid}", headers=by("alice"))).status_code == 204
 
 
+async def test_member_withdraws_and_admin_rejects_a_submission(env):
+    """提交上来的个人插件有三条出路：管理员转成空间插件、管理员退回（写原因，本人看得到）、本人撤回。
+    原来只有第一条，管理员不想转只能一直挂着，成员那边也一直显示「已提交」。"""
+    ws, http, uploads = env
+    base = f"/api/workspaces/{ws}"
+    pid = (await http.post(f"{base}/me/plugins/uploads", content=tgz("my-weekly"), headers=by("alice", **GZIP))).json()["id"]
+
+    def mine(user: str = "alice"):
+        return http.get(f"{base}/me/plugins/uploads", headers=by(user))
+
+    def member_row(listed: dict) -> dict:
+        return next(item for item in listed["member_plugins"] if item["id"] == pid)
+
+    # 没提交的不能撤回、不能退回
+    assert (await http.post(f"{base}/me/plugins/uploads/{pid}/withdraw", headers=by("alice"))).status_code == 422
+    assert (await http.post(f"{base}/plugins/uploads/{pid}/reject", json={"reason": "重复"},
+                            headers=by("boss"))).status_code == 422
+
+    # 本人撤回：回到没提交的样子，管理员那边不再算待处理
+    await http.post(f"{base}/me/plugins/uploads/{pid}/submit", headers=by("alice"))
+    assert (await http.post(f"{base}/me/plugins/uploads/{pid}/withdraw", headers=by("bob"))).status_code == 404, \
+        "别人的当作不存在"
+    withdrawn = await http.post(f"{base}/me/plugins/uploads/{pid}/withdraw", headers=by("alice"))
+    assert withdrawn.status_code == 200 and (withdrawn.json()["submitted"], withdrawn.json()["rejection"]) == (False, "")
+    assert member_row((await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json())["submitted"] is False
+
+    # 管理员退回：要写原因，只有管理员能退；退回后本人看到原因，插件照样给他自己用
+    await http.post(f"{base}/me/plugins/uploads/{pid}/submit", headers=by("alice"))
+    assert (await http.post(f"{base}/plugins/uploads/{pid}/reject", json={"reason": "重复"},
+                            headers=by("bob"))).status_code == 403
+    blank = await http.post(f"{base}/plugins/uploads/{pid}/reject", json={"reason": "  "}, headers=by("boss"))
+    assert blank.status_code == 422 and "原因" in blank.json()["detail"]
+    too_long = await http.post(f"{base}/plugins/uploads/{pid}/reject", json={"reason": "长" * 501}, headers=by("boss"))
+    assert too_long.status_code == 422
+    rejected = await http.post(f"{base}/plugins/uploads/{pid}/reject", json={"reason": " 和「周报助手」重复，合并后再提交 "},
+                               headers=by("boss"))
+    assert rejected.status_code == 200, rejected.text
+    assert (rejected.json()["submitted"], rejected.json()["rejection"]) == (False, "和「周报助手」重复，合并后再提交")
+    own = (await mine()).json()["plugins"][0]
+    assert (own["submitted"], own["rejection"]) == (False, "和「周报助手」重复，合并后再提交")
+    assert [item.name for item in await uploads.effective(ws, "alice", "device")] == ["my-weekly"], "退回不影响他自己用"
+    assert (await http.post(f"{base}/me/plugins/uploads/{pid}/withdraw", headers=by("alice"))).status_code == 422, \
+        "退回以后没有在等的提交，撤回不了"
+    assert (await http.post(f"{base}/plugins/uploads/{pid}/reject", json={"reason": "再退一次"},
+                            headers=by("boss"))).status_code == 422, "处理过的不能再退"
+
+    # 改好了再提交：上次退回的原因清掉；这次管理员转成空间插件，提交也收掉
+    again = await http.post(f"{base}/me/plugins/uploads/{pid}/submit", headers=by("alice"))
+    assert (again.json()["submitted"], again.json()["rejection"]) == (True, "")
+    await http.post(f"{base}/plugins/uploads/{pid}/reject", json={"reason": "还是不行"}, headers=by("boss"))
+    assert (await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("boss"))).status_code == 201
+    row = member_row((await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json())
+    assert (row["submitted"], row["rejection"]) == (False, ""), "转成空间插件以后，之前退回的原因不再显示"
+
+    # 空间插件本身没有提交可退
+    shared = (await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json()["plugins"][0]["id"]
+    refused = await http.post(f"{base}/plugins/uploads/{shared}/reject", json={"reason": "x"}, headers=by("boss"))
+    assert refused.status_code == 422 and "个人插件" in refused.json()["detail"]
+
+
 async def test_permissions_and_bad_uploads(env):
     ws, http, _ = env
     base = f"/api/workspaces/{ws}"

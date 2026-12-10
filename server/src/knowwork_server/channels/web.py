@@ -295,20 +295,24 @@ class WebChannels:
     # ---- 对话范围（conversations/scopes.py 的提供者）----
 
     async def scope(self, workspace_id: str, conversation_id: str) -> ConversationScope | None:
-        """网页渠道开的会话：固定用渠道选的回答方式与资料。不是从网页渠道来的不管。"""
+        """网页渠道开的会话：固定用渠道选的回答方式与资料。挂了对象的渠道（网页嵌入、IM 机器人）开的会话，对象自己的
+        范围提供者没认领时什么都不给查。别的不管（IM 不挂对象的照旧按渠道账号或本人的权限）。"""
         with in_workspace(workspace_id):
             channel_id = await self._store.channel_of_conversation(workspace_id, conversation_id)
             channel = await self._store.get(workspace_id, channel_id) if channel_id else None
-        if channel is None or channel.platform != WEB:
+        if channel is None:
             return None
         settings = read_settings(channel.settings)
         if settings.target:
             # 挂了对象的会话本该由对象自己的范围提供者认领（排在前面）；走到这里说明没挂上或对象删了：
-            # 什么都不给查，不退回渠道自己的配置（认证访问那样会变成按本人的全部权限答）
+            # 什么都不给查，不退回渠道自己的配置（认证访问、IM 认人的私聊那样会变成按本人的全部权限答）
             target = await self._target(channel)
-            title = read_web_options(channel.public_config).title or (target.name if target else channel.name)
+            own = read_web_options(channel.public_config).title if channel.platform == WEB else ""
+            title = own or (target.name if target else channel.name)
             return ConversationScope(label=title[:MAX_LABEL], answer_mode=settings.answer_mode, knowledge_bases=(),
                                      skills=(), mcp_servers=(), resources=())
+        if channel.platform != WEB:
+            return None
         resource = self._modes.channel_resource(settings.answer_mode) or KNOWLEDGE
         title = read_web_options(channel.public_config).title or channel.name
         if channel.audience == MEMBER:

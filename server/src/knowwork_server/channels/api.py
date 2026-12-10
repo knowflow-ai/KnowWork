@@ -7,11 +7,15 @@
 - POST   /api/workspaces/{ws}/channels/{id}/web-key                  重置网页渠道的发布令牌
 - POST   /api/workspaces/{ws}/channels/{id}/web-secret               生成或重置网页渠道的认证密钥（明文只回这一次）
 - DELETE /api/workspaces/{ws}/channels/{id}                          删除
+- POST   /api/workspaces/{ws}/channels/{id}/check                    就绪检查：机器人还缺什么（readiness.py）
 - GET    /api/workspaces/{ws}/channels/{id}/sessions                 最近在问的人（私聊、群里）
 - GET    /api/workspaces/{ws}/channels/{id}/strangers                认人的渠道里私聊了却没认出来的人
 - GET    /api/workspaces/{ws}/channels/identity-sources?platform=    认人可选的组织来源（同平台）
 - GET    /api/workspaces/{ws}/channels/answer-modes                  可选的回答方式（带群聊按哪类资源选）
-- GET    /api/workspaces/{ws}/channels/targets                       网页渠道能挂的对象（扩展登记的，例如专家）
+- GET    /api/workspaces/{ws}/channels/targets                       渠道能挂的对象（扩展登记的，例如专家）
+- POST   /api/workspaces/{ws}/channels/feishu-registrations          飞书扫码建应用：开始，返回扫码页面（registrations.py）
+- GET    /api/workspaces/{ws}/channels/feishu-registrations/{id}     进度；建好了只给 App ID，保存渠道时带注册编号
+- DELETE /api/workspaces/{ws}/channels/feishu-registrations/{id}     不扫了
 """
 
 from collections.abc import Awaitable, Callable
@@ -43,11 +47,24 @@ class ChannelBody(BaseModel):
     # public 不认人（用渠道账号回答）；member 认人：私聊按提问人本人回答，settings.identity_source 选组织来源
     audience: Literal["public", "member"] = "public"
     web: WebOptions | None = None
+    # 飞书扫码建的应用（registrations.py）：新建时代替 bot_id 与 secret，凭据不经过浏览器
+    registration: str | None = Field(default=None, pattern=r"^reg_[0-9a-f]{24}$")
 
     def input(self) -> ChannelInput:
         return ChannelInput(name=self.name, platform=self.platform, enabled=self.enabled, bot_id=self.bot_id,
                             bot_name=self.bot_name, secret=(self.secret or "").strip() or None,
-                            settings=self.settings, audience=self.audience, web=self.web)
+                            settings=self.settings, audience=self.audience, web=self.web,
+                            registration=self.registration)
+
+
+class RegistrationBody(BaseModel):
+    name: str = Field(default="", max_length=64)  # 创建页上预填的应用名
+
+
+def _registration_view(item) -> dict:
+    """给页面的：扫码页面、过期时间、状态；建好了只给 App ID（Secret 不回浏览器）。"""
+    return {"id": item.id, "status": item.status, "url": item.url, "expires_at": int(item.expires_at),
+            "app_id": item.app_id, "error": item.error}
 
 
 class EnabledBody(BaseModel):
@@ -63,6 +80,11 @@ async def _call(awaitable):
         raise HTTPException(status_code=404, detail="渠道不存在") from error
     except Invalid as error:
         raise HTTPException(status_code=422, detail=str(error)) from error
+
+
+async def _now(fn, *args):
+    """同步的管理方法也走 _call 的错误转换。"""
+    return fn(*args)
 
 
 def build_router(admin: ChannelAdmin, workspace_principal: PrincipalDependency) -> APIRouter:
@@ -106,6 +128,27 @@ def build_router(admin: ChannelAdmin, workspace_principal: PrincipalDependency) 
     async def set_enabled(workspace_id: IdPath, channel_id: IdPath, body: EnabledBody, who: Admin):
         """启用或停用 IM 渠道"""
         return asdict(await _call(admin.set_enabled(who.user_id, workspace_id, channel_id, body.enabled)))
+
+    @router.post(base + "/feishu-registrations", status_code=201)
+    async def start_feishu_registration(workspace_id: IdPath, body: RegistrationBody, who: Admin):
+        """飞书扫码建应用：开始一次注册，返回扫码页面"""
+        return _registration_view(await _call(admin.start_registration(who.user_id, workspace_id, body.name)))
+
+    @router.get(base + "/feishu-registrations/{registration_id}")
+    async def feishu_registration(workspace_id: IdPath, registration_id: str, who: Admin):
+        """飞书扫码建应用的进度：等扫码、建好了、过期、拒绝、出错"""
+        return _registration_view(await _call(_now(admin.registration, who.user_id, workspace_id, registration_id)))
+
+    @router.delete(base + "/feishu-registrations/{registration_id}", status_code=204)
+    async def cancel_feishu_registration(workspace_id: IdPath, registration_id: str, who: Admin):
+        """不扫了：作废这次飞书扫码注册"""
+        await _call(_now(admin.registration, who.user_id, workspace_id, registration_id))
+        admin.registrations.cancel(workspace_id, who.user_id, registration_id)
+
+    @router.post(base + "/{channel_id}/check")
+    async def check_channel(workspace_id: IdPath, channel_id: IdPath, who: Admin):
+        """检查机器人还缺什么（飞书查应用的发布版本、权限、事件；企业微信、钉钉看连没连上）"""
+        return asdict(await _call(admin.check(who.user_id, workspace_id, channel_id)))
 
     @router.post(base + "/{channel_id}/web-key")
     async def reset_web_key(workspace_id: IdPath, channel_id: IdPath, who: Admin):

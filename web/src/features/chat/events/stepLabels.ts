@@ -21,6 +21,7 @@ const LABELS: Readonly<Record<string, string>> = {
   job_output: '查看后台任务',
   job_kill: '停止后台任务',
   job_list: '查看后台任务',
+  // 已去掉的工具（12-09）：旧对话的运行记录里还有这一步，标签留着
   kw_now: '获取当前时间',
   show_result: '展示结果',
   skill: '加载技能',

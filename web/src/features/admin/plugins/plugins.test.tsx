@@ -355,6 +355,46 @@ describe('管理后台的插件页', () => {
       expect(calls.find('POST', `${B}/plugins/uploads/${submitted.id}/adopt`)).toHaveLength(1),
     );
   });
+  it('成员提交上来的也能退回：必须写原因（提交人看得到），退回过的标「已退回」', async () => {
+    const submitted = {
+      ...PERSONAL,
+      id: 'pi_' + 'c'.repeat(32),
+      name: 'team-expense',
+      title: '部门报销台账',
+      submitted: true,
+    };
+    const rejected = { ...PERSONAL, title: '周报', rejection: '重复' };
+    const calls = routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse({ ...NO_UPLOADS, member_plugins: [rejected, submitted] }),
+      [`POST ${B}/plugins/uploads/*/reject`]: jsonResponse({
+        ...submitted,
+        submitted: false,
+        rejection: '先合并',
+      }),
+    });
+    renderWithApp(<PluginsPage />, { route: '/admin/plugins?tab=members' });
+    await screen.findByText('部门报销台账');
+    const [first, second] = screen.getAllByRole('row').slice(1);
+    expect(second).toHaveTextContent('已退回');
+    expect(within(second!).queryByRole('button', { name: '更多' })).not.toBeInTheDocument();
+    await userEvent.click(within(first!).getByRole('button', { name: '更多' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '退回' }));
+    const dialog = await screen.findByRole('dialog', { name: '退回「部门报销台账」' });
+    await userEvent.click(within(dialog).getByRole('button', { name: '退回' }));
+    expect(await within(dialog).findByText('请写退回的原因')).toBeInTheDocument();
+    expect(calls.find('POST', `${B}/plugins/uploads/${submitted.id}/reject`)).toHaveLength(0);
+    await userEvent.type(within(dialog).getByLabelText('原因'), ' 先合并 ');
+    await userEvent.click(within(dialog).getByRole('button', { name: '退回' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${B}/plugins/uploads/${submitted.id}/reject`)).toHaveLength(1),
+    );
+    expect(calls.find('POST', `${B}/plugins/uploads/${submitted.id}/reject`)[0]?.body).toEqual({
+      reason: '先合并',
+    });
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  });
 });
 
 describe('上传的插件的试装结果', () => {

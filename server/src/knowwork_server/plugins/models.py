@@ -66,8 +66,11 @@ class PluginInstallation(Base):
     # 待生效的新版本（同名再传、原来那一版能用时）：新包的字段（同上面那些）加上它自己的试装状态 status、status_reason。
     # 通过了换上、清空；没通过留在这里写明原因，原来那一版照常生效（uploads.py 的 _save、trial_job.py）
     pending: Mapped[dict | None] = mapped_column(JSONB)
-    # 个人插件：本人提交给管理员的时间（管理员转成空间插件后清掉）；没提交过为空
+    # 个人插件：本人提交给管理员的时间（管理员转成空间插件、退回，或本人撤回后清掉）；没提交过为空
     submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    # 个人插件：管理员退回最近一次提交的时间和原因（本人看得到）；再提交或被转成空间插件时清掉
+    rejected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reject_reason: Mapped[str] = mapped_column(String(500), default="", server_default="")
     updated_by: Mapped[str | None] = mapped_column(ID)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
                                                  onupdate=func.now())

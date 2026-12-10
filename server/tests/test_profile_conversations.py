@@ -25,6 +25,7 @@ from knowwork_server.kernel.contract import (
 from knowwork_server.kernel.wire import turn_body
 from knowwork_server.profile.clearance import AuthorizedToolRegistry, ToolClearance
 from knowwork_server.profile.errors import ProfileUnavailable
+from knowwork_server.profile.facts import IM_TOOLS
 from knowwork_server.profile.snapshot import NO_SELECTION, PinnedScope, TurnSelection
 from knowwork_server.tools import build_tool_service
 from knowwork_server.tools.service import ExecuteRequest, ToolAccessError
@@ -95,7 +96,7 @@ class Env:
 async def test_create_opens_with_compiled_deny_and_records_version(db):
     env = Env(db)
     conversation = await env.service.create(workspace_id=WS, user_id=USER)
-    assert env.deny() == {"crm_write", "erp_read"}
+    assert env.deny() == {"crm_write", "erp_read", *IM_TOOLS}
     assert await env.profiles.bound_version(conversation) == (await env.profiles.compile(conversation)).version
     await env.pump.close()
 
@@ -149,7 +150,7 @@ async def test_lost_host_session_resumes_with_current_profile(db):
     env.kernel.send_effects = [SessionNotFound("session_not_found", "x", 404)]
     await env.service.send(conversation, TurnInput(text="宿主重启后"))
     assert [s.resume for s in env.kernel.opened] == [False, True]
-    assert env.deny() == {"crm_write", "erp_read"}
+    assert env.deny() == {"crm_write", "erp_read", *IM_TOOLS}
     await env.pump.close()
 
 

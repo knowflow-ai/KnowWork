@@ -6,7 +6,7 @@ from knowwork_server.skills.claims import check_claims, specialized_tools
 from knowwork_server.skills.errors import PackageInvalid, SkillConflict
 from knowwork_server.skills.manifest import parse_skill_md
 
-BASIC = frozenset({"skill", "kw_now"})
+BASIC = frozenset({"skill", "subagent"})
 
 
 def skill_md(front: str, body: str = "按步骤抽取合同字段。") -> str:
@@ -30,13 +30,13 @@ def test_tools_accept_space_separated_and_list():
 name: contract-extract
 description: 抽取
 version: 1.2.0
-allowed-tools: extract_records kw_now, xlsx_render
+allowed-tools: extract_records subagent, xlsx_render
 completion-tools:
   - xlsx_render
 """)
     manifest = parse_skill_md(text)
     assert manifest.version == "1.2.0"
-    assert manifest.allowed_tools == ("extract_records", "kw_now", "xlsx_render")
+    assert manifest.allowed_tools == ("extract_records", "subagent", "xlsx_render")
     assert manifest.completion_tools == ("xlsx_render",)
 
 
@@ -140,7 +140,7 @@ def test_crlf_and_bom():
 
 
 def test_specialized_tools_exclude_basic():
-    manifest = parse_skill_md(skill_md("name: ok\ndescription: x\nallowed-tools: kw_now extract_records\n"
+    manifest = parse_skill_md(skill_md("name: ok\ndescription: x\nallowed-tools: subagent extract_records\n"
                                        "completion-tools: extract_records"))
     assert specialized_tools(manifest, BASIC) == ("extract_records",)
 
@@ -153,7 +153,7 @@ def test_unlocking_specialized_tools_requires_completion_tools():
 
 
 def test_basic_only_skill_needs_no_completion():
-    manifest = parse_skill_md(skill_md("name: ok\ndescription: x\nallowed-tools: kw_now"))
+    manifest = parse_skill_md(skill_md("name: ok\ndescription: x\nallowed-tools: subagent"))
     assert check_claims(manifest, BASIC, {}) == ()
 
 

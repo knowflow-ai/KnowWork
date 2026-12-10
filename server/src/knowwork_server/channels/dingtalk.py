@@ -6,6 +6,8 @@
 - 回答里的图：卡片 markdown 只认公网图片地址，内网部署员工手机打不开，所以答完后每张图用 SDK 的
   upload_to_dingtalk 传上去换 mediaId，再用机器人发消息接口单独发一条图片消息（sampleImageMsg，photoURL 填
   mediaId；群里按会话 id、私聊按员工 id 发）。要应用开通「企业内机器人发送消息」权限，没开就只有文字。
+- 收到的图片、富文本里的图片、文件：消息里只有 downloadCode，先用机器人接收消息的文件下载接口换下载地址再下载
+  （SDK 的 get_image_download_url，文件也走它）；文件消息 SDK 的消息对象不解析，文件名从原始数据取。
 
 线程：SDK 的 start() 重连时用 requests 同步换连接地址、不设超时，放在业务服务的主循环里网络一卡就卡住整个服务，
 所以每个机器人在自己的线程里跑自己的循环；收到的消息转交回主循环处理。回复都是同步的 HTTP 调用，放线程池执行。
@@ -30,7 +32,7 @@ from dingtalk_stream import (
 )
 from dingtalk_stream.card_instance import AIMarkdownCardInstance
 
-from .types import IncomingMessage, MessageHandler, Picture, StatusReporter
+from .types import InboundMedia, IncomingMessage, MessageHandler, Picture, StatusReporter
 
 log = logging.getLogger(__name__)
 
@@ -40,6 +42,25 @@ DINGTALK_IMAGE_BYTES = 10 * 1024 * 1024
 HTTP_TIMEOUT = 15
 EXTENSIONS = {"image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/bmp": "bmp"}
 GROUP = "2"  # conversation_type：1 单聊，2 群聊
+
+
+def content_of(incoming: ChatbotMessage, data: dict) -> tuple[str, tuple[InboundMedia, ...]]:
+    """文字和带的图片、文件：文字消息；单发的图片；富文本（文字夹图片）；文件（SDK 不解析，取原始数据）。"""
+    kind = incoming.message_type
+    if kind == "picture" and incoming.image_content is not None and incoming.image_content.download_code:
+        return "", (InboundMedia(kind="image", ref=incoming.image_content.download_code),)
+    if kind == "richText" and incoming.rich_text_content is not None:
+        items = incoming.rich_text_content.rich_text_list or []
+        text = "".join(str(item.get("text") or "") for item in items if isinstance(item, dict))
+        return text, tuple(InboundMedia(kind="image", ref=item["downloadCode"]) for item in items
+                           if isinstance(item, dict) and item.get("downloadCode"))
+    if kind == "file":
+        content = data.get("content") or {}
+        if content.get("downloadCode"):
+            return "", (InboundMedia(kind="file", name=str(content.get("fileName") or ""),
+                                     ref=content["downloadCode"]),)
+        return "", ()
+    return (str(getattr(incoming.text, "content", "") or "") if incoming.text is not None else ""), ()
 
 
 def strip_mentions(text: str) -> str:
@@ -67,7 +88,8 @@ class _Received(CallbackHandler):
         self._connection = connection
 
     async def process(self, callback):
-        self._connection.received(ChatbotMessage.from_dict(callback.data))
+        # 原始数据一起交过去：文件消息（msgtype file）SDK 的消息对象不解析，文件名和 downloadCode 只在原始数据里
+        self._connection.received(ChatbotMessage.from_dict(callback.data), callback.data)
         return AckMessage.STATUS_OK, "OK"
 
 
@@ -176,18 +198,18 @@ class DingtalkConnection:
         if self._thread is not None:
             await asyncio.to_thread(self._thread.join, 10)
 
-    def received(self, incoming: ChatbotMessage) -> None:
+    def received(self, incoming: ChatbotMessage, data: dict | None = None) -> None:
         """在机器人线程里被调用：转成消息，交回主循环。"""
-        message = self.convert(incoming)
+        message = self.convert(incoming, data)
         if message is not None and self._main is not None:
             asyncio.run_coroutine_threadsafe(self._on_message(message, self), self._main)
 
-    def convert(self, incoming: ChatbotMessage) -> IncomingMessage | None:
+    def convert(self, incoming: ChatbotMessage, data: dict | None = None) -> IncomingMessage | None:
         external_id = str(incoming.sender_staff_id or incoming.sender_id or "")
         if not external_id:
             return None
         group = str(incoming.conversation_type) == GROUP
-        text = str(getattr(incoming.text, "content", "") or "") if incoming.text is not None else ""
+        text, media = content_of(incoming, data or {})
         if group:
             text = strip_mentions(text)
         return IncomingMessage(channel_id=self.channel_id, workspace_id=self.workspace_id, platform="dingtalk",
@@ -196,7 +218,25 @@ class DingtalkConnection:
                                message_id=str(incoming.message_id or ""), text=text.strip(),
                                display_name=str(incoming.sender_nick or external_id),
                                # senderStaffId 就是企业里的 userid，只有内部成员有；外部的人只有加密 ID，认不了
-                               ids={"userid": str(incoming.sender_staff_id or "")}, raw=incoming)
+                               ids={"userid": str(incoming.sender_staff_id or "")}, media=media, raw=incoming)
+
+    async def download(self, message: IncomingMessage, media: InboundMedia, *,
+                       limit: int | None = None) -> tuple[bytes, str]:
+        """downloadCode 先换下载地址（机器人接收消息的文件下载接口，SDK 的 get_image_download_url，文件也走它），再边下边数：
+        超过 limit 就停，不让一个大文件整个进内存（返回的比 limit 长，调用方判超限）。"""
+        url = await asyncio.to_thread(self._replier.get_image_download_url, str(media.ref))
+        if not url:
+            raise RuntimeError("dingtalk returned no download url")
+        chunks: list[bytes] = []
+        total = 0
+        async with httpx.AsyncClient(timeout=60, trust_env=False) as client, client.stream("GET", url) as response:
+            response.raise_for_status()
+            async for chunk in response.aiter_bytes():
+                chunks.append(chunk)
+                total += len(chunk)
+                if limit is not None and total > limit:
+                    break
+        return b"".join(chunks), ""
 
     def card(self, incoming: ChatbotMessage) -> Any:
         return self._card_factory(self.client, incoming)
@@ -205,6 +245,23 @@ class DingtalkConnection:
         result = await asyncio.to_thread(self._replier.reply_markdown, "回复", text, message.raw)
         if result is None:
             raise RuntimeError("dingtalk reply failed")
+
+    async def push(self, message: IncomingMessage, text: str) -> None:
+        """主动推一条：机器人发消息接口（群里按会话 id、私聊按员工 id，同发图），要「企业内机器人发送消息」权限。"""
+        await asyncio.to_thread(self._send, message, "sampleMarkdown", {"title": "回复", "text": text})
+
+    def _send(self, message: IncomingMessage, key: str, param: dict) -> None:
+        """同步 HTTP（线程池里调）：机器人发消息接口发一条。没权限、发不出去抛出去。"""
+        group = message.chat_type == "group"
+        target = {"openConversationId": message.chat_id} if group else {"userIds": [message.external_id]}
+        robot = str(getattr(message.raw, "robot_code", "") or self._client_id)
+        response = httpx.post(f"{OPENAPI}/{'groupMessages/send' if group else 'oToMessages/batchSend'}",
+                              timeout=HTTP_TIMEOUT, headers={
+                                  "x-acs-dingtalk-access-token": self.client.get_access_token() or "",
+                                  "Content-Type": "application/json"},
+                              json={"robotCode": robot, "msgKey": key, "msgParam": json.dumps(param, ensure_ascii=False),
+                                    **target})
+        response.raise_for_status()
 
     async def stream(self, message: IncomingMessage, placeholder: str) -> DingtalkStream:
         stream = DingtalkStream(self, message)

@@ -5,7 +5,10 @@
 不认人的渠道：私聊、群聊都用渠道账号（和渠道同 id 的 user.kind = channel）回答，能查的就是授给它的知识库
 （回答方式查别的资源时是那一类，例如问数的数据源）。
 认人的渠道（people.py）：私聊按提问人本人回答，会话记在本人名下，这一轮要等人确认或跟太久时不取消、给网页链接；
-群聊仍用渠道账号（回答全群看得见）。智能体追问时在 IM 里问（questions.py），这个对话位置的下一条消息就是回答。会话、判权、知识检索全走 ConversationService，和网页同一套；每个对话位置
+群聊仍用渠道账号（回答全群看得见）。挂了专家这类对象的渠道（targets.py，把专家发布到 IM）：新开的会话挂到对象上，之后按对象
+自己登记的范围与说明答；群聊、不认人用渠道账号查对象的资料（授权由 admin.py 跟着对象同步），对象删了回一句、不再作答。
+带的图片、文件按这次提问的附件处理（media.py）：只发文件的先记着，下一条提问带上。
+智能体追问时在 IM 里问（questions.py），这个对话位置的下一条消息就是回答。会话、判权、知识检索全走 ConversationService，和网页同一套；每个对话位置
 （私聊的人、群里的人）一个会话，记下提问人在平台上的名字给管理员看。同一个对话位置一次只答一条，后来的排队，
 免得两轮的事件搅在一起。
 """
@@ -20,18 +23,21 @@ from typing import Protocol
 
 from ..conversations.answer_modes import KNOWLEDGE, AnswerModes, ChannelResource, ModeContext, UnknownAnswerMode
 from ..conversations.quota import QuotaExceeded
-from ..conversations.replay import LIVE_TYPE, Cursor, Outgoing
-from ..conversations.service import ConversationNotFound
+from ..conversations.replay import Cursor, Outgoing
+from ..conversations.service import AttachmentUnavailable, ConversationNotFound
 from ..db.base import in_workspace
 from ..kernel.contract import KernelError, PendingQuestion, TurnInput
 from ..profile.snapshot import TurnSelection
-from . import progress, questions
-from .cards import has_details, render
+from . import questions
+from .follow import Follower, attached
+from .media import Inbox, Received, received_reply
 from .people import MEMBER, NOT_MEMBER, People
 from .pictures import Pictures
-from .render import clean, clip
+from .push import Pusher
+from .render import clip
 from .settings import ChannelSettings, read_settings
 from .store import ChannelStore
+from .targets import ChannelTargets
 from .types import Connection, IncomingMessage, ReplyStream
 
 log = logging.getLogger(__name__)
@@ -48,10 +54,13 @@ HELP_COMMANDS = {"/help", "帮助"}
 HELP = ("直接提问就行，我会接着之前的对话回答。\n"
         "- 发「新会话」另起一个对话\n"
         "- 我问你问题时，回复选项前的序号，或者直接写你的说法")
+TEXT_ONLY = "目前只能回答文字提问。"
+TEXT_OR_FILES = "目前只能回答文字提问，图片和文件可以连同问题一起发。"
 NO_BASES = "这个机器人还没选可查的{label}，请联系管理员。"
 NO_GROUP_BASES = "这个机器人在群里没有可查的{label}。要按你自己的权限查，请私聊我。"
 NO_ACCESS = "你还没有可查的{label}，请联系管理员授权。"
 NOT_READY = "这个机器人的配置不完整，请联系管理员在渠道里重新保存一次。"
+TARGET_GONE = "这个机器人挂的{label}已经不在了，请联系管理员。"
 WAITING = {"approval": "这一步要你确认", "question": "这一步要你补充信息"}
 STILL_WAITING = "上一步还在等你确认，先在网页里处理完再接着问：{link}"
 
@@ -64,7 +73,8 @@ class Conversations(Protocol):
 
     async def get(self, *, conversation_id: str, workspace_id: str, user_id: str): ...
 
-    async def send(self, conversation, turn: TurnInput, selection: TurnSelection = ...) -> str: ...
+    async def send(self, conversation, turn: TurnInput, selection: TurnSelection = ...,
+                   attachment_ids: tuple[str, ...] = ()) -> str: ...
 
     def events(self, conversation, cursor: Cursor) -> AsyncIterator[Outgoing]: ...
 
@@ -108,8 +118,12 @@ class _Window:
 class ChannelService:
     def __init__(self, store: ChannelStore, conversations: Conversations, *, member: MemberCheck,
                  people: People | None = None, pictures: Pictures | None = None, modes: AnswerModes | None = None,
+                 targets: ChannelTargets | None = None, inbox: Inbox | None = None, pusher: Pusher | None = None,
                  answer_timeout: float = ANSWER_TIMEOUT, push_interval: float = PUSH_INTERVAL) -> None:
         self._store = store
+        self._targets = targets or ChannelTargets()
+        self._inbox = inbox or Inbox(None)
+        self._pusher = pusher
         self._conversations = conversations
         self._member = member
         self._people = people
@@ -140,11 +154,12 @@ class ChannelService:
         if channel is None or not channel.enabled:
             return
         text = message.text.strip()[:MAX_TEXT]
-        if not text:
-            await connection.reply(message, "目前只能回答文字提问。")
+        if not text and not (message.media and self._inbox.enabled):
+            await connection.reply(message, TEXT_OR_FILES if self._inbox.enabled else TEXT_ONLY)
             return
         if text.lower() in NEW_COMMANDS:
             await self._store.forget(message.workspace_id, message.channel_id, message.session_key)
+            self._inbox.drop(message)
             await connection.reply(message, "已开始新会话，接下来的提问不再接着之前的对话。")
             return
         if text.lower() in HELP_COMMANDS:
@@ -152,6 +167,9 @@ class ChannelService:
             return
         settings = read_settings(channel.settings)
         resource = self._modes.channel_resource(settings.answer_mode) or KNOWLEDGE
+        scoped = await self._channel_scope(settings, message, connection)
+        if scoped is None:
+            return
         if channel.audience == MEMBER and message.chat_type == "direct":
             person = await self._recognize(channel, settings, message, connection)
             if person is None:
@@ -160,10 +178,9 @@ class ChannelService:
                 # 例如问数：他一个数据源都没有。先说清楚再建会话，不在他的「最近」里留一个空对话
                 await connection.reply(message, NO_ACCESS.format(label=resource.label))
                 return
-            async with self._lock(message.channel_id, message.session_key):
-                await self._answer(message, connection, settings, person, text, resource, personal=True)
+            await self._respond(message, connection, settings, person, text, resource, personal=True)
             return
-        if not (settings.bases or settings.resources):
+        if not scoped:
             template = NO_GROUP_BASES if channel.audience == MEMBER else NO_BASES
             await connection.reply(message, template.format(label=resource.label))
             return
@@ -172,8 +189,36 @@ class ChannelService:
                                                                                         account):
             await connection.reply(message, NOT_READY)  # 渠道账号被人从空间里移出去了，或回答方式没了（扩展卸了）
             return
+        await self._respond(message, connection, settings, account, text, resource)
+
+    async def _respond(self, message: IncomingMessage, connection: Connection, settings: ChannelSettings,
+                       user_id: str, text: str, resource: ChannelResource, *, personal: bool = False) -> None:
+        """接一条消息：带的图片、文件先收下（挂在回答它的人名下，media.py）；只有文件没写字的先记着、问他想问什么；
+        写了字的连同之前记着的一起发这一轮。同一个对话位置一次只处理一条。"""
         async with self._lock(message.channel_id, message.session_key):
-            await self._answer(message, connection, settings, account, text, resource)
+            received, problems = (await self._inbox.receive(message, connection, user_id)
+                                  if message.media and self._inbox.enabled else ([], []))
+            if not text:
+                self._inbox.hold(message, user_id, received)
+                await connection.reply(message, received_reply(received, problems))
+                return
+            if problems:
+                await connection.reply(message, "\n".join(problems))
+            files = [*self._inbox.take(message, user_id), *received]
+            await self._answer(message, connection, settings, user_id, text, resource, personal=personal, files=files)
+
+    async def _channel_scope(self, settings: ChannelSettings, message: IncomingMessage,
+                             connection: Connection) -> list[str] | None:
+        """渠道账号能查的资料（群聊、不认人用它）：自己选的，挂了对象的是对象的。对象删了回一句、返回 None：不再作答，
+        别退回渠道账号或本人的全部权限（同网页嵌入删了对象入口就关）。"""
+        if not settings.target:
+            return [*settings.bases, *settings.resources]
+        target = await self._targets.get(message.workspace_id, settings.target)
+        if target is None:
+            kind = settings.target.partition(":")[0]
+            await connection.reply(message, TARGET_GONE.format(label=self._targets.label(kind) or "对象"))
+            return None
+        return target.granted(self._modes.channel_types())
 
     async def _usable(self, settings: ChannelSettings, workspace_id: str, user_id: str) -> bool:
         return await self._modes.offered(settings.answer_mode, ModeContext(workspace_id, user_id))
@@ -203,12 +248,13 @@ class ChannelService:
         return self._locks.setdefault((channel_id, key), asyncio.Lock())
 
     async def _answer(self, message: IncomingMessage, connection: Connection, settings: ChannelSettings,
-                      user_id: str, text: str, resource: ChannelResource, *, personal: bool = False) -> None:
+                      user_id: str, text: str, resource: ChannelResource, *, personal: bool = False,
+                      files: list[Received] | None = None) -> None:
         # 不点名：能查的全部。渠道账号是授给它的那几个知识库（或数据源这类）；认出的人是他自己能查的
         selection = TurnSelection()
         stream = await connection.stream(message, THINKING)
         try:
-            conversation, fresh = await self._conversation(message, user_id, text, selection)
+            conversation, fresh = await self._conversation(message, user_id, text, selection, settings.target)
             link = self._people.link(f"/chat/{conversation.id}") if personal and self._people is not None else None
             if link and not fresh and await self._awaiting_approval(conversation):
                 await stream.finish(STILL_WAITING.format(link=link))
@@ -216,13 +262,17 @@ class ChannelService:
             cursor = Cursor(await self._store.last_seq(conversation.id))
             resume = not fresh and await self._reply(conversation, text)
             if not resume:
+                ids = tuple(item.id for item in files or ())
                 await self._conversations.send(conversation, TurnInput(text=text, answer_mode=settings.answer_mode),
-                                               selection)
+                                               selection, **({"attachment_ids": ids} if ids else {}))
         except UnknownAnswerMode:  # 刚核对过能用，发的时候又不能用了（授权刚被收回）
             await stream.finish(NO_ACCESS.format(label=resource.label) if personal else NOT_READY)
             return
         except QuotaExceeded as error:  # 额度用完：说清楚为什么、哪天恢复（和网页上同一句）
             await stream.finish(error.message)
+            return
+        except AttachmentUnavailable as error:  # 带的附件放不进对话（过期了、沙箱放不下）：和网页上同一句
+            await stream.finish(str(error) or "带的附件用不了，请重新发一次")
             return
         except Exception:
             log.exception("channel %s could not start a turn", message.channel_id)
@@ -240,8 +290,9 @@ class ChannelService:
                                 message.display_name)
 
     async def _conversation(self, message: IncomingMessage, user_id: str, text: str,
-                            selection: TurnSelection) -> tuple[object, bool]:
-        """这个对话位置的会话，和它是不是刚建的（刚建的不会有等着回答的提问）。"""
+                            selection: TurnSelection, target: str | None = None) -> tuple[object, bool]:
+        """这个对话位置的会话，和它是不是刚建的（刚建的不会有等着回答的提问）。渠道挂了对象的，新会话先挂到对象上再记下
+        对话位置：挂不上就抛出去、这一条不答，下一条另起一个（没挂上的会话由 web.py 的对话范围兜住，什么都不给查）。"""
         existing = await self._store.conversation_of(message.workspace_id, message.channel_id,
                                                      message.session_key, user_id)
         if existing is not None:
@@ -253,6 +304,8 @@ class ChannelService:
         conversation = await self._conversations.create(workspace_id=message.workspace_id, user_id=user_id,
                                                         title=text[:40], selection=selection,
                                                         channel_id=message.channel_id, source=message.platform)
+        if target:
+            await self._targets.attach(message.workspace_id, conversation.id, target, user_id)
         await self._store.remember(message.workspace_id, message.channel_id, message.session_key,
                                    conversation.id, user_id, message.display_name or message.external_id)
         return conversation, True
@@ -299,7 +352,7 @@ class ChannelService:
         追问在 IM 里问，不停下这一轮，等下一条消息（_reply）。IM 里没法点批准：用渠道账号答的，等批准时直接停下这一轮，
         跟太久也停下，不让它在后台一直跑；认出的人（给了 link）会话在本人名下，不停，给网页链接让他去网页里接着确认、
         接着看。"""
-        follower = _Follower(resume=resume)
+        follower = Follower(resume=resume)
         last_push = 0.0
         try:
             async with asyncio.timeout(self._answer_timeout):
@@ -309,128 +362,29 @@ class ChannelService:
                         asked = await self._pending(conversation, follower.waiting_id) \
                             if follower.stuck and follower.waiting == "question" else None
                         if asked is not None:
-                            shown = _attached(follower.answer, follower.cards, None)
+                            shown = attached(follower.answer, follower.cards, None)
                             return "\n\n".join(p for p in (shown, questions.render(asked)) if p), follower.answer_raw
                         if follower.stuck and link:
                             why = WAITING.get(follower.waiting, WAITING["question"])
-                            shown = _attached(follower.answer, follower.cards, None)
+                            shown = attached(follower.answer, follower.cards, None)
                             return f"{shown}\n\n（{why}，点这里在网页里继续：{link}）".strip(), ""
                         if follower.stuck:
                             await _quietly(self._conversations.cancel(conversation))
-                        return _attached(done, follower.cards, link), follower.answer_raw
+                        return attached(done, follower.cards, link), follower.answer_raw
                     shown = follower.shown()
                     if shown and time.monotonic() - last_push >= self._push_interval:
                         last_push = time.monotonic()
                         await _quietly(stream.update(shown))
         except TimeoutError:
+            if link and self._pusher is not None:
+                # 认出的人的会话不停：接着在后台跟，答完推回这里（push.py）
+                self._pusher.when_done(conversation, cursor, follower.run_id)
+                return f"{follower.answer}\n\n（还在回答，答完会发到这里；也可以点这里在网页里看：{link}）".strip(), ""
             if link:
                 return f"{follower.answer}\n\n（还在回答，点这里在网页里看：{link}）".strip(), ""
             await _quietly(self._conversations.cancel(conversation))
             return f"{follower.answer}\n\n（回答时间太长，已停下，可以把问题拆小一点再问）".strip(), ""
         return follower.answer or "这一轮没有生成回答。", follower.answer_raw
-
-
-@dataclass
-class _Follower:
-    """把一轮的事件变成 IM 里那一条消息的内容。
-
-    一步说完的话要看它后面有没有调工具，才知道是过渡说明还是最终回答：调了工具就收进上方的进度块（只追加不替换），
-    没调工具、这一轮就结束的就是回答。所以过程中显示「进度块 + 当前这一步的文字」，答完整条换成只有回答。"""
-
-    run_id: str | None = None
-    live: str = ""  # 当前这一步正在出的字
-    pending: str = ""  # 当前这一步说完的话，还不知道是过渡说明还是回答
-    pending_raw: str = ""  # 同上，没去掉引用与放图标记的原文
-    last_message: str = ""  # 最近一条说完的话（没有回答时兜底用）
-    last_raw: str = ""
-    steps: list[str] = field(default_factory=list)
-    cards: list[dict] = field(default_factory=list)  # 工具交给界面的卡片（tools/presentation.py），答完转成文字附上
-    stuck: bool = False  # 这一轮停在等人（批准、追问）
-    waiting: str = ""  # 等的是什么：approval / question
-    waiting_id: str = ""  # 等的那次提问或审批的 id
-    resume: bool = False  # 交回追问的回答后接着跟：同一轮接着跑没有 run.started，认第一个带轮次的事件
-
-    def take(self, item: Outgoing) -> str | None:
-        """吃进一个事件；这一轮结束时返回要回给用户的文字。"""
-        payload = item.payload if isinstance(item.payload, dict) else {}
-        if item.type == "run.started" and (self.run_id is None or self.resume):
-            self.run_id, self.resume = payload.get("run_id"), False  # 问题到期过的，回答起的是新的一轮
-            return None
-        if self.run_id is None and self.resume:
-            self.run_id = payload.get("run_id")
-        if self.run_id is None or payload.get("run_id") != self.run_id:
-            return None  # 上一轮剩下的，或别的轮次
-        if item.type == LIVE_TYPE:
-            self._live(payload)
-        elif item.type == "item.completed" and payload.get("kind") == "message":
-            data = payload.get("data") or {}
-            if data.get("role") == "assistant" and data.get("text"):
-                self.pending_raw = self.last_raw = str(data["text"])
-                self.pending = self.last_message = clean(self.pending_raw)
-                self.live = ""
-        elif item.type == "item.completed" and payload.get("kind") == "tool":
-            presentation = (payload.get("data") or {}).get("presentation")
-            if isinstance(presentation, dict) and isinstance(presentation.get("cards"), list):
-                self.cards.extend(card for card in presentation["cards"] if isinstance(card, dict))
-        elif item.type == "item.started" and payload.get("kind") == "tool":
-            data = payload.get("data") or {}
-            # 调了工具：这一步说的话是过渡说明，收进进度；没说话的就记工具在做什么
-            line = progress.one_line(self.pending) if self.pending else \
-                progress.tool_line(str(data.get("name") or ""), data.get("arguments"))
-            self.steps.append(line)
-            self.pending, self.pending_raw, self.live = "", "", ""
-        elif item.type == "run.waiting":
-            self.stuck = True
-            self.waiting_id = str(payload.get("item_id") or "")
-            reason = (payload.get("data") or {}).get("reason")
-            self.waiting = "approval" if reason == "approval" else "question"
-            why = "需要人工确认才能继续，机器人这里做不了" if reason == "approval" else \
-                "需要你补充信息，可以把问题说得更具体些再发一次"
-            return f"{self.answer}\n\n（{why}）".strip()
-        elif item.type == "run.completed":
-            return self.answer or "这一轮没有生成回答。"
-        elif item.type == "run.failed":
-            data = payload.get("data") or {}
-            reason = str(data.get("message") or "执行失败")
-            if data.get("code") in ("content_blocked", "check_unavailable"):
-                # 内容检查拦下：只回管理员写的提示，前面说了一半的话不发出去（同网页上收掉半截回答）
-                return reason
-            return f"{self.answer}\n\n（这一轮没有完成：{reason}）".strip()
-        elif item.type == "run.cancelled":
-            return f"{self.answer}\n\n（已停止）".strip()
-        return None
-
-    @property
-    def answer(self) -> str:
-        """最后要留下的回答：最后一步没调工具时说的话；最后一步也调了工具（没再说话就结束了）时用最近说的那句。"""
-        return self.pending or self.last_message
-
-    @property
-    def answer_raw(self) -> str:
-        return self.pending_raw or self.last_raw
-
-    def _live(self, payload: dict) -> None:
-        if payload.get("done"):
-            return
-        text, offset = str(payload.get("text") or ""), payload.get("offset")
-        if offset == 0:
-            self.live = text
-        elif offset == len(self.live):
-            self.live += text
-        # 对不上说明中间漏了，等这一步的正式消息整段替换
-
-    def shown(self) -> str:
-        """过程中的样子：上方进度块，下方当前这一步的文字。"""
-        current = clean(self.live) or self.pending
-        return "\n\n".join(part for part in (progress.render(self.steps), current) if part)
-
-
-def _attached(text: str, cards: list[dict], link: str | None) -> str:
-    """回答后面附上卡片的文字（cards.py）；卡片里有 IM 只给了一部分的（图、出处明细），认出的人再给网页链接。"""
-    parts = [text, render(cards)]
-    if link and has_details(cards):
-        parts.append(f"（完整的结果、图表和出处在网页里看：{link}）")
-    return "\n\n".join(part for part in parts if part)
 
 
 async def _quietly(awaitable) -> None:

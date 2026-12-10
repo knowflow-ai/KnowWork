@@ -630,6 +630,16 @@ class ConversationService:
         async with self._sessionmaker() as session:
             return tuple((await session.execute(query)).scalars().all())
 
+    async def list_by_preset(self, *, workspace_id: str, user_id: str, preset: str,
+                             limit: int = 20) -> tuple[Conversation, ...]:
+        """本人某个会话预设的对话，最近有动静的在前（侧栏把个人助理的对话置顶：不论多久没动，都排在最近会话最上面）。"""
+        query = (select(Conversation)
+                 .where(Conversation.workspace_id == workspace_id, Conversation.user_id == user_id,
+                        Conversation.background.is_(False), Conversation.preset == preset)
+                 .order_by(Conversation.updated_at.desc(), Conversation.id.desc()).limit(limit))
+        async with self._sessionmaker() as session:
+            return tuple((await session.execute(query)).scalars().all())
+
     async def search(self, *, workspace_id: str, user_id: str, query: str) -> tuple[SearchHit, ...]:
         """搜本人的对话：标题与每轮问的话（search.py）。"""
         return await search_conversations(self._sessionmaker, workspace_id=workspace_id, user_id=user_id, query=query)

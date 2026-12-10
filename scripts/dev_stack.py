@@ -72,6 +72,7 @@ def install_profile(home: Path) -> None:
     modules.mkdir(parents=True)
     (modules / "dsh-host").symlink_to(ROOT / "runtime-host/plugins/dsh-host")
     (modules / "dsh-host-bundle").symlink_to(ROOT / "runtime-host/plugins/host-bundle")
+    link_official_packages(profile)
     extra = [name.strip() for name in os.environ.get("KNOWWORK_HOST_BUNDLES", "").split(",") if name.strip()]
     if extra:
         installed = ROOT / "runtime-host/node_modules"
@@ -86,6 +87,16 @@ def install_profile(home: Path) -> None:
             link.symlink_to(installed / name)
             manifest["dsh"]["profile"]["bundles"].append(name)
         (profile / "package.json").write_text(json.dumps(manifest, ensure_ascii=False, indent=2))
+
+
+def link_official_packages(profile: Path) -> None:
+    """宿主另装的官方包（例如官方 IM）链进配置档，清单与做法同试装宿主（knowwork_server.hosts.launcher.profile_packages）。"""
+    from knowwork_server.hosts.launcher import profile_packages
+
+    for name, target in profile_packages(ROOT / "runtime-host").items():
+        link = profile / "node_modules" / name
+        link.parent.mkdir(parents=True, exist_ok=True)
+        link.symlink_to(target)
 
 
 def start(name: str, args: list[str], *, cwd: Path, env: dict) -> subprocess.Popen:
@@ -166,7 +177,9 @@ def main() -> int:
                      "KNOWWORK_TOOLS_BASE_URL": f"{internal}/internal/extensions/tools",
                      "KNOWWORK_SKILLS_BASE_URL": f"{internal}/internal/extensions/skills",
                      "KNOWWORK_CONTENT_SAFETY_BASE_URL": f"{internal}/internal/extensions/content-safety",
-                     "KNOWWORK_ACTIVATION_BASE_URL": f"{internal}/internal/host/v1"})
+                     "KNOWWORK_ACTIVATION_BASE_URL": f"{internal}/internal/host/v1",
+                     # 宿主官方凭据服务的记录（个人助理的机器人密钥）存业务服务，同部署
+                     "KNOWWORK_HOST_CREDENTIALS_BASE_URL": f"{internal}/internal/host/v1"})
     # 业务服务与 worker 共用：同一个库、同一份对象存储、同一个沙箱（worker 把解析出的 Markdown 放进会话容器）。
     # MinerU 地址等其余 KNOWWORK_* 照外面的环境变量传进来。
     app_env = {

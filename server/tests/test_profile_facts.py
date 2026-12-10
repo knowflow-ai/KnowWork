@@ -7,8 +7,14 @@ import pytest
 from knowwork_server.access.models import Workspace, WorkspaceMember
 from knowwork_server.profile.clearance import AuthorizedToolRegistry, ToolClearance
 from knowwork_server.profile.errors import ProfileUnavailable
-from knowwork_server.profile.facts import ProfileCompiler, ProfileSources, knowledge_from_admin, member_role_lookup
-from knowwork_server.profile.snapshot import TurnSelection
+from knowwork_server.profile.facts import (
+    IM_TOOLS,
+    ProfileCompiler,
+    ProfileSources,
+    knowledge_from_admin,
+    member_role_lookup,
+)
+from knowwork_server.profile.snapshot import IM_ASSISTANT_PRESET, TurnSelection
 
 from .profile_support import WS, Grants, registry, skill
 
@@ -69,7 +75,8 @@ async def test_compiles_from_sources():
                                  selection=TurnSelection(skills=("a",)))
     assert profile.role == "editor" and profile.member
     assert [t.name for t in profile.tools] == ["kw_now"]
-    assert profile.denied_tools == ("crm_write", "erp_read", "read_image"), "默认模型不能看图，看图工具一并收掉"
+    assert profile.denied_tools == tuple(sorted({"crm_write", "erp_read", "read_image", *IM_TOOLS})), \
+        "默认模型不能看图，看图工具一并收掉；不是个人助理的对话收掉 im_*"
     assert [(s.name, s.selected) for s in profile.skills] == [("a", True)]
     assert [(k.id, k.bases) for k in profile.knowledge] == [("k1", ("ds1",))]
     assert admin.asked == [("ed", WS)], "知识库按调用者本人的授权过滤"
@@ -86,6 +93,20 @@ async def test_image_tool_follows_default_model_vision(capabilities, denied):
     profile = await comp.compile(workspace_id=WS, user_id="ed", session_id="c_1")
     assert ("read_image" in profile.denied_tools) is denied
     assert "bash" in profile.denied_tools, "部署层面收掉的工具照旧"
+
+
+async def test_im_tools_only_for_the_assistant_preset():
+    """官方 IM 的 im_* 工具挂在宿主全局，只有个人助理的对话（会话预设 im-assistant）留着，别的对话一律收掉。"""
+    comp, _ = compiler(host_denied=("bash",))
+    plain = await comp.compile(workspace_id=WS, user_id="ed", session_id="c_1")
+    assert set(IM_TOOLS) <= set(plain.denied_tools)
+    assistant = await comp.compile(workspace_id=WS, user_id="ed", session_id="im-1", preset=IM_ASSISTANT_PRESET)
+    assert not set(IM_TOOLS) & set(assistant.denied_tools)
+    assert "bash" in assistant.denied_tools, "部署层面收掉的工具照旧"
+    other = await comp.compile(workspace_id=WS, user_id="ed", session_id="c_2", preset="analytics-model")
+    assert set(IM_TOOLS) <= set(other.denied_tools), "别的会话预设也收掉"
+    stranger = await comp.compile(workspace_id=WS, user_id="stranger", session_id="c_3")
+    assert set(IM_TOOLS) <= set(stranger.denied_tools)
 
 
 async def test_non_member_skips_other_sources():

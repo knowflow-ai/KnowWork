@@ -5,6 +5,8 @@
 - 回复挂在原消息下面；流式用 SDK 的 markdown 流式卡片（先建一张开了流式模式的卡片，再按序号更新正文）。
 - 卡片不认外链图片：回答里的图答完时用 SDK 的 upload_media 传上去换 image_key，写成 ![描述](image_key) 接在
   回答后面；传不上去的跳过。
+- 收到的图片、文件（单发的，或富文本里的图片）：SDK 归一后列在 resources 里，按消息下载（download_resource，
+  要应用开「获取与上传图片或文件资源」im:resource 权限）；富文本里图片在文字里留的 [image] 占位去掉。
 
 两个线程的事要分清：
 1. SDK 的长连接 start() 会阻塞，放在每个机器人自己的线程里跑；SDK 收到消息后在它自己的后台循环
@@ -18,6 +20,7 @@
 import asyncio
 import logging
 import queue
+import re
 import threading
 from collections.abc import Sequence
 from typing import Any
@@ -27,7 +30,7 @@ from lark_oapi import LogLevel
 from lark_oapi.channel import FeishuChannel, PolicyConfig
 from lark_oapi.channel.types import MediaSource
 
-from .types import IncomingMessage, MessageHandler, Picture, StatusReporter
+from .types import InboundMedia, IncomingMessage, MessageHandler, Picture, StatusReporter
 
 log = logging.getLogger(__name__)
 
@@ -46,6 +49,17 @@ class _ThreadLoop:
 def _install_thread_loop() -> None:
     if not isinstance(getattr(_ws_client_module, "loop", None), _ThreadLoop):
         _ws_client_module.loop = _ThreadLoop()
+
+
+# 富文本里图片、视频在 content_text 里留的占位（SDK 的 normalize/registry.py）
+PLACEHOLDERS = re.compile(r"\[(?:image|media)\]")
+
+
+def media_of(inbound: Any) -> tuple[InboundMedia, ...]:
+    """消息带的图片、文件（SDK 归一后的 resources）；语音、视频、表情不收。"""
+    return tuple(InboundMedia(kind=item.type, name=str(item.file_name or ""), ref=(item.file_key, item.type))
+                 for item in getattr(inbound, "resources", None) or ()
+                 if getattr(item, "type", "") in ("image", "file") and getattr(item, "file_key", ""))
 
 
 def strip_mentions(text: str) -> str:
@@ -209,7 +223,10 @@ class FeishuConnection:
             return None
         conversation = getattr(inbound, "conversation", None)
         group = getattr(conversation, "chat_type", "") in ("group", "topic")
+        media = media_of(inbound)
         text = str(getattr(inbound, "content_text", "") or "")
+        if media:
+            text = PLACEHOLDERS.sub("", text)
         if group:
             text = strip_mentions(text)
         return IncomingMessage(channel_id=self.channel_id, workspace_id=self.workspace_id, platform="feishu",
@@ -219,11 +236,27 @@ class FeishuConnection:
                                display_name=str(getattr(sender, "display_name", "") or external_id),
                                # open_id 每个应用一套：机器人和组织同步不是同一个应用时靠 user_id、union_id 对上
                                ids={key: str(getattr(sender, key, "") or "") for key in ("user_id", "open_id", "union_id")},
-                               raw=inbound)
+                               media=media, raw=inbound)
+
+    async def download(self, message: IncomingMessage, media: InboundMedia, *,
+                       limit: int | None = None) -> tuple[bytes, str]:
+        """在 SDK 的后台循环里按消息下载（消息资源接口，机器人收到的消息里的图片和文件都走它）。SDK 整份取回，limit 管不着，
+        靠平台自己的大小上限。"""
+        file_key, kind = media.ref
+        data = await asyncio.wrap_future(self.schedule(
+            self.channel.download_resource(file_key, kind, message_id=message.message_id)))
+        if not data:
+            raise RuntimeError(f"feishu returned no content for {kind}")
+        return bytes(data), ""
 
     async def reply(self, message: IncomingMessage, text: str) -> None:
         await asyncio.wrap_future(self.schedule(self.channel.send(
             message.chat_id, {"markdown": text}, {"reply_to": message.message_id})))
+
+    async def push(self, message: IncomingMessage, text: str) -> None:
+        """主动推一条：群里发到群（chat_id），私聊按人的 open_id 发（SDK 按前缀认出 ID 的种类）。"""
+        await asyncio.wrap_future(self.schedule(self.channel.send(message.chat_id or message.external_id,
+                                                                  {"markdown": text})))
 
     async def stream(self, message: IncomingMessage, placeholder: str) -> FeishuStream:
         stream = FeishuStream(self, message, placeholder)

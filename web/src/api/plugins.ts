@@ -202,6 +202,8 @@ export interface UploadedPlugin {
   readonly blocked: boolean;
   /** 个人插件：本人已经提交给管理员 */
   readonly submitted: boolean;
+  /** 个人插件：管理员退回了最近一次提交，这是原因；没退回为空 */
+  readonly rejection: string;
   /** 界面清单（package.json 的 knowwork.ui）：界面放在哪、对话卡片绑哪些工具 */
   readonly ui: readonly PluginUi[];
   /** 只给界面调的工具（智能体看不到） */
@@ -245,6 +247,8 @@ export interface MyUpload {
   readonly blocked: boolean;
   /** 自己装的：已经提交给管理员 */
   readonly submitted: boolean;
+  /** 自己装的：管理员退回了最近一次提交，这是原因；没退回为空 */
+  readonly rejection: string;
   /** 界面清单（package.json 的 knowwork.ui）：界面放在哪、对话卡片绑哪些工具 */
   readonly ui: readonly PluginUi[];
   /** 只给界面调的工具（智能体看不到） */
@@ -304,6 +308,7 @@ function uploadedOf(value: unknown): UploadedPlugin | undefined {
     grants: parseList(value.grants, grantOf),
     blocked: bool(value.blocked),
     submitted: bool(value.submitted),
+    rejection: str(value.rejection) ?? '',
     ui: parseList(value.ui, parsePluginUi),
     appOnlyTools: strings(value.app_only_tools),
     officialClient: bool(value.official_client),
@@ -332,6 +337,7 @@ function myUploadOf(value: unknown): MyUpload | undefined {
     locked: bool(value.locked),
     blocked: bool(value.blocked),
     submitted: bool(value.submitted),
+    rejection: str(value.rejection) ?? '',
     ui: parseList(value.ui, parsePluginUi),
     appOnlyTools: strings(value.app_only_tools),
     officialClient: bool(value.official_client),
@@ -450,6 +456,13 @@ export async function submitMyPlugin(id: string): Promise<void> {
   });
 }
 
+/** 撤回我提交的个人插件（管理员还没处理的那份） */
+export async function withdrawMyPlugin(id: string): Promise<void> {
+  await request<unknown>(workspacePath(`/me/plugins/uploads/${encodeURIComponent(id)}/withdraw`), {
+    method: 'POST',
+  });
+}
+
 /**
  * 上传插件的说明文档（上传时从包里读的 Markdown）。admin：插件管理页，能看空间里的任何一个；
  * 否则走「我的插件」，只能看给了我的和我自己装的。
@@ -458,6 +471,14 @@ export async function fetchUploadDetail(id: string, admin: boolean): Promise<str
   const base = admin ? '/plugins/uploads' : '/me/plugins/uploads';
   const body = await request<unknown>(workspacePath(`${base}/${encodeURIComponent(id)}/detail`));
   return (isRecord(body) && str(body.detail)) || '';
+}
+
+/** 管理员退回成员提交的个人插件，要写原因（提交人在插件页看得到） */
+export async function rejectMemberPlugin(id: string, reason: string): Promise<void> {
+  await request<unknown>(workspacePath(`/plugins/uploads/${encodeURIComponent(id)}/reject`), {
+    method: 'POST',
+    body: { reason },
+  });
 }
 
 /** 管理员把成员的个人插件转成空间插件（同一份压缩包，转完默认启用、给全体成员） */

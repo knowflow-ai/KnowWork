@@ -1,4 +1,5 @@
-"""回合结束时告诉扩展的知识源：这一轮的回答引用了它的哪几份文档、是谁问的（挂在每轮汇总的回合结束上）。
+"""回合结束时告诉扩展的知识源：这一轮的回答引用了它的哪几份文档、是谁问的、是哪段对话的哪一轮（挂在每轮汇总的回合结束上；
+带上哪一轮，知识源能等这一轮判完答上没有、有没有被点踩再决定怎么算）。
 
 只给声明了 cited 能力的扩展知识源（例如按人记常用资料，检索时给常用的加一点分）。按回答里标的编号
 （marked_numbers：[n] 与放进回答的图 [IMG:n:k]）查这个会话的引用目录，同一份文档只给一次。没答完的、
@@ -42,7 +43,8 @@ class CitationNotifier:
         caller = Caller(workspace_id=ended.workspace_id, user_id=ended.user_id)
         for source_id, documents in by_source.items():
             try:
-                await listeners[source_id].cited(caller, tuple(documents.values()))
+                await listeners[source_id].cited(caller, tuple(documents.values()),
+                                                 conversation_id=ended.conversation_id, turn=ended.turn)
             except Exception:
                 log.exception("telling %s which documents %s cited failed", source_id, ended.conversation_id)
         return

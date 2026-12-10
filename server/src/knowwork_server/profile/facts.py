@@ -22,7 +22,7 @@ from ..tools.registry import ToolContext, ToolSpec
 from .clearance import ToolClearance
 from .compiler import KnowledgeEntry, ProfileFacts, compile_profile
 from .errors import ProfileUnavailable
-from .snapshot import NO_SELECTION, ProfileNarrowing, ProfileUpload, RuntimeProfile, TurnSelection
+from .snapshot import IM_ASSISTANT_PRESET, NO_SELECTION, ProfileNarrowing, ProfileUpload, RuntimeProfile, TurnSelection
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +51,12 @@ class ModelSource(Protocol):
 # 这一轮用的模型没勾「看图」（或查不到）时进 denied_tools，宿主经官方 tools.restrict 收掉。
 VISION_TOOLS: tuple[str, ...] = ("read_image",)
 
+# 个人助理（官方 IM）：官方 dsh-im 的 im_* 工具挂在服务端宿主的全局，只有个人助理的对话（会话预设 IM_ASSISTANT_PRESET，
+# 宿主 multi-user/im.mjs 登记）用得上；别的对话一律进 denied_tools，模型看不到。名单照官方 dsh-im 0.2.3-alpha.4 注册的，
+# 宿主测试 im-assistant.test.mjs 钉住两边一致，升级 DSH 时对照官方工具清单。
+IM_TOOLS: tuple[str, ...] = ("im_history", "im_members", "im_read", "im_read_file", "im_read_image", "im_reply",
+                             "im_send", "im_send_file")
+
 
 class SourceLister(Protocol):
     """knowledge.admin.SourceAdmin 满足它：只列调用者可查的知识源，带上可查的知识库范围。"""
@@ -78,9 +84,10 @@ class ProfileCompiler:
         self._s = sources
 
     async def compile(self, *, workspace_id: str, user_id: str, session_id: str,
-                      selection: TurnSelection = NO_SELECTION) -> RuntimeProfile:
+                      selection: TurnSelection = NO_SELECTION, preset: str = "") -> RuntimeProfile:
+        """preset：对话的会话预设，决定宿主官方工具里哪些跟着预设走（现在只有个人助理的 im_*）。"""
         try:
-            facts = await self._facts(workspace_id, user_id, session_id, selection)
+            facts = await self._facts(workspace_id, user_id, session_id, selection, preset)
         except ProfileUnavailable:
             raise
         except Exception as error:
@@ -89,16 +96,17 @@ class ProfileCompiler:
         return compile_profile(facts)
 
     async def _facts(self, workspace_id: str, user_id: str, session_id: str,
-                     selection: TurnSelection) -> ProfileFacts:
+                     selection: TurnSelection, preset: str = "") -> ProfileFacts:
         clearance = self._s.clearance
+        deployed = self._s.host_denied if preset == IM_ASSISTANT_PRESET else (*self._s.host_denied, *IM_TOOLS)
         specs = tuple(await self._s.all_tools(ToolContext(workspace_id=workspace_id, session_id=session_id,
                                                           user_id=user_id)))
         if not clearance.member(user_id, workspace_id):
             return ProfileFacts(workspace_id=workspace_id, user_id=user_id, role=None, member=False, tools=specs,
-                                selection=selection, host_denied=self._s.host_denied)
+                                selection=selection, host_denied=deployed)
         # 这一轮用的模型（输入框选的，没选按 default）能不能看图
         capabilities = await self._s.models.capabilities_of(workspace_id, selection.model) or frozenset()
-        host_denied = self._s.host_denied if "vision" in capabilities else (*self._s.host_denied, *VISION_TOOLS)
+        host_denied = deployed if "vision" in capabilities else (*deployed, *VISION_TOOLS)
         return ProfileFacts(
             workspace_id=workspace_id, user_id=user_id, role=await self._s.role_of(user_id, workspace_id),
             member=True, tools=specs, permitted_tools=clearance.permitted(user_id, workspace_id, [s.name for s in specs]),

@@ -449,7 +449,9 @@ class KnowledgeSource(Protocol):
         """取文件（features 里声明了 fetch 才会被调用）：原文件、单张图或几页页图。取不到抛 KnowledgeError。"""
         ...
 
-    async def cited(self, caller: Caller, documents: tuple[CitedDocument, ...]) -> None:
+    async def cited(self, caller: Caller, documents: tuple[CitedDocument, ...], *, conversation_id: str = "",
+                    turn: int = 0) -> None:
         """回合结束时告诉知识源：调用者这一轮的回答引用了它的这几份文档（features 里声明了 cited 才会被调用，
-        只给扩展提供的知识源）。例如按人记常用资料，检索时给常用的加一点分。"""
+        只给扩展提供的知识源）。例如按人记常用资料，检索时给常用的加一点分。conversation_id、turn 是哪段对话的
+        哪一轮：知识源可以等这一轮判完答上没有、有没有被点踩再算。"""
         ...

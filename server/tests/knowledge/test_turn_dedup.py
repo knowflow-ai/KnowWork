@@ -133,11 +133,10 @@ async def test_parallel_searches_in_one_step_each_get_the_full_text(env):
 
 
 def test_only_read_only_tools_may_run_side_by_side():
-    from knowwork_server.tools.registry import KW_NOW, ToolSpec
+    from knowwork_server.tools.registry import ToolSpec
 
     specs = {t.spec.name: t.spec.describe() for t in knowledge_tools(Fixed(), None)}
     assert all(spec["concurrent"] is True for spec in specs.values())
-    assert KW_NOW.spec.describe()["concurrent"] is True
     assert "concurrent" not in ToolSpec("kw_w", "写入", {"type": "object"}, "write").describe()
     with pytest.raises(ValueError, match="不是只读"):
         ToolSpec("kw_w", "写入", {"type": "object"}, "write", concurrent=True)

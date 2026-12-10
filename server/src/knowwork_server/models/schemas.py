@@ -124,6 +124,9 @@ class ChatModel:
     name: str
     vision: bool
     default: bool
+    # 管理后台填的上下文长度与最大输出（没填为空）：推给宿主，官方按它算余量、满之前先压缩（host_sync.py）
+    context_length: int | None = None
+    max_output_tokens: int | None = None
 
 
 @dataclass(frozen=True)

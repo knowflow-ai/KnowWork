@@ -61,6 +61,19 @@ function api({ sources = SOURCES }: { readonly sources?: readonly unknown[] } = 
     [`GET ${B}`]: jsonResponse({ items: [CHANNEL, MEMBER_CHANNEL] }),
     [`GET ${B}/identity-sources`]: jsonResponse({ items: sources }),
     [`GET ${B}/answer-modes`]: jsonResponse({ items: MODES }),
+    [`POST ${B}/ch1/check`]: jsonResponse({
+      state: 'incomplete',
+      issues: [
+        {
+          code: 'connection',
+          message: '认证失败，请检查 Bot ID 与 Secret',
+          items: [],
+          url: 'https://work.weixin.qq.com/wework_admin/frame',
+        },
+      ],
+      reason: '',
+      retry: false,
+    }),
     [`GET ${B}/ch2/sessions`]: jsonResponse({
       items: [
         {
@@ -165,7 +178,13 @@ describe('渠道', () => {
         bot_name: '',
         secret: 'sk-secret-000000',
         audience: 'public',
-        settings: { answer_mode: 'agent', bases: ['builtin.kb1'], resources: [], identity_source: null },
+        settings: {
+          answer_mode: 'agent',
+          bases: ['builtin.kb1'],
+          resources: [],
+          identity_source: null,
+          target: null,
+        },
       }),
     );
   });
@@ -261,6 +280,20 @@ describe('渠道', () => {
     expect(within(dialog).getByText(/已配置（末四位 3456）/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
     await waitFor(() => expect(calls.find('PUT', `${B}/ch1`)[0]?.body).toMatchObject({ secret: null }));
+    // 照官方机器人页：保存以后接着检查配置，缺什么给处理链接
+    const check = await screen.findByRole('dialog', { name: /检查配置/ });
+    expect(await within(check).findByText('认证失败，请检查 Bot ID 与 Secret')).toBeInTheDocument();
+    expect(within(check).getByRole('link', { name: '去处理' })).toHaveAttribute(
+      'href',
+      'https://work.weixin.qq.com/wework_admin/frame',
+    );
+    await userEvent.click(within(check).getByRole('button', { name: '完成' }));
+    // 列表上也能随时再查
+    await userEvent.click(within(row).getByRole('button', { name: '更多' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '检查配置' }));
+    expect(await screen.findByText('还缺 1 项，改好以后再查一次')).toBeInTheDocument();
+    await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '完成' }));
+    expect(calls.find('POST', `${B}/ch1/check`).length).toBeGreaterThanOrEqual(2);
 
     await userEvent.click(within(row).getByRole('button', { name: '谁在问' }));
     const sheet = await screen.findByRole('dialog', { name: /谁在问/ });
@@ -276,6 +309,63 @@ describe('渠道', () => {
     );
   });
 
+  it('飞书扫码创建：二维码、打开与复制链接；扫完带注册编号保存，不填凭据', async () => {
+    const R = `${B}/feishu-registrations`;
+    const URL_ = 'https://open.feishu.cn/page/launcher?user_code=ABCD-1234';
+    let polls = 0;
+    const calls = routeFetch({
+      [`GET ${B}`]: jsonResponse({ items: [] }),
+      [`GET ${B}/identity-sources`]: jsonResponse({ items: [] }),
+      [`GET ${B}/answer-modes`]: jsonResponse({ items: MODES }),
+      'GET /api/workspaces/default/knowledge-bases': jsonResponse(BASES),
+      [`POST ${R}`]: jsonResponse(
+        { id: 'reg_1', status: 'waiting', url: URL_, expires_at: 0, app_id: '', error: '' },
+        201,
+      ),
+      // 第一次问还在等扫码，之后建好了
+      [`GET ${R}/reg_1`]: () => {
+        polls += 1;
+        return jsonResponse({
+          id: 'reg_1',
+          status: polls > 1 ? 'created' : 'waiting',
+          url: URL_,
+          expires_at: 0,
+          app_id: polls > 1 ? 'cli_new' : '',
+          error: '',
+        });
+      },
+      [`POST ${B}`]: jsonResponse({ ...CHANNEL, id: 'ch9', platform: 'feishu', bot_id: 'cli_new' }, 201),
+      [`POST ${B}/ch9/check`]: jsonResponse({ state: 'ready', issues: [], reason: '', retry: false }),
+    });
+    renderWithApp(<ChannelsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /添加渠道/ }));
+    const dialog = await screen.findByRole('dialog');
+    await userEvent.click(within(dialog).getByRole('radio', { name: '飞书' }));
+    fill(dialog, '名称', '经营分析');
+    await pickOption(dialog, '可查的知识库', '员工手册');
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('请先用飞书扫码创建应用');
+    await userEvent.click(within(dialog).getByRole('button', { name: '开始扫码' }));
+    expect(calls.find('POST', R)[0]?.body).toEqual({ name: '经营分析' });
+    expect(await within(dialog).findByRole('img', { name: '用飞书扫码创建应用' })).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: '在浏览器里打开' })).toHaveAttribute('href', URL_);
+    // 隔一会儿问一次进度：建好了只给 App ID，提醒去改可用范围
+    expect(
+      await within(dialog).findByText('已创建飞书应用 cli_new', {}, { timeout: 4000 }),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByText(/把可用范围改成要用它的人或部门/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(calls.find('POST', B)[0]?.body).toMatchObject({
+        platform: 'feishu',
+        registration: 'reg_1',
+        secret: null,
+      }),
+    );
+    expect(await screen.findByText('配置齐了，可以用了')).toBeInTheDocument();
+  });
+
   it('选飞书：凭据叫 App ID / App Secret，不要机器人名称', async () => {
     const calls = api();
     renderWithApp(<ChannelsPage />);
@@ -284,6 +374,10 @@ describe('渠道', () => {
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('radio', { name: '飞书' }));
     expect(within(dialog).getByText(/使用长连接接收事件/)).toBeInTheDocument();
+    // 新建飞书机器人默认扫码创建；已有应用就填凭据
+    expect(within(dialog).getByRole('radio', { name: '扫码创建（推荐）' })).toBeChecked();
+    expect(within(dialog).queryByLabelText('App ID')).toBeNull();
+    await userEvent.click(within(dialog).getByRole('radio', { name: '填已有应用的凭据' }));
     expect(within(dialog).queryByLabelText('机器人名称')).toBeNull();
     fill(dialog, '名称', '飞书智能体');
     fill(dialog, 'App ID', 'cli_a1b2');
@@ -475,7 +569,7 @@ describe('网页嵌入的认证访问', () => {
   });
 });
 
-describe('网页嵌入挂专家', () => {
+describe('挂专家（把专家发布到网页和 IM）', () => {
   const TARGETS = [{ ref: 'expert:ex1', label: '专家', name: '经营分析', answer_mode: 'numbers' }];
   const FOLLOWING = {
     ...WEB_CHANNEL,
@@ -522,5 +616,100 @@ describe('网页嵌入挂专家', () => {
         settings: { answer_mode: 'numbers', target: 'expert:ex1' },
       }),
     );
+  });
+
+  it('IM 机器人也能挂专家：不选回答方式与资料，认人照样选组织来源，说明写群聊用机器人的身份查', async () => {
+    const calls = routeFetch({
+      [`GET ${B}`]: jsonResponse({ items: [] }),
+      [`GET ${B}/answer-modes`]: jsonResponse({ items: MODES }),
+      [`GET ${B}/identity-sources`]: jsonResponse({ items: SOURCES }),
+      [`GET ${B}/targets`]: jsonResponse({ items: TARGETS }),
+      'GET /api/workspaces/default/knowledge-bases': jsonResponse(BASES),
+      [`POST ${B}`]: jsonResponse(
+        { ...CHANNEL, settings: FOLLOWING.settings, target: FOLLOWING.target },
+        201,
+      ),
+    });
+    renderWithApp(<ChannelsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: /添加渠道/ }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByRole('group', { name: '按谁回答' });
+    await pickOption(dialog, '按谁回答', '专家：经营分析');
+    expect(within(dialog).queryByRole('group', { name: '回答方式' })).toBeNull();
+    expect(within(dialog).getByText(/所有人都用机器人自己的身份查它选的资料/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('radio', { name: '认出是谁' }));
+    expect(within(dialog).getByText(/群聊回答全群可见，用机器人自己的身份查专家的资料/)).toBeInTheDocument();
+    fill(dialog, '名称', '经营分析');
+    fill(dialog, 'Bot ID', 'bot-9');
+    fill(dialog, 'Secret', 'sk-secret-000000');
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('请选认人用的组织来源');
+    await pickOption(dialog, '按哪个组织来源认人', SOURCES[0]!.name);
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(calls.find('POST', B)[0]?.body).toMatchObject({
+        platform: 'wecom',
+        audience: 'member',
+        bot_id: 'bot-9',
+        settings: { answer_mode: 'numbers', target: 'expert:ex1' },
+      }),
+    );
+  });
+
+  it('个人助理标签：开关允不允许员工接，列出全空间谁接了（显示成员姓名），能停用、移除', async () => {
+    const A = '/api/workspaces/default/assistant';
+    const bot = {
+      id: 'bot-9',
+      label: '韩梅梅的助理',
+      platform: 'lark',
+      app_id: 'cli_9',
+      enabled: true,
+      user_id: 'u9',
+      created_at: Date.parse('2026-12-09T08:00:00Z'),
+      state: 'failed',
+      error: '凭据不对',
+      avatar: null,
+    };
+    const calls = routeFetch({
+      [`GET ${B}`]: jsonResponse({ items: [] }),
+      [`GET ${B}/answer-modes`]: jsonResponse({ items: MODES }),
+      [`GET ${A}`]: jsonResponse({
+        enabled: false,
+        bots: [
+          bot,
+          { ...bot, id: 'bot-8', label: '李雷的助理', app_id: 'cli_8', state: 'running', bound: false },
+        ],
+      }),
+      [`PUT ${A}/settings`]: jsonResponse({ enabled: true }),
+      [`PATCH ${A}/bots/bot-9`]: jsonResponse({ ...bot, enabled: false, state: 'stopped' }),
+      [`DELETE ${A}/bots/bot-9`]: new Response(null, { status: 204 }),
+      'GET /api/workspaces/default/members': jsonResponse([
+        {
+          user_id: 'u9',
+          role: 'editor',
+          name: '韩梅梅',
+          email: 'han@corp.cn',
+          kind: 'person',
+          origin: 'manual',
+        },
+      ]),
+    });
+    renderWithApp(<ChannelsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '个人助理' }));
+    const row = (await screen.findByText('韩梅梅的助理')).closest('tr') as HTMLElement;
+    expect(await within(row).findByText('韩梅梅')).toBeInTheDocument();
+    expect(within(row).getByText('出错')).toBeInTheDocument();
+    expect(within(row).getByText('凭据不对')).toBeInTheDocument();
+    // 填已有应用凭据接的、主人还没发绑定码认领的
+    const pending = screen.getByText('李雷的助理').closest('tr') as HTMLElement;
+    expect(within(pending).getByText('待绑定')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('switch', { name: '允许员工把个人助理接进 IM' }));
+    await waitFor(() => expect(calls.find('PUT', `${A}/settings`)[0]?.body).toEqual({ enabled: true }));
+    await userEvent.click(within(row).getByRole('button', { name: '停用' }));
+    await waitFor(() => expect(calls.find('PATCH', `${A}/bots/bot-9`)[0]?.body).toEqual({ enabled: false }));
+    await userEvent.click(within(row).getByRole('button', { name: '移除' }));
+    const pop = await screen.findByRole('alertdialog', { name: /移除「韩梅梅的助理」/ });
+    await userEvent.click(within(pop).getByRole('button', { name: '移除' }));
+    await waitFor(() => expect(calls.find('DELETE', `${A}/bots/bot-9`)).toHaveLength(1));
   });
 });

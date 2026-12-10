@@ -57,6 +57,7 @@ TIER_USE, TIER_EDIT, TIER_OWNER = "use", "edit", "owner"
 TIERS = (TIER_USE, TIER_EDIT, TIER_OWNER)
 SCOPE_WORKSPACE, SCOPE_PERSONAL = "workspace", "personal"
 MAX_BLOCKED = 200
+MAX_REJECT_REASON = 500  # 同技能提交「不通过」的原因上限
 RESERVED_NAMES = frozenset(plugin.key for plugin in CATALOG)  # 预置插件的键，上传的插件不能用
 
 
@@ -139,6 +140,7 @@ class Installed:
     grants: tuple[dict, ...] = ()
     blocked: bool = False
     submitted: bool = False  # 个人插件：本人已经提交给管理员、等管理员转成空间插件
+    rejection: str = ""  # 个人插件：管理员退回了最近一次提交，这是原因；没退回为空
     updated_by: str | None = None
     title: str = ""  # 作者写的标题（插件页卡片上显示它，没有显示包名）
     components: tuple[dict, ...] = ()  # 组件清单（archive.Component）；说明文档太长，单独取（detail）
@@ -166,6 +168,7 @@ class Mine:
     locked: bool  # 管理员定了默认启用，自己不能关
     blocked: bool  # 包名在禁用清单里：开着也不生效
     submitted: bool = False  # 自己装的：已经提交给管理员
+    rejection: str = ""  # 自己装的：管理员退回了最近一次提交，这是原因；没退回为空
     title: str = ""
     components: tuple[dict, ...] = ()
     tools: tuple[str, ...] = ()  # 试装时看到它新增的工具
@@ -193,7 +196,8 @@ def _view(row: PluginInstallation, *, blocked: frozenset[str] = frozenset(),
                      tools=tuple(row.tool_names), status=row.status, reason=row.status_reason,
                      size=row.archive_bytes, narrowed=row.narrowed, grants=grants,
                      blocked=bool(row.owner_user_id) and row.plugin in blocked,
-                     submitted=row.submitted_at is not None, updated_by=row.updated_by, title=row.title,
+                     submitted=row.submitted_at is not None, rejection=row.reject_reason or "",
+                     updated_by=row.updated_by, title=row.title,
                      components=tuple(row.components or ()), ui=tuple(row.ui or ()),
                      app_only_tools=tuple(row.app_only_tools or ()), official_client=row.official_client,
                      update=_update_of(row))
@@ -206,6 +210,10 @@ def _update_of(row: PluginInstallation) -> dict | None:
         return None
     return {"version": str(pending.get("version") or ""), "status": str(pending.get("status") or ""),
             "reason": str(pending.get("status_reason") or "")}
+
+
+# 再提交或被转成空间插件时，清掉上次退回的记录
+_NOT_REJECTED: dict[str, Any] = {"rejected_at": None, "reject_reason": ""}
 
 
 def _shared(row: PluginInstallation) -> bool:
@@ -618,7 +626,7 @@ class UploadService:
                     capabilities=tuple(row.capabilities), status=row.status, reason=row.status_reason,
                     enabled=locked or switches.get(row.plugin, False), locked=locked,
                     blocked=bool(row.owner_user_id) and (row.plugin in settings.blocked or not settings.allow_personal),
-                    submitted=row.submitted_at is not None, title=row.title,
+                    submitted=row.submitted_at is not None, rejection=row.reject_reason or "", title=row.title,
                     components=tuple(row.components or ()), tools=tuple(row.tool_names), ui=tuple(row.ui or ()),
                     official_client=row.official_client, update=_update_of(row))
 
@@ -654,14 +662,50 @@ class UploadService:
     # ---- 提交给管理员：个人插件 → 空间插件 ----
 
     async def submit(self, actor: str, workspace_id: str, plugin_id: str) -> Mine:
-        """本人把自己装的插件提交给空间管理员。管理员在「成员安装的」里看到，决定要不要转成空间插件。"""
+        """本人把自己装的插件提交给空间管理员。管理员在「成员安装的」里看到，决定转成空间插件还是退回。
+        被退回过的改好了再提交，上次退回的原因清掉。"""
         self._require_member(actor, workspace_id)
         row = await self._row(workspace_id, plugin_id)
         if row.owner_user_id != actor:
             raise NotFound()
-        await self._write(workspace_id, plugin_id, {"submitted_at": func.now()})
+        await self._write(workspace_id, plugin_id, {"submitted_at": func.now(), **_NOT_REJECTED})
         fresh = await self._row(workspace_id, plugin_id)
         return self._mine(fresh, await self._switches(workspace_id, actor), await self.settings(workspace_id))
+
+    async def withdraw(self, actor: str, workspace_id: str, plugin_id: str) -> Mine:
+        """本人撤回还在等管理员处理的提交。"""
+        self._require_member(actor, workspace_id)
+        row = await self._close_submission(workspace_id, plugin_id, {}, owner=actor)
+        return self._mine(row, await self._switches(workspace_id, actor), await self.settings(workspace_id))
+
+    async def reject(self, actor: str, workspace_id: str, plugin_id: str, reason: str) -> Installed:
+        """管理员退回成员提交的个人插件，要写原因（本人在插件页看得到）。插件仍留给他自己用，改好了可以再提交。"""
+        self._require_admin(actor, workspace_id)
+        reason = (reason or "").strip()
+        if not reason or len(reason) > MAX_REJECT_REASON:
+            raise Invalid(f"请写退回的原因，最多 {MAX_REJECT_REASON} 个字")
+        row = await self._close_submission(workspace_id, plugin_id,
+                                           {"rejected_at": func.now(), "reject_reason": reason})
+        return _view(row, blocked=frozenset((await self.settings(workspace_id)).blocked))
+
+    async def _close_submission(self, workspace_id: str, plugin_id: str, changes: dict[str, Any], *,
+                                owner: str | None = None) -> PluginInstallation:
+        """收掉一份还在等的提交（本人撤回、管理员退回）。锁住这一行再看它还在不在等：本人撤回和管理员退回同时点时，
+        后到的那个说「没有在等的提交」，不会把撤回记成退回或反过来。owner 给了就只认他自己装的，别人的当作不存在。"""
+        with in_workspace(workspace_id):
+            async with self._sessions.begin() as session:
+                row = await session.scalar(select(PluginInstallation).where(
+                    PluginInstallation.workspace_id == workspace_id, PluginInstallation.id == plugin_id,
+                    PluginInstallation.source == SOURCE_UPLOAD).with_for_update())
+                if row is None or (owner is not None and row.owner_user_id != owner):
+                    raise NotFound()
+                if not row.owner_user_id:
+                    raise Invalid("只有成员提交的个人插件能退回")
+                if row.submitted_at is None:
+                    raise Invalid("这个插件没有在等管理员处理的提交")
+                for key, value in {"submitted_at": None, **changes}.items():
+                    setattr(row, key, value)
+        return await self._row(workspace_id, plugin_id)
 
     async def adopt(self, actor: str, workspace_id: str, plugin_id: str) -> Installed:
         """管理员把成员的个人插件转成空间插件（同一份压缩包；管理员自己在桌面端造的也一样，不用先提交）：新转的默认启用
@@ -684,7 +728,7 @@ class UploadService:
         trialed = row if row.trialed_digest and row.trialed_digest == row.archive_digest else None
         targets = list(existing.targets) if existing is not None else list(TARGETS)
         adopted = await self._save(actor, workspace_id, "", inspected, targets, checked=trialed, mode=MODE_ON)
-        await self._write(workspace_id, plugin_id, {"submitted_at": None})
+        await self._write(workspace_id, plugin_id, {"submitted_at": None, **_NOT_REJECTED})
         return adopted
 
     # ---- 给宿主 ----

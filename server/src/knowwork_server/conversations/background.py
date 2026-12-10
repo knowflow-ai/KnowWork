@@ -7,7 +7,8 @@
 令牌：worker 用部署主密钥按用途派生的子密钥签短期令牌（受众 background，带工作空间），这里核对受众、签名、
 过期与空间。内部端口本来只给宿主和 worker 连，令牌是第二道。
 
-- POST /internal/background/conversations                        建会话，body {user_id, title}
+- POST /internal/background/conversations                        建会话，body {user_id, title, preset?}（preset 是会话预设，
+                                                                  同公开端口建对话：只给某类对话的工具跟着它走）
 - POST /internal/background/conversations/{id}/messages          发一轮，body {user_id, text, answer_mode}
 - GET  /internal/background/conversations/{id}?user_id=          最近一轮：status（running / completed / cancelled /
                                                                   failed，还没开始是 pending）、asking（在等用户回答）、answer
@@ -24,13 +25,13 @@ from typing import Annotated
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..access.rls import set_workspace
 from ..db.base import in_workspace
-from ..kernel.contract import ANSWER_MODE_PATTERN, KernelError, TurnInput
+from ..kernel.contract import ANSWER_MODE_PATTERN, PRESET_PATTERN, KernelError, TurnInput
 from ..kernel.tokens import TokenError, TokenSigner, derive_key
 from .answer_modes import AnswerModeUnavailable, UnknownAnswerMode
 from .events_v1 import assistant_text
@@ -46,6 +47,7 @@ PENDING = "pending"
 ANSWER_EVENTS = 500  # 找回答时往回看的事件条数
 ID_PATTERN = r"^[A-Za-z0-9_\-]{1,64}$"
 CONVERSATION_ID = re.compile(ID_PATTERN)
+PRESET = re.compile(PRESET_PATTERN)
 ID = Annotated[str, Path(pattern=ID_PATTERN)]
 UserId = Annotated[str, Field(min_length=1, max_length=64)]
 MemberCheck = Callable[[str, str], bool]  # (用户, 空间) → 是不是空间成员
@@ -58,6 +60,14 @@ def background_signer(master_key: str) -> TokenSigner:
 class CreateBody(BaseModel):
     user_id: UserId
     title: str = Field(default="", max_length=200)
+    preset: str = ""  # 会话预设，空的是没有
+
+    @field_validator("preset")
+    @classmethod
+    def _preset(cls, value: str) -> str:
+        if value and not PRESET.fullmatch(value):
+            raise ValueError("会话预设不合规")
+        return value
 
 
 class SendBody(BaseModel):
@@ -114,7 +124,7 @@ def build_background_router(service: ConversationService, signer: TokenSigner, s
         require_member(body.user_id, workspace_id)
         with in_workspace(workspace_id):
             conversation = await service.create(workspace_id=workspace_id, user_id=body.user_id, title=body.title,
-                                                background=True)
+                                                background=True, preset=body.preset)
         return {"id": conversation.id}
 
     @router.post("/{conversation_id}/messages")
@@ -161,16 +171,20 @@ class LocalBackground:
         self._service, self._member = service, member
 
     async def create(self, workspace_id: str, user_id: str, *, title: str = "",
-                     conversation_id: str | None = None, background: bool = True) -> str:
-        """background 为真时对话不进本人的「最近」和搜索（同内部端口），为假时照常进（例如他从专家页开的对话）。"""
+                     conversation_id: str | None = None, background: bool = True, preset: str = "") -> str:
+        """background 为真时对话不进本人的「最近」和搜索（同内部端口），为假时照常进（例如他从专家页开的对话）。
+        preset 是会话预设（同内部端口）。"""
         if not self._member(user_id, workspace_id):
             raise BackgroundTurnError("这个人不是这个空间的成员", status=403)
         if conversation_id is not None and not CONVERSATION_ID.fullmatch(conversation_id):
             raise BackgroundTurnError(f"对话 id 不合规：{conversation_id}", status=422)
+        if preset and not PRESET.fullmatch(preset):
+            raise BackgroundTurnError(f"会话预设不合规：{preset}", status=422)
         with in_workspace(workspace_id):
             try:
                 conversation = await self._service.create(workspace_id=workspace_id, user_id=user_id, title=title,
-                                                          background=background, conversation_id=conversation_id)
+                                                          background=background, conversation_id=conversation_id,
+                                                          preset=preset)
             except ConversationExists as error:
                 raise BackgroundTurnError(f"已经有这个对话：{conversation_id}", status=409) from error
             except (KernelError, httpx.HTTPError, OSError) as error:  # 宿主开不了会话：对话已经撤掉
@@ -219,8 +233,9 @@ class BackgroundTurns:
         self._base = f"{base_url.rstrip('/')}/internal/background/conversations"
         self._signer, self._http = signer, http
 
-    async def create(self, workspace_id: str, user_id: str, *, title: str = "") -> str:
-        body = await self._call("POST", "", workspace_id, json={"user_id": user_id, "title": title})
+    async def create(self, workspace_id: str, user_id: str, *, title: str = "", preset: str = "") -> str:
+        body = await self._call("POST", "", workspace_id,
+                                json={"user_id": user_id, "title": title, **({"preset": preset} if preset else {})})
         return str(body["id"])
 
     async def send(self, workspace_id: str, user_id: str, conversation_id: str, text: str, *,

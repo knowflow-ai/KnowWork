@@ -1,6 +1,6 @@
 """会话侧的运行配置：每轮开始时重算，并记住会话当前绑定的版本。
 
-ConversationService 只依赖这里的三个方法；会话对象只需有 id、workspace_id、user_id。
+ConversationService 只依赖这里的三个方法；会话对象只需有 id、workspace_id、user_id、preset。
 """
 
 import logging
@@ -19,6 +19,7 @@ class ConversationLike(Protocol):
     id: str
     workspace_id: str
     user_id: str
+    preset: str
 
 
 class ConversationProfiles:
@@ -28,7 +29,7 @@ class ConversationProfiles:
 
     async def compile(self, conversation: ConversationLike, selection: TurnSelection = NO_SELECTION) -> RuntimeProfile:
         return await self._compiler.compile(workspace_id=conversation.workspace_id, user_id=conversation.user_id,
-                                            session_id=conversation.id, selection=selection)
+                                            session_id=conversation.id, selection=selection, preset=conversation.preset)
 
     async def bound_version(self, conversation: ConversationLike) -> str | None:
         return await self._bindings.version_of(conversation.workspace_id, conversation.id)

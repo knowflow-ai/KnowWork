@@ -442,3 +442,28 @@ async def test_after_a_business_service_restart_the_next_turn_hands_the_host_fre
     assert len(kernel.tool_rotations) == 3, "发消息前也一样"
     assert tools.tracked() == {conversation.id}
     await pump.close()
+
+
+async def test_the_conversation_tool_token_follows_its_session_preset():
+    """对话打开时签的工具令牌带上这段对话的会话预设：只给某几种预设的工具（ToolSpec.presets）按它筛，
+    没有预设的对话（空字符串）按没有算。"""
+    from types import SimpleNamespace
+
+    from knowwork_server.app import _session_credentials
+
+    asked: list[str | None] = []
+
+    async def issue_session_token(workspace_id, session_id, *, user_id, preset=None):
+        asked.append(preset)
+        return "token"
+
+    tools = SimpleNamespace(issue_session_token=issue_session_token)
+    skills = SimpleNamespace(delivery=SimpleNamespace(issuer=lambda: None))
+    access = SimpleNamespace(engine=SimpleNamespace(healthy=True), check=lambda *args: True)
+    settings = SimpleNamespace(tool_token_ttl_seconds=600, tool_token_call_timeout_seconds=5,
+                               tool_token_renew_concurrency=2)
+    credentials, _ = _session_credentials(FakeKernel(), tools, skills, access, settings)
+    for preset in ("kw-model", ""):
+        await credentials.token_for(Conversation(id=f"c_{preset or 'plain'}", workspace_id="ws1", user_id="u1",
+                                                 preset=preset))
+    assert asked == ["kw-model", None]

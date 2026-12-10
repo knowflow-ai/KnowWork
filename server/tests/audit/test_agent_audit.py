@@ -7,8 +7,10 @@ import pytest
 from knowwork_server.audit.agent import tool_audit_hook
 from knowwork_server.db.base import make_workspace_sessionmaker
 from knowwork_server.tools import build_tool_service
-from knowwork_server.tools.registry import KW_NOW, BuiltinTool, StaticToolRegistry, ToolFailure, ToolSpec
+from knowwork_server.tools.registry import BuiltinTool, StaticToolRegistry, ToolFailure, ToolSpec
 from knowwork_server.tools.service import ExecuteRequest, ToolAccessError
+
+from ..tool_samples import KW_NOW
 
 pytestmark = pytest.mark.anyio
 SCHEMA = {"type": "object", "properties": {"q": {"type": "string"}}, "required": ["q"], "additionalProperties": False}

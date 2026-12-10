@@ -12,7 +12,7 @@ from .errors import PackageInvalid, SkillConflict
 from .manifest import SkillManifest
 
 # 默认的基础工具：DSH 官方内置工具与业务服务的通用工具。主线可以按部署再追加。
-DEFAULT_BASIC_TOOLS: frozenset[str] = frozenset({"skill", "subagent", "kw_now"})
+DEFAULT_BASIC_TOOLS: frozenset[str] = frozenset({"skill", "subagent"})
 
 
 def specialized_tools(manifest: SkillManifest, basic_tools: frozenset[str]) -> tuple[str, ...]:

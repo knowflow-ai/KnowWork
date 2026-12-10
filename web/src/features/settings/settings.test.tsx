@@ -36,6 +36,28 @@ function api(extra = {}) {
   });
 }
 
+const BOT = {
+  id: 'bot-1',
+  label: '李雷的助理',
+  platform: 'lark',
+  app_id: 'cli_1',
+  enabled: true,
+  user_id: 'u1',
+  created_at: Date.parse('2026-12-09T08:00:00Z'),
+  state: 'running',
+  error: null,
+  avatar: null,
+};
+const SCAN = {
+  id: 'p1',
+  url: 'https://open.feishu.cn/page/x',
+  code: 'ABCD',
+  bot_id: null,
+  error: null,
+  error_code: null,
+};
+const MINE = '/api/workspaces/default/me/assistant';
+
 describe('SettingsPage', () => {
   it('账号页显示姓名与邮箱', async () => {
     api();
@@ -219,5 +241,135 @@ describe('SettingsPage', () => {
     const now = new Date('2026-10-19T00:00:00Z');
     expect(expiryFrom(0, now)).toBeNull();
     expect(expiryFrom(30, now)).toBe('2026-11-18T00:00:00.000Z');
+  });
+
+  it('个人助理：空间没开放、自己也没接过时没有这个标签', async () => {
+    api({ [`GET ${MINE}`]: jsonResponse({ enabled: false, bots: [] }) });
+    renderWithApp(<SettingsPage />);
+    expect(await screen.findByText('li@corp.cn')).toBeInTheDocument();
+    expect(screen.queryByRole('tab', { name: '个人助理' })).not.toBeInTheDocument();
+  });
+
+  it('个人助理：扫码接到飞书，建好后自动检查配置；列表能停用、移除', async () => {
+    let polled = 0;
+    const calls = api({
+      [`GET ${MINE}`]: jsonResponse({ enabled: true, bots: [BOT] }),
+      [`POST ${MINE}/provisions`]: jsonResponse({ ...SCAN, state: 'waiting' }, 201),
+      [`GET ${MINE}/provisions/p1`]: () => {
+        polled += 1;
+        // 第一次还在等扫码，之后建好了
+        return polled === 1
+          ? jsonResponse({ ...SCAN, state: 'waiting' })
+          : jsonResponse({ ...SCAN, state: 'done', bot_id: 'bot-1' });
+      },
+      [`DELETE ${MINE}/provisions/p1`]: new Response(null, { status: 204 }),
+      [`GET ${MINE}/bots/bot-1/check`]: jsonResponse({
+        state: 'incomplete',
+        issues: [{ code: 'scopes', message: '发布的版本里缺这些权限', items: ['im:chat:read'], url: null }],
+        reason: '',
+        retry: false,
+      }),
+      [`PATCH ${MINE}/bots/bot-1`]: jsonResponse({ ...BOT, enabled: false, state: 'stopped' }),
+      [`DELETE ${MINE}/bots/bot-1`]: new Response(null, { status: 204 }),
+    });
+    renderWithApp(<SettingsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '个人助理' }));
+    const row = (await screen.findByText('李雷的助理')).closest('tr') as HTMLElement;
+    expect(within(row).getByText('在线')).toBeInTheDocument();
+    expect(within(row).getByText('cli_1')).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: /接到飞书/ }));
+    const dialog = await screen.findByRole('dialog', { name: '接到飞书' });
+    await userEvent.click(within(dialog).getByRole('button', { name: '开始扫码' }));
+    expect(calls.find('POST', `${MINE}/provisions`)[0]?.body).toEqual({ label: '李雷的助理' });
+    expect(await within(dialog).findByText('验证码 ABCD')).toBeInTheDocument();
+    expect(
+      await within(dialog).findByText('已接好，去飞书里给它发一句话试试', {}, { timeout: 5000 }),
+    ).toBeInTheDocument();
+    expect(polled).toBeGreaterThan(1);
+    expect(await within(dialog).findByText('发布的版本里缺这些权限')).toBeInTheDocument();
+    expect(within(dialog).getByRole('link', { name: '开发者后台' })).toHaveAttribute(
+      'href',
+      'https://open.feishu.cn/app/cli_1/version',
+    );
+    await userEvent.click(within(dialog).getByRole('button', { name: '完成' }));
+
+    await userEvent.click(within(row).getByRole('button', { name: '停用' }));
+    await waitFor(() =>
+      expect(calls.find('PATCH', `${MINE}/bots/bot-1`)[0]?.body).toEqual({ enabled: false }),
+    );
+    await userEvent.click(within(row).getByRole('button', { name: '移除' }));
+    const pop = await screen.findByRole('alertdialog', { name: /移除「李雷的助理」/ });
+    await userEvent.click(within(pop).getByRole('button', { name: '移除' }));
+    await waitFor(() => expect(calls.find('DELETE', `${MINE}/bots/bot-1`)).toHaveLength(1));
+  });
+
+  it('个人助理：填已有应用的凭据接入，先给绑定码，在飞书里认领后显示已绑定', async () => {
+    const EXISTING = { ...BOT, id: 'bot-9', app_id: 'cli_9', bound: false };
+    let stage: 'none' | 'unbound' | 'bound' = 'none';
+    const calls = api({
+      [`GET ${MINE}`]: () =>
+        jsonResponse({
+          enabled: true,
+          bots: stage === 'none' ? [] : [{ ...EXISTING, bound: stage === 'bound' }],
+        }),
+      [`POST ${MINE}/bots`]: () => {
+        stage = 'unbound';
+        return jsonResponse(
+          { bot: EXISTING, binding: { code: '012345', expires_at: Date.now() + 600_000 } },
+          201,
+        );
+      },
+      [`GET ${MINE}/bots/bot-9/check`]: jsonResponse({
+        state: 'ready',
+        issues: [],
+        reason: '',
+        retry: false,
+      }),
+    });
+    renderWithApp(<SettingsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '个人助理' }));
+    await userEvent.click(await screen.findByRole('button', { name: /接到飞书/ }));
+    const dialog = await screen.findByRole('dialog', { name: '接到飞书' });
+    await userEvent.click(within(dialog).getByRole('radio', { name: '填已有应用的凭据' }));
+    await userEvent.type(within(dialog).getByLabelText('App ID'), ' cli_9 ');
+    await userEvent.type(within(dialog).getByLabelText('App Secret'), 's3cret');
+    await userEvent.click(within(dialog).getByRole('button', { name: '接入' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${MINE}/bots`)[0]?.body).toEqual({
+        label: '李雷的助理',
+        app_id: 'cli_9',
+        app_secret: 's3cret',
+      }),
+    );
+    expect(await within(dialog).findByLabelText('绑定码')).toHaveTextContent('012345');
+    stage = 'bound';
+    expect(await within(dialog).findByText(/已绑定好了/, {}, { timeout: 5000 })).toBeInTheDocument();
+    expect(within(dialog).queryByLabelText('绑定码')).not.toBeInTheDocument();
+  });
+
+  it('个人助理：待绑定的那一行能重新生成绑定码', async () => {
+    const calls = api({
+      [`GET ${MINE}`]: jsonResponse({ enabled: true, bots: [{ ...BOT, bound: false }] }),
+      [`POST ${MINE}/bots/bot-1/binding`]: jsonResponse(
+        { code: '654321', expires_at: Date.now() + 600_000 },
+        201,
+      ),
+      [`GET ${MINE}/bots/bot-1/check`]: jsonResponse({
+        state: 'ready',
+        issues: [],
+        reason: '',
+        retry: false,
+      }),
+    });
+    renderWithApp(<SettingsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '个人助理' }));
+    const row = (await screen.findByText('李雷的助理')).closest('tr') as HTMLElement;
+    expect(within(row).getByText(/待绑定/)).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: '绑定' }));
+    const dialog = await screen.findByRole('dialog', { name: '绑定「李雷的助理」' });
+    await userEvent.click(within(dialog).getByRole('button', { name: '生成绑定码' }));
+    expect(await within(dialog).findByLabelText('绑定码')).toHaveTextContent('654321');
+    expect(calls.find('POST', `${MINE}/bots/bot-1/binding`)).toHaveLength(1);
   });
 });

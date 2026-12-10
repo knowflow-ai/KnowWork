@@ -27,10 +27,11 @@ from knowwork_server.knowledge.tools import (
     knowledge_tools,
 )
 from knowwork_server.tools.receipts import ReceiptStore
-from knowwork_server.tools.registry import KW_NOW, StaticToolRegistry, ToolContext, ToolFailure
+from knowwork_server.tools.registry import StaticToolRegistry, ToolContext, ToolFailure
 from knowwork_server.tools.service import ExecuteRequest, ToolService
 from knowwork_server.tools.tokens import ToolTokenSigner
 
+from ..tool_samples import KW_NOW
 from .conftest import MASTER, flat
 from .knowflow_stub import SERVICE_KEY
 

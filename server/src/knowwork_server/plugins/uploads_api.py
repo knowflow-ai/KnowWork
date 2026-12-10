@@ -6,6 +6,7 @@
 - PUT    /api/workspaces/{ws}/plugins/uploads/{id}     改档、适用于、给谁用
 - DELETE /api/workspaces/{ws}/plugins/uploads/{id}     删除
 - POST   /api/workspaces/{ws}/plugins/uploads/{id}/adopt  把成员的个人插件转成空间插件
+- POST   /api/workspaces/{ws}/plugins/uploads/{id}/reject 退回成员提交的个人插件（要写原因）
 - GET    /api/workspaces/{ws}/plugins/uploads/{id}/detail 说明文档（插件详情里看）
 - PUT    /api/workspaces/{ws}/plugins/settings         管控开关：允许成员安装个人插件、禁用清单
 
@@ -14,6 +15,7 @@
 - POST   /api/workspaces/{ws}/me/plugins/uploads               上传一个个人插件
 - PUT    /api/workspaces/{ws}/me/plugins/uploads/{id}          开或关
 - POST   /api/workspaces/{ws}/me/plugins/uploads/{id}/submit   把我装的提交给管理员
+- POST   /api/workspaces/{ws}/me/plugins/uploads/{id}/withdraw 撤回还没处理的提交
 - GET    /api/workspaces/{ws}/me/plugins/uploads/{id}/detail   说明文档（插件详情里看）
 - DELETE /api/workspaces/{ws}/me/plugins/uploads/{id}          删除我自己装的
 - GET    /api/workspaces/{ws}/me/plugins/uploads/{id}/archive  下载压缩包（桌面端同步用）
@@ -33,7 +35,7 @@ from ..auth.principal import Principal
 from .archive import MAX_ARCHIVE_BYTES
 from .models import TARGET_DEVICE
 from .service import Forbidden, Invalid
-from .uploads import SCOPE_PERSONAL, SCOPE_WORKSPACE, NotFound, PluginSettings, UploadService
+from .uploads import MAX_REJECT_REASON, SCOPE_PERSONAL, SCOPE_WORKSPACE, NotFound, PluginSettings, UploadService
 
 IdPath = Annotated[str, Path(pattern=r"^[A-Za-z0-9_.\-]{1,64}$")]
 PluginId = Annotated[str, Path(pattern=r"^pi_[0-9a-f]{32}$")]
@@ -72,6 +74,13 @@ class SwitchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+
+
+class RejectBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # 去掉首尾空白后的长度由服务层判（同技能提交的不通过原因），这里只挡明显超长的请求体
+    reason: str = Field(max_length=MAX_REJECT_REASON * 2)
 
 
 async def _read_archive(request: Request) -> bytes:
@@ -148,8 +157,14 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
     @router.post("/uploads/{plugin_id}/adopt", status_code=201)
     async def adopt_member_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> dict:
         """把成员的个人插件转成空间插件
-        用同一份压缩包建一个空间插件，转完默认关闭，再定档和给谁用。"""
+        用同一份压缩包建一个空间插件，转完默认启用、给全体成员，之后可以再改档和给谁用。空间里已有同名的是升级。"""
         return asdict(await _call(service.adopt(who.user_id, workspace_id, plugin_id), denied))
+
+    @router.post("/uploads/{plugin_id}/reject")
+    async def reject_member_plugin(workspace_id: IdPath, plugin_id: PluginId, body: RejectBody, who: Who) -> dict:
+        """退回成员提交的个人插件
+        只能退回还在等处理的提交，要写原因，提交人在插件页看得到。插件仍留给他自己用，改好了可以再提交。"""
+        return asdict(await _call(service.reject(who.user_id, workspace_id, plugin_id, body.reason), denied))
 
     @router.get("/uploads/{plugin_id}/detail")
     async def workspace_plugin_detail(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> dict:
@@ -208,8 +223,14 @@ def build_my_uploads_router(service: UploadService,
     @router.post("/uploads/{plugin_id}/submit")
     async def submit_my_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> dict:
         """把我装的插件提交给管理员
-        管理员看到后可以把它转成空间插件、授权给别人。"""
+        管理员看到后可以把它转成空间插件、授权给别人，或者退回并写明原因。"""
         return asdict(await _call(service.submit(who.user_id, workspace_id, plugin_id), denied))
+
+    @router.post("/uploads/{plugin_id}/withdraw")
+    async def withdraw_my_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> dict:
+        """撤回我提交的插件
+        只能撤回管理员还没处理的提交。"""
+        return asdict(await _call(service.withdraw(who.user_id, workspace_id, plugin_id), denied))
 
     @router.delete("/uploads/{plugin_id}", status_code=204)
     async def delete_my_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> Response:

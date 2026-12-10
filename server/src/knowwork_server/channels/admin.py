@@ -11,8 +11,9 @@
 
 认人（audience = member）：私聊按提问人本人回答，要选一个同平台的组织来源（people.py）；选的资料只管群聊，可以不选。
 
-挂对象（只有网页渠道，settings.target，channels/targets.py）：回答方式存对象的，资料不在渠道上选，渠道账号的授权跟着对象能查的
-资料走；对象改了、删了时（扩展经 ChannelTargets.changed 通知）重新同步，删了的授权收回、入口关掉（web.py 读不到对象就当关了）。
+挂对象（网页嵌入和 IM 机器人都能挂，一个渠道挂一个，settings.target，channels/targets.py）：回答方式存对象的，资料不在渠道上选，
+渠道账号的授权跟着对象能查的资料走；对象改了、删了时（扩展经 ChannelTargets.changed 通知）重新同步，删了的授权收回、入口关掉
+（web.py、service.py 读不到对象就当关了）。
 
 网页渠道（platform = web，channels/web.py）：没有机器人与 Secret；建的时候生成发布令牌（嵌入地址里那串），
 改配置时沿用，可以单独重置（重置后旧的嵌入代码与已经打开的嵌入页一起失效）。公开配置（允许嵌入的网站、外观、开场白、
@@ -33,6 +34,8 @@ from ..identity.im_identities import ImIdentities
 from ..knowledge.crypto import mask
 from .models import Channel
 from .people import MEMBER, PLATFORM_LABELS, PUBLIC
+from .readiness import Readiness, check_feishu, from_status
+from .registrations import FeishuRegistrations, Registration, RegistrationError
 from .settings import ChannelSettings, WebOptions, read_settings, read_web_options
 from .store import WEB, ChannelStore, SessionRow
 from .supervisor import ChannelSecrets, ChannelSupervisor
@@ -96,6 +99,7 @@ class ChannelInput:
     settings: ChannelSettings
     audience: str = PUBLIC
     web: WebOptions | None = None  # 网页渠道的公开配置
+    registration: str | None = None  # 飞书扫码建的应用（registrations.py）：代替 bot_id 与 secret，只在新建时用
 
 
 @dataclass(frozen=True)
@@ -121,7 +125,7 @@ class ChannelView:
 
 @dataclass(frozen=True)
 class TargetOption:
-    """配网页渠道时能挂的对象。"""
+    """配渠道时能挂的对象。"""
 
     ref: str
     label: str  # 哪一类，例如「专家」
@@ -170,7 +174,8 @@ class IdentitySourceView:
 class ChannelAdmin:
     def __init__(self, store: ChannelStore, secrets: ChannelSecrets, supervisor: ChannelSupervisor,
                  access: Access, accounts: Accounts, identities: ImIdentities | None = None,
-                 modes: AnswerModes | None = None, targets: ChannelTargets | None = None) -> None:
+                 modes: AnswerModes | None = None, targets: ChannelTargets | None = None,
+                 registrations: FeishuRegistrations | None = None) -> None:
         self._store = store
         self._secrets = secrets
         self._supervisor = supervisor
@@ -180,6 +185,8 @@ class ChannelAdmin:
         self._modes = modes or AnswerModes()
         self._targets = targets or ChannelTargets()
         self._targets.listen(self.target_changed)
+        self._check_feishu = check_feishu  # 测试里换成不连飞书的
+        self.registrations = registrations or FeishuRegistrations()
 
     def _admin(self, actor: str, workspace_id: str) -> None:
         if not self._access.check(actor, workspace_id, WORKSPACE, "edit"):
@@ -193,7 +200,7 @@ class ChannelAdmin:
                 for channel in channels]
 
     async def targets(self, actor: str, workspace_id: str) -> list[TargetOption]:
-        """网页渠道能挂的对象（扩展登记的，例如专家）；没有扩展登记时为空，界面上不出这一项。"""
+        """渠道能挂的对象（扩展登记的，例如专家）；没有扩展登记时为空，界面上不出这一项。"""
         self._admin(actor, workspace_id)
         return [TargetOption(ref=target.ref, label=self._targets.label(target.kind) or target.kind, name=target.name,
                              answer_mode=target.answer_mode)
@@ -201,6 +208,7 @@ class ChannelAdmin:
 
     async def create(self, actor: str, workspace_id: str, data: ChannelInput) -> ChannelView:
         self._admin(actor, workspace_id)
+        data = self._registered(actor, workspace_id, data)
         web = data.platform == WEB
         if not web and not data.secret:
             raise Invalid("请填写 Secret")
@@ -221,7 +229,36 @@ class ChannelAdmin:
             sealed = self._secrets.seal(workspace_id, channel.id, {"secret": data.secret})
             channel = await self._store.save(workspace_id, channel.id, secret=sealed)
         await self._supervisor.reload(workspace_id, channel.id)
+        if data.registration:
+            self.registrations.cancel(workspace_id, actor, data.registration)  # 用过了
         return await self._one(workspace_id, channel.id)
+
+    def _registered(self, actor: str, workspace_id: str, data: ChannelInput) -> ChannelInput:
+        """扫码建的飞书应用：用注册拿到的 App ID 与 Secret（凭据不经过浏览器）。"""
+        if not data.registration:
+            return data
+        if data.platform != "feishu":
+            raise Invalid("只有飞书能扫码创建")
+        try:
+            app_id, secret = self.registrations.credentials(workspace_id, actor, data.registration)
+        except RegistrationError as error:
+            raise Invalid(str(error)) from error
+        return replace(data, bot_id=app_id, secret=secret)
+
+    async def start_registration(self, actor: str, workspace_id: str, name: str) -> Registration:
+        """飞书扫码建应用：开始一次注册，返回扫码页面（registrations.py）。"""
+        self._admin(actor, workspace_id)
+        try:
+            return await self.registrations.start(workspace_id, actor, name.strip())
+        except RegistrationError as error:
+            raise Invalid(str(error)) from error
+
+    def registration(self, actor: str, workspace_id: str, registration_id: str) -> Registration:
+        self._admin(actor, workspace_id)
+        found = self.registrations.get(workspace_id, actor, registration_id)
+        if found is None:
+            raise NotFound()
+        return found
 
     async def update(self, actor: str, workspace_id: str, channel_id: str, data: ChannelInput) -> ChannelView:
         self._admin(actor, workspace_id)
@@ -264,6 +301,17 @@ class ChannelAdmin:
         await self._detach(actor, workspace_id, channel_id)
         await self._store.delete(workspace_id, channel_id)
         await self._supervisor.reload(workspace_id, channel_id)
+
+    async def check(self, actor: str, workspace_id: str, channel_id: str) -> Readiness:
+        """就绪检查（readiness.py）：飞书照官方查应用配置，企业微信、钉钉看连没连上。网页嵌入没有要查的。"""
+        self._admin(actor, workspace_id)
+        channel = await self._found(workspace_id, channel_id)
+        if channel.platform == WEB:
+            raise Invalid("网页嵌入没有要检查的平台配置")
+        if channel.platform == "feishu":
+            app_id = str((channel.public_config or {}).get("bot_id", ""))
+            return await self._check_feishu(app_id, self._secrets.open(channel).get("secret", ""))
+        return from_status(channel, self._supervisor.running(channel_id))
 
     async def sessions(self, actor: str, workspace_id: str, channel_id: str) -> list[SessionView]:
         self._admin(actor, workspace_id)
@@ -332,29 +380,28 @@ class ChannelAdmin:
         return data
 
     async def _with_target(self, workspace_id: str, data: ChannelInput) -> ChannelInput:
-        """挂对象（只有网页渠道）：回答方式存对象的，资料不在渠道上选（授权跟着对象走）。公开访问时访客都用渠道账号查，
-        对象一样渠道管的资料都没选就什么也查不到，不让挂；认证访问按本人权限，可以。"""
-        if data.platform != WEB:
-            raise Invalid("只有网页嵌入能挂专家这类对象")
+        """挂对象：回答方式存对象的，资料不在渠道上选（授权跟着对象走）。公开访问（IM 的不认人）时大家都用渠道账号查，
+        对象一样渠道管的资料都没选就什么也查不到，不让挂；认人（认证访问）按本人权限，可以，IM 的群聊这时只开不了
+        （群聊用渠道账号查，service.py 回一句说明）。"""
         target = await self._targets.get(workspace_id, data.settings.target or "")
         if target is None:
             raise Invalid("挂的对象不在了，请重新选")
         if data.audience == PUBLIC and not self._granted(target):
-            raise Invalid(f"「{target.name}」还没选能查的资料：公开访问时访客都用这个入口自己的身份查，没选就什么也查不到")
+            who = "访客都用这个入口自己的身份查" if data.platform == WEB else "所有人都用机器人自己的身份查"
+            raise Invalid(f"「{target.name}」还没选能查的资料：{who}，没选就什么也查不到")
         return replace(data, settings=data.settings.model_copy(
             update={"answer_mode": target.answer_mode, "bases": [], "resources": []}))
 
     def _granted(self, target: Target) -> list[str]:
         """对象能查的资料里渠道管的那几类（渠道账号的授权同步成这些）。"""
-        managed = self._modes.channel_types()
-        return [item for item in target.resources if item.partition(":")[0] in managed]
+        return target.granted(self._modes.channel_types())
 
     async def target_changed(self, workspace_id: str, ref: str) -> None:
-        """挂的对象改了、删了（扩展经 ChannelTargets.changed 通知）：挂着它的网页渠道按它现在的样子重新同步渠道账号的授权、
-        记下它现在的回答方式；删了的授权全收回（入口由 web.py 关掉）。"""
+        """挂的对象改了、删了（扩展经 ChannelTargets.changed 通知）：挂着它的渠道（网页嵌入、IM 机器人）按它现在的样子
+        重新同步渠道账号的授权、记下它现在的回答方式；删了的授权全收回（入口由 web.py、service.py 关掉）。"""
         with in_workspace(workspace_id):
             channels = [channel for channel in await self._store.of_workspace(workspace_id)
-                        if channel.platform == WEB and read_settings(channel.settings).target == ref]
+                        if read_settings(channel.settings).target == ref]
             if not channels:
                 return
             target = await self._targets.get(workspace_id, ref)

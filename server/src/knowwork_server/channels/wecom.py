@@ -22,7 +22,7 @@ from typing import Any
 
 from aibot import WSClient, WSClientOptions, generate_req_id
 
-from .types import IncomingMessage, MessageHandler, Picture, StatusReporter
+from .types import InboundMedia, IncomingMessage, MessageHandler, Picture, StatusReporter
 
 log = logging.getLogger(__name__)
 
@@ -32,7 +32,7 @@ WECOM_IMAGE_BYTES = 10 * 1024 * 1024
 CHUNK_BYTES = 512 * 1024  # 单个分片（base64 编码前）的上限，同 Node SDK
 UPLOAD_INIT, UPLOAD_CHUNK, UPLOAD_FINISH = ("aibot_upload_media_init", "aibot_upload_media_chunk",
                                             "aibot_upload_media_finish")
-MESSAGE_EVENTS = ("message.text", "message.mixed", "message.voice")
+MESSAGE_EVENTS = ("message.text", "message.mixed", "message.voice", "message.image", "message.file")
 
 
 class _SdkLogger:
@@ -62,6 +62,21 @@ def _text_of(body: dict) -> str:
         return "\n".join(str((item.get("text") or {}).get("content") or "") for item in items
                          if item.get("msgtype") == "text").strip()
     return ""
+
+
+def _media_of(body: dict) -> tuple[InboundMedia, ...]:
+    """消息带的图片、文件：单发的图片或文件，图文混排里的图片。下载地址的内容是加密的，用同一条消息里的 aeskey 解
+    （SDK 的 download_file）；文件名下载时从响应头取。"""
+    kind = body.get("msgtype")
+    if kind in ("image", "file"):
+        found = [(kind, body.get(kind) or {})]
+    elif kind == "mixed":
+        found = [("image", item.get("image") or {}) for item in (body.get("mixed") or {}).get("msg_item") or []
+                 if item.get("msgtype") == "image"]
+    else:
+        found = []
+    return tuple(InboundMedia(kind=media_kind, ref=(str(data["url"]), str(data.get("aeskey") or "")))
+                 for media_kind, data in found if data.get("url"))
 
 
 def strip_mention(text: str, bot_name: str) -> str:
@@ -201,7 +216,15 @@ class WecomConnection:
                                external_id=external_id, chat_type="group" if group else "direct",
                                chat_id=str(body.get("chatid") or "") if group else "",
                                message_id=str(body.get("msgid") or ""), text=text,
-                               display_name=external_id, ids={"userid": external_id}, raw=frame)
+                               display_name=external_id, ids={"userid": external_id}, media=_media_of(body),
+                               raw=frame)
+
+    async def download(self, message: IncomingMessage, media: InboundMedia, *,
+                       limit: int | None = None) -> tuple[bytes, str]:
+        """SDK 下载并解密（整份取回，limit 管不着，靠平台自己的大小上限）。"""
+        url, aes_key = media.ref
+        data, filename = await self.client.download_file(url, aes_key or None)
+        return data, filename or ""
 
     async def reply(self, message: IncomingMessage, text: str) -> None:
         if self.client is None:

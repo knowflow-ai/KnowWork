@@ -87,7 +87,19 @@ async def test_device_hosts_get_the_same_list_the_server_host_is_pushed():
     sync = HostModelSync(catalog, push)
     await sync.push()
     assert models_body(await sync.host_models()) == pushed[0] == {
-        "models": [{"id": "fast", "name": "f", "vision": False}, {"id": "eye", "name": "看图", "vision": True}]}
+        "models": [{"id": "fast", "name": "f", "vision": False, "default": True},
+                   {"id": "eye", "name": "看图", "vision": True}]}
+
+
+def test_hosts_learn_the_context_window_and_output_limit():
+    """管理后台填的上下文长度与最大输出推给宿主（官方按它算余量、满之前先压缩）；没填的不写，宿主用自己的默认值。
+    default 落到的那个标出来，宿主的 default 路由也按它。"""
+    models = (ChatModel("default", "qwen3.8-27b", False, True, context_length=32768, max_output_tokens=8192),
+              ChatModel("ds", "DeepSeek", False, False))
+    assert models_body(host_models_of(models)) == {"models": [
+        {"id": "default", "name": "qwen3.8-27b", "vision": False, "contextWindow": 32768, "maxTokens": 8192,
+         "default": True},
+        {"id": "ds", "name": "DeepSeek", "vision": False}]}
 
 
 async def test_quiet_push_swallows_host_errors():

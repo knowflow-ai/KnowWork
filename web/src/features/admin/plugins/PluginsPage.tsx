@@ -4,10 +4,10 @@
  *   可选：给了的人在插件页（主菜单「插件」）里自己决定开不开。给谁用和空间插件同一套（资源授权的 plugin:<键>，只有使用一档）；
  * - 空间插件：管理员上传的插件包，定启用方式、给谁用、适用于（WorkspacePlugins）；
  * - 成员安装的：成员自己装的个人插件，和管控开关、禁用清单（MemberPlugins）。
- * 改完以后新开的对话和下一次恢复的对话生效。
+ * 改完以后新开的对话和下一次恢复的对话生效。网址里的 tab 指定打开哪一页（同技能页；使用端提醒有待处理时直接打开「成员安装的」）。
  */
 import { useState, type ReactNode } from 'react';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import { Lock, Warning } from '@openai/apps-sdk-ui/components/Icon';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { SegmentedControl } from '@openai/apps-sdk-ui/components/SegmentedControl';
@@ -171,6 +171,7 @@ function LoadProblem({ error }: { readonly error: unknown }) {
 }
 
 export default function PluginsPage() {
+  const [params, setParams] = useSearchParams();
   const uploads = useQuery({
     queryKey: uploadsKey(currentWorkspaceId()),
     queryFn: listWorkspaceUploads,
@@ -221,12 +222,13 @@ export default function PluginsPage() {
       )),
     },
   ];
+  const value = items.find((item) => item.key === params.get('tab'))?.key ?? 'builtin';
   return (
     <AdminPage
       title="插件"
       description="让这个空间里的智能体多出一些能力：随版本预置的、空间自己上传的、成员自己装的。"
     >
-      <Tabs items={items} />
+      <Tabs items={items} value={value} onChange={(tab) => setParams({ tab }, { replace: true })} />
     </AdminPage>
   );
 }

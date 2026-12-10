@@ -9,10 +9,9 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
 from typing import Any, Literal, Protocol
 
-from ..kernel.contract import ANSWER_MODE_PATTERN
+from ..kernel.contract import ANSWER_MODE_PATTERN, PRESET_PATTERN
 
 log = logging.getLogger(__name__)
 
@@ -24,6 +23,7 @@ APPROVALS: frozenset[str] = frozenset({"ask", "never"})
 # 内置 agent、quick；扩展登记的回答方式（conversations/answer_modes.py）也能声明，这里只校验格式
 ANSWER_MODES: frozenset[str] = frozenset({"agent", "quick"})
 ANSWER_MODE = re.compile(ANSWER_MODE_PATTERN)
+PRESET = re.compile(PRESET_PATTERN)
 AGENT_ONLY: frozenset[str] = frozenset({"agent"})
 AGENT_AND_QUICK: frozenset[str] = ANSWER_MODES
 MAX_GUIDANCE = 1000
@@ -74,6 +74,10 @@ class ToolSpec:
       执行时仍按完整的 input_schema 校验：会话中途情况变了，宿主手里那份描述照样能用；
     - needs_sandbox：工具要用服务端的会话沙箱（例如把文件放进工作区）。不在服务端跑的会话（桌面端的本机会话，工作区是
       用户电脑上的文件夹）没有服务端沙箱，签令牌时去掉它（ToolService.issue_session_token 的 sandbox=False）；不交给宿主。
+    - presets：只给带这几种会话预设的对话（对话建的时候定、之后不改，同合同里的 SessionSpec.preset）；空的不限。照官方
+      「一段会话选一种 Agent 预设，能力跟着预设走」：只在某一类对话里用的工具（例如扩展页面右栏那种对话专用的），
+      签令牌时就不给别的对话（ToolService.issue_session_token 的 preset），不靠回答方式在宿主上收窄。回答方式管的是
+      同一段对话里这一轮放不放行，两者都要满足。不交给宿主。
     """
 
     name: str
@@ -85,6 +89,7 @@ class ToolSpec:
     concurrent: bool = False
     answer_modes: frozenset[str] = AGENT_ONLY
     needs_sandbox: bool = False
+    presets: frozenset[str] = frozenset()
     on_demand_server: str | None = None
     tailor: "Tailor | None" = field(default=None, compare=False, repr=False)
 
@@ -99,6 +104,8 @@ class ToolSpec:
             raise ValueError(f"工具 {self.name} 不是只读的，不能声明同时执行")
         if not self.answer_modes or not all(ANSWER_MODE.fullmatch(mode) for mode in self.answer_modes):
             raise ValueError(f"工具 {self.name} 的回答方式不合法")
+        if not all(PRESET.fullmatch(preset) for preset in self.presets):
+            raise ValueError(f"工具 {self.name} 的会话预设不合法")
 
     @property
     def approval_mode(self) -> Approval:
@@ -200,22 +207,3 @@ class CompositeToolRegistry:
                 owned.append((registry, spec))
         return owned
 
-
-async def _now(_ctx: ToolContext, arguments: dict[str, Any]) -> str:
-    return datetime.now(UTC).isoformat(timespec="seconds")
-
-
-KW_NOW = BuiltinTool(
-    spec=ToolSpec(
-        name="kw_now",
-        description="返回服务器的当前时间（UTC，ISO 8601）。",
-        input_schema={"type": "object", "properties": {}, "additionalProperties": False},
-        risk="read",
-        concurrent=True,
-    ),
-    handler=_now,
-)
-
-
-def builtin_registry() -> StaticToolRegistry:
-    return StaticToolRegistry.of([KW_NOW])

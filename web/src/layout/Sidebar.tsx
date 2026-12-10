@@ -18,7 +18,7 @@ import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
 import { NavLink, useMatch } from 'react-router';
 import { DEFAULT_MARK } from '../api/system';
 import { ConversationItem } from '../features/conversations/ConversationItem';
-import { flattenPages, useConversationList } from '../features/conversations/queries';
+import { flattenPages, useConversationList, usePinnedConversations } from '../features/conversations/queries';
 import { Skeleton } from '../ui/Skeleton';
 import { cx } from '../ui/cx';
 import { BrandMark } from '../features/brand/BrandMark';
@@ -37,9 +37,15 @@ const noGroups = () => NONE;
 
 function RecentConversations() {
   const list = useConversationList();
+  // 个人助理的对话置顶：不论多久没动都排在最上面，下面的按时间分页列表里不再重复
+  const pinned = usePinnedConversations().data ?? [];
+  const pinnedIds = new Set(pinned.map((item) => item.id));
   // 分组在装配时就登记好了、之后不变，每个分组的 hook 都调（顺序稳定，同新对话页 useStartPlace 调各来源的 useBlocker）
   const grouped = slotItems('app.sidebar.groups').map((group) => (group.useGrouped ?? noGroups)());
-  const items = flattenPages(list.data?.pages).filter((item) => !grouped.some((ids) => ids.has(item.id)));
+  const rest = flattenPages(list.data?.pages).filter(
+    (item) => !pinnedIds.has(item.id) && !grouped.some((ids) => ids.has(item.id)),
+  );
+  const items = [...pinned, ...rest];
   return (
     <div className="kw-sidebar-section">
       <div className="kw-sidebar-label">最近会话</div>

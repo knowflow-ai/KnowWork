@@ -195,7 +195,8 @@ class ModelMixin(ProviderMixin):
         snapshot = await self._snapshot.get()
         default = _lookup(snapshot, DEFAULT_ALIAS)
         default_id = default[0].id if default is not None and default[0].enabled and default[1].enabled else None
-        return tuple(ChatModel(alias=m.alias, name=m.name, vision="vision" in m.capabilities, default=m.id == default_id)
+        return tuple(ChatModel(alias=m.alias, name=m.name, vision="vision" in m.capabilities, default=m.id == default_id,
+                               context_length=m.context_length, max_output_tokens=m.max_output_tokens)
                      for m in snapshot.models
                      if m.enabled and "chat" in m.capabilities
                      and (p := snapshot.providers.get(m.provider_id)) is not None and p.enabled)

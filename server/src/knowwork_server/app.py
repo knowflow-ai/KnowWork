@@ -26,6 +26,7 @@ from .approvals import SessionGrants
 from .artifacts import Artifacts, build_artifacts
 from .artifacts.api import build_router as artifacts_router
 from .artifacts.observer import ArtifactObserver
+from .assistant import AssistantService, build_assistant_admin_router, build_my_assistant_router
 from .attachments import Attachments, build_attachments
 from .attachments.api import build_router as attachments_router
 from .attachments.turns import TurnAttachments
@@ -80,6 +81,8 @@ from .extensions import ApiContext, Extensions, installed_extensions
 from .extensions.contract import DeviceTokenIssuer
 from .gateway.credential_rotation import CredentialRotator
 from .gateway.model_gateway import MODEL_AUDIENCE, PUBLIC_PREFIX, fixed_upstream, router_from_settings
+from .host_credentials import PURPOSE as HOST_CREDENTIALS_PURPOSE
+from .host_credentials import build_host_credentials_router
 from .host_storage import build_host_storage_router
 from .identity.api import build_router as identity_router
 from .identity.config import IdentityConfig, OidcConfig
@@ -117,6 +120,7 @@ from .models.api import build_router as models_router
 from .models.host_sync import HostModelSync, host_models_of
 from .models.observer import UsageObserver
 from .models.schemas import ChatModel
+from .notifications import NotificationService, build_notifications_router
 from .office import OfficeRuntime, author_names, build_office, office_backend
 from .office.config import OfficeSettings
 from .ops.health import build_router as health_router
@@ -188,7 +192,7 @@ from .tools.mcp.api import build_me_router as mcp_me_router
 from .tools.mcp.api import build_oauth_router as mcp_oauth_router
 from .tools.mcp.api import build_router as mcp_router
 from .tools.provided import ProvidedTools
-from .tools.registry import KW_NOW, CompositeToolRegistry, StaticToolRegistry, ToolContext
+from .tools.registry import CompositeToolRegistry, StaticToolRegistry, ToolContext
 from .tools.results import ResultSources
 from .tools.service import ToolService
 from .tools.show_result import build_show_result
@@ -250,6 +254,8 @@ class Runtime:
     parsers: DocumentParsers  # 文档解析服务的配置
     content_safety: ContentSafety  # 敏感词：策略、检查（宿主插件回调）、命中审计
     plugins: Plugins  # 预置插件的档位与个人开关（编运行配置时算出这个人生效的插件）
+    assistant: AssistantService  # 个人助理（官方 IM）：员工接飞书、管理员开关与管控
+    notifications: NotificationService  # 站内通知：本人看、标已读；发通知的是各模块（notify）
     plugin_data: PluginData  # 插件留下来的数据（宿主里插件的 ctx.pluginData 来存取）
     plugin_records: Records  # 插件清单里声明的数据表（ctx.pluginData.table）：按档位与规则读写
     plugin_uis: PluginUis  # 插件界面：列出、取 HTML、核对界面要调的操作
@@ -378,8 +384,9 @@ def _session_credentials(kernel: HostKernel, tools: ToolService, skills: Skills,
         return access.check(conversation.user_id, conversation.workspace_id, WORKSPACE_RESOURCE, Action.USE)
 
     async def issue_tools(conversation: Conversation) -> str:
+        # 会话预设建对话时定、之后不改：只给某几种预设的工具（ToolSpec.presets）按它签
         return await tools.issue_session_token(conversation.workspace_id, conversation.id,
-                                               user_id=conversation.user_id)
+                                               user_id=conversation.user_id, preset=conversation.preset or None)
 
     options = {"interval": max(settings.tool_token_ttl_seconds // 3, 20),
                "call_timeout": settings.tool_token_call_timeout_seconds,
@@ -537,11 +544,13 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     summaries.contribute("knowledge", knowledge.search_log.close_turn)
     # 回答引用了扩展知识源的哪几份文档、是谁问的，告诉声明了 cited 的知识源（例如按人记常用资料）
     summaries.contribute("knowledge_cited", CitationNotifier(global_sessionmaker, knowledge.provided).turn_ended)
-    # 内置工具（时间、图表、知识检索、沙箱）只要求是空间成员；MCP 工具要 tool:<名字> 授权（默认只有 owner、admin）。
+    # 内置工具（图表、知识检索、沙箱）只要求是空间成员；MCP 工具要 tool:<名字> 授权（默认只有 owner、admin）。
     # 执行时注册表按当前授权再判一次，权限收回立即生效。内置工具排在前面，外部工具不能顶替同名的内置工具。
     # 查询类工具的结果来源（扩展装配时登记，例如问数），show_result 按编号展示它们
     results = ResultSources()
-    builtin_tools = (KW_NOW, build_show_result(results), *knowledge.tools)
+    # 当前时间由宿主的官方时间插件（dsh-time-context）每一步写进上下文，不另给取时间的工具（原 kw_now 返回 UTC，
+    # 和带时区的那份重复，还可能让模型把日期算错，12-09 去掉）
+    builtin_tools = (build_show_result(results), *knowledge.tools)
     # 扩展提供的工具（例如记忆写入）在扩展装配时登记，排在内置工具之后、MCP 工具之前，同内置工具只要求是空间成员
     provided_tools = ProvidedTools()
     clearance = ToolClearance(access, builtin=frozenset(tool.spec.name for tool in builtin_tools),
@@ -617,6 +626,11 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     plugins = build_plugins(scoped, access, plugin_store(settings), cloud=settings.plugin_trial != "off",
                             ui_network=settings.plugin_ui_network == "on")
     access.on_member_removed(plugins.uploads.forget_member)  # 人走了，他在这个空间的个人插件和插件数据一起删
+    # 个人助理（官方 IM）：机器人跑在共享宿主上，管理经共享宿主的内核；人走了，他的机器人停用
+    assistant = AssistantService(scoped, access, shared_kernel)
+    access.on_member_removed(assistant.forget_member)
+    notifications = NotificationService(scoped)
+    access.on_member_removed(notifications.forget_member)
     profiles = build_profiles(global_sessionmaker, registry, clearance, skills=skills.delivery.catalog,
                               models=models.catalog, knowledge=knowledge.admin,
                               host_denied=() if sandbox else EXECUTION_TOOLS, bindings=bindings,
@@ -725,7 +739,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     channels = build_channels(master_key, scoped, global_sessionmaker, held_engine, access, service,
                               accounts=identity.users, catalogs=knowledge.citations, sign=links.sign,
                               identities=im_identities, public_base_url=settings.public_base_url,
-                              answer_modes=answer_modes, redis_url=settings.redis_url, targets=channel_targets)
+                              answer_modes=answer_modes, redis_url=settings.redis_url, targets=channel_targets,
+                              attachments=attachments.service)
     # 网页嵌入（channels/web.py）：会话令牌由渠道模块认；网页渠道开的会话按渠道定回答方式与资料。
     # 范围提供者排在扩展的后面：扩展认领了的会话（例如挂了专家的）按扩展的来
     identity.embed.set(channels.web.resolve)
@@ -756,7 +771,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                    channels=channels,
                    jobs=JobsAdmin(global_sessionmaker), parsers=parsers,
                    content_safety=build_content_safety(scoped, access, audit.sink, sources=word_sources),
-                   plugins=plugins, plugin_data=PluginData(scoped, effective_names(plugins.uploads)),
+                   plugins=plugins, assistant=assistant, notifications=notifications, plugin_data=PluginData(scoped, effective_names(plugins.uploads)),
                    plugin_records=Records(scoped, plugins.uploads.data_target),
                    plugin_uis=PluginUis(plugins.uploads,
                                         UiNetwork.parse(settings.plugin_ui_network, settings.plugin_ui_domains)),
@@ -924,6 +939,11 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(plugins_me_router(runtime.plugins.service, bound_principal(identity)))
     app.include_router(plugins_uploads_router(runtime.plugins.uploads, scoped_principal(identity, WORKSPACE_SCOPE)))
     app.include_router(plugins_router(runtime.plugins.service, scoped_principal(identity, WORKSPACE_SCOPE)))
+    # 个人助理：/me/assistant 给员工自己，/assistant 给管理员（渠道页）
+    app.include_router(build_my_assistant_router(runtime.assistant, bound_principal(identity)))
+    app.include_router(build_assistant_admin_router(runtime.assistant, scoped_principal(identity, WORKSPACE_SCOPE)))
+    # 站内通知（本人）：侧栏账号按钮旁的通知列表
+    app.include_router(build_notifications_router(runtime.notifications, bound_principal(identity)))
     app.include_router(health_router((database_check(runtime.engine), host_check(runtime.host_http))))
     for router in runtime.extension_routers:
         app.include_router(router)
@@ -949,9 +969,14 @@ def create_internal_app(runtime: Runtime) -> FastAPI:
         runtime.service, background_signer(settings.master_key.get_secret_value()), runtime.global_sessionmaker,
         member=member))
     # 宿主上的插件自己发起一轮前（定时任务到点）来这里激活对话：只认共享宿主的宿主令牌
-    app.include_router(build_activation_router(runtime.service, settings.host_token.get_secret_value(), member=member))
+    app.include_router(build_activation_router(runtime.service, settings.host_token.get_secret_value(), member=member,
+                                               on_activated=runtime.channels.pusher.after_activation))
     # 共享宿主的官方存储（定时任务表、属主账本）存在这里：宿主换机器、重启都不丢（host_storage/，宿主令牌）
     app.include_router(build_host_storage_router(runtime.global_sessionmaker, settings.host_token.get_secret_value()))
+    # 共享宿主官方凭据服务的记录（个人助理机器人的密钥）存在这里：宿主的凭据文件在内存盘上（host_credentials/，宿主令牌）
+    app.include_router(build_host_credentials_router(
+        runtime.global_sessionmaker, settings.host_token.get_secret_value(),
+        SecretBox.from_master_key(settings.master_key.get_secret_value(), HOST_CREDENTIALS_PURPOSE)))
     # 共享宿主里的插件存取插件数据：带这次调用所在会话的工具令牌，按里面的人存
     app.include_router(build_plugin_data_router(runtime.plugin_data, runtime.signer, tool_tokens=runtime.tools.verify,
                                                 records=runtime.plugin_records))

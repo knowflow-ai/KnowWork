@@ -10,7 +10,7 @@ from knowwork_server.access.models import Workspace
 from knowwork_server.approvals import SessionGrants
 from knowwork_server.tools import build_tool_service
 from knowwork_server.tools.api import PREFIX, build_internal_router
-from knowwork_server.tools.registry import builtin_registry
+from knowwork_server.tools.registry import StaticToolRegistry
 
 pytestmark = pytest.mark.anyio
 MASTER = "grant-test-master-key-".ljust(40, "g")
@@ -56,7 +56,7 @@ async def test_host_asks_with_the_session_token(sessionmaker):
         asked.append((workspace_id, conversation_id, user_id, tool_name))
         return tool_name == TOOL
 
-    service = build_tool_service(MASTER, sessionmaker, registry=builtin_registry())
+    service = build_tool_service(MASTER, sessionmaker, registry=StaticToolRegistry())
     app = FastAPI()
     app.include_router(build_internal_router(service, grants=check))
     token = await service.issue_session_token("ws1", "conv-1", user_id="u1")

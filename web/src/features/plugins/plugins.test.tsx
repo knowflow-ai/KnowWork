@@ -223,6 +223,41 @@ describe('插件页「我的插件」', () => {
     expect(calls.find('POST', `${B}/me/plugins/uploads`)[0]?.query.get('targets')).toBe('device');
   });
 
+  it('提交了的能撤回；管理员退回的卡片上写原因，改好了能再提交', async () => {
+    const REJECTED = {
+      ...MINE,
+      id: 'pi_' + 'c'.repeat(32),
+      title: '周报助手',
+      rejection: '和「报销预审」重复',
+    };
+    const calls = api({ plugins: [{ ...MINE, submitted: true }, REJECTED] }, [], {
+      [`POST ${B}/me/plugins/uploads/*/withdraw`]: jsonResponse(MINE),
+      [`POST ${B}/me/plugins/uploads/*/submit`]: jsonResponse({
+        ...REJECTED,
+        submitted: true,
+        rejection: '',
+      }),
+    });
+    renderWithApp(<PluginsPage />, { route: '/plugins?tab=mine' });
+    const waiting = await card('报销登记');
+    expect(waiting).toHaveTextContent('已提交到空间');
+    await userEvent.click(within(waiting).getByRole('button', { name: /更多操作/ }));
+    expect(screen.queryByRole('menuitem', { name: '提交到空间' })).not.toBeInTheDocument();
+    await userEvent.click(await screen.findByRole('menuitem', { name: '撤回提交' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${B}/me/plugins/uploads/${MINE.id}/withdraw`)).toHaveLength(1),
+    );
+
+    const rejected = await card('周报助手');
+    expect(rejected).toHaveTextContent('提交被退回');
+    expect(rejected).toHaveTextContent('管理员退回了提交：和「报销预审」重复。改好以后可以再提交');
+    await userEvent.click(within(rejected).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '提交到空间' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${B}/me/plugins/uploads/${REJECTED.id}/submit`)).toHaveLength(1),
+    );
+  });
+
   it('空间插件改过的新版本还在试装、没通过：原来那一版照常可用，卡片上写明', async () => {
     api({
       plugins: [

@@ -14,11 +14,15 @@ export const uploadDetailKey = (workspaceId: string, id: string, admin: boolean)
 export const pendingOf = (memberPlugins: readonly Pick<UploadedPlugin, 'submitted'>[] | undefined) =>
   (memberPlugins ?? []).filter((plugin) => plugin.submitted).length;
 
-/** 管理菜单「插件」上的待处理数：和插件页同一个查询（同一个键），页面上转完、刷新了，这里跟着变 */
-export const usePendingPlugins = (enabled = true) =>
+/**
+ * 管理菜单「插件」上的待处理数（使用端给管理员的提醒也用它）：和插件页同一个查询（同一个键），页面上转完、退回了，
+ * 这里跟着变。refetchInterval：开着页面时隔多久再取
+ */
+export const usePendingPlugins = (enabled = true, refetchInterval?: number) =>
   useQuery({
     queryKey: uploadsKey(currentWorkspaceId()),
     queryFn: listWorkspaceUploads,
     enabled,
+    refetchInterval,
     select: (data) => pendingOf(data.memberPlugins),
   });

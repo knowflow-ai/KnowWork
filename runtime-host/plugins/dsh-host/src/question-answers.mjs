@@ -6,7 +6,15 @@
  * 官方 `answer()` 只核对问题 id，前台等待中的回答官方不核对（它信任自己的界面）。我们的回答是业务服务
  * 转交的用户输入，所以在这里统一再核对：选的确实是该题的选项、单选最多一个、文字有长度上限，
  * 不让不存在的选项或超长文本进到模型上下文里。
+ *
+ * 推荐项：模型按官方约定在推荐选项的标签末尾加「(Recommended)」或「（推荐）」，官方页面从 0.2.3-alpha.4 起提交的是
+ * 去掉这个标记的文字（dsh-client-ui-user-questions 的 submittedLabel），我们的前端照做。所以核对时选项按官方页面认
+ * 已记录回答的规则来认（同一个包的 recordedOptionLabel）：先找标签完全一样的，没有再找去掉标记后一样的。12-09 只按
+ * 完整标签核对，用户一选推荐项提交就被拒（「没有选项『总体汇总』」）。
  */
+
+// 推荐标记，同官方 parseRecommendedLabel（dsh-client-ui-user-questions 0.2.3-alpha.4）：括号要成对
+const RECOMMENDED = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i
 
 const MAX_QUESTIONS = 64
 const MAX_SELECTED = 64
@@ -50,6 +58,12 @@ export function parseAnswer(raw) {
   return { answers: raw.answers.map(parseItem) }
 }
 
+/** 回答里的一个值对应的选项：标签完全一样的优先，没有再按去掉推荐标记后的文字找（同官方 recordedOptionLabel）。 */
+function optionOf(options, value) {
+  return options.find(option => option.label === value)
+    ?? options.find(option => option.label.replace(RECOMMENDED, '') === value)
+}
+
 /**
  * 回答是否对得上这一批问题：每题恰好一条，选项都存在，单选题最多选一个、填了文字就不再选项。
  * @param {readonly { id: string, options?: readonly { label: string }[], multiSelect?: boolean }[]} questions
@@ -63,10 +77,14 @@ export function checkAnswer(questions, answer) {
     if (question === undefined) throw new AnswerError(`没有这个问题：${item.id}`)
     if (seen.has(item.id)) throw new AnswerError(`问题 ${item.id} 回答了不止一次`)
     seen.add(item.id)
-    const labels = new Set((question.options ?? []).map(option => option.label))
-    const unknown = item.selected.find(label => !labels.has(label))
-    if (unknown !== undefined) throw new AnswerError(`问题 ${item.id} 没有选项「${unknown}」`)
-    if (new Set(item.selected).size !== item.selected.length) throw new AnswerError(`问题 ${item.id} 的选项重复了`)
+    const options = question.options ?? []
+    const chosen = item.selected.map(value => {
+      const option = optionOf(options, value)
+      if (option === undefined) throw new AnswerError(`问题 ${item.id} 没有选项「${value}」`)
+      return option.label
+    })
+    // 按对应到的选项判重：去掉标记的文字和完整标签是同一个选项
+    if (new Set(chosen).size !== chosen.length) throw new AnswerError(`问题 ${item.id} 的选项重复了`)
     if (question.multiSelect !== true && item.selected.length > (item.custom === undefined ? 1 : 0)) {
       throw new AnswerError(`问题 ${item.id} 是单选题`)
     }

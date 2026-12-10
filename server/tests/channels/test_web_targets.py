@@ -1,7 +1,7 @@
 """网页渠道挂对象（channels/targets.py；扩展登记的，例如专家）：
 
 - 管理：挂了对象的不用选回答方式与资料，存的是对象的回答方式；渠道账号的授权跟着对象能查的资料（只管渠道管的那几类）；
-  对象不在了、类型没人登记的不能挂；只有网页渠道能挂；公开访问时对象一样资料都没选不让挂（访客什么都查不到）；
+  对象不在了、类型没人登记的不能挂；公开访问时对象一样资料都没选不让挂（访客什么都查不到）；IM 机器人挂对象见 test_im_targets.py；
 - 对象改了（changed）：挂着它的渠道重新同步授权；删了：授权收回、入口关闭（配置读不到、换不了会话令牌）；
 - 公开配置：标题、开场白、快捷提问没填时用对象的；
 - 会话：从挂了对象的渠道开的会话挂到对象上（之后按对象自己登记的范围与说明答）；对象没认领这段对话时（挂上失败、
@@ -73,9 +73,6 @@ async def test_targets_are_checked_when_saving(env, http):  # noqa: F811
     assert unknown.status_code == 422
     nobody = await http.post(root, json={**_web(), "settings": {"target": "robot:r1"}}, headers=BOSS)
     assert nobody.status_code == 422
-    im = {**_web(), "platform": "wecom", "bot_id": "b1", "secret": "sk-wecom-secret-123456", "web": None,
-          "settings": {"target": "expert:ex1"}}
-    assert (await http.post(root, json=im, headers=BOSS)).status_code == 422
     # 公开访问用渠道账号查：对象一样资料都没选（或都不是渠道管的）就什么都查不到，不让挂
     bare = await http.post(root, json={**_web(), "settings": {"target": "expert:bare"}}, headers=BOSS)
     assert bare.status_code == 422 and "能查的" in bare.json()["detail"]

@@ -25,6 +25,16 @@ from .contract import (
     CommandUnknown,
     HostCommand,
     HostModel,
+    ImBinding,
+    ImBot,
+    ImBotState,
+    ImConflict,
+    ImIssue,
+    ImNotFound,
+    ImOwner,
+    ImProvision,
+    ImReadiness,
+    ImUnavailable,
     KernelError,
     KernelEvent,
     ModelUnknown,
@@ -49,7 +59,9 @@ log = logging.getLogger(__name__)
 _ERRORS = {"session_not_found": SessionNotFound, "session_busy": SessionBusy,
            "model_unknown": ModelUnknown, "command_unknown": CommandUnknown,
            "plugin_unavailable": PluginsUnavailable, "tool_unavailable": PluginsUnavailable,
-           "session_log_exists": SessionLogExists}
+           "session_log_exists": SessionLogExists, "im_unavailable": ImUnavailable,
+           "bot_not_found": ImNotFound, "provision_not_found": ImNotFound,
+           "bot_conflict": ImConflict, "bot_bound": ImConflict}
 COMMAND_TIMEOUT = httpx.Timeout(75.0)  # 宿主那边一行命令最多跑 60 秒
 # 写回会话日志：长对话几千条事件，宿主整份读完、校验、分批落盘才回
 RESTORE_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
@@ -70,6 +82,29 @@ def _raise_for(response: httpx.Response) -> None:
     error = error if isinstance(error, dict) else {}
     code = str(error.get("code", "internal"))
     raise _ERRORS.get(code, KernelError)(code, str(error.get("message", "宿主返回错误")), response.status_code)
+
+
+def _im_owner(body: dict) -> ImOwner:
+    return ImOwner(workspace_id=body["workspaceId"], user_id=body["userId"])
+
+
+def _provision(body: dict) -> ImProvision:
+    return ImProvision(id=body["id"], state=body["state"], owner=_im_owner(body["owner"]), url=body.get("url"),
+                       code=body.get("code"), bot_id=body.get("botId"), error=body.get("error"),
+                       error_code=body.get("errorCode"))
+
+
+def _im_bot(body: dict) -> ImBot:
+    state = body.get("state") or {}
+    return ImBot(id=body["id"], label=body["label"], platform=body["platform"], app_id=body["appId"],
+                 enabled=body["enabled"] is True, owner=_im_owner(body["owner"]), created_at=int(body.get("createdAt") or 0),
+                 state=ImBotState(kind=str(state.get("kind") or "unknown"), error=state.get("error"),
+                                  avatar=state.get("avatar")),
+                 bound=body.get("bound") is not False)
+
+
+def _binding(body: dict) -> ImBinding:
+    return ImBinding(code=str(body["code"]), expires_at=int(body["expiresAt"]))
 
 
 def _plugin_tool_result(response: httpx.Response) -> PluginToolResult:
@@ -268,6 +303,64 @@ class HostKernel:
                                       diagnostic=str(item.get("diagnostic") or ""))
                           for item in body.get("entries") or [] if isinstance(item, dict)),
             tools=tuple(str(name) for name in body.get("tools") or []))
+
+    # ---- 个人助理（官方 IM）的机器人：宿主 multi-user/im-admin.mjs ----
+
+    async def im_start_provision(self, owner: ImOwner, label: str) -> ImProvision:
+        response = await self._client.post("/v1/im/provisions", json={
+            "owner": {"workspaceId": owner.workspace_id, "userId": owner.user_id}, "label": label})
+        _raise_for(response)
+        return _provision(response.json())
+
+    async def im_create_bot(self, owner: ImOwner, label: str, app_id: str, secret: str) -> tuple[ImBot, ImBinding]:
+        response = await self._client.post("/v1/im/bots", json={
+            "owner": {"workspaceId": owner.workspace_id, "userId": owner.user_id}, "label": label, "appId": app_id,
+            "secret": secret})
+        _raise_for(response)
+        body = response.json()
+        return _im_bot(body["bot"]), _binding(body["binding"])
+
+    async def im_issue_binding(self, bot_id: str) -> ImBinding:
+        response = await self._client.post(f"/v1/im/bots/{_segment(bot_id)}/binding")
+        _raise_for(response)
+        return _binding(response.json())
+
+    async def im_provision(self, provision_id: str) -> ImProvision:
+        response = await self._client.get(f"/v1/im/provisions/{_segment(provision_id)}")
+        _raise_for(response)
+        return _provision(response.json())
+
+    async def im_cancel_provision(self, provision_id: str) -> None:
+        _raise_for(await self._client.delete(f"/v1/im/provisions/{_segment(provision_id)}"))
+
+    async def im_bots(self, workspace_id: str, user_id: str | None = None) -> tuple[ImBot, ...]:
+        params = {"workspaceId": workspace_id, **({} if user_id is None else {"userId": user_id})}
+        response = await self._client.get("/v1/im/bots", params=params)
+        _raise_for(response)
+        return tuple(_im_bot(item) for item in response.json())
+
+    async def im_bot(self, bot_id: str) -> ImBot:
+        response = await self._client.get(f"/v1/im/bots/{_segment(bot_id)}")
+        _raise_for(response)
+        return _im_bot(response.json())
+
+    async def im_check(self, bot_id: str) -> ImReadiness:
+        # 官方检查要连飞书读应用版本，给足时间
+        response = await self._client.get(f"/v1/im/bots/{_segment(bot_id)}/check", timeout=CONTROL_TIMEOUT)
+        _raise_for(response)
+        body = response.json()
+        return ImReadiness(kind=body["kind"], error=body.get("error"), issues=tuple(
+            ImIssue(code=str(item.get("code") or ""), message=str(item.get("message") or ""),
+                    items=tuple(str(i) for i in item.get("items") or ()), url=item.get("url"))
+            for item in body.get("issues") or () if isinstance(item, dict)))
+
+    async def im_set_enabled(self, bot_id: str, enabled: bool) -> ImBot:
+        response = await self._client.patch(f"/v1/im/bots/{_segment(bot_id)}", json={"enabled": enabled})
+        _raise_for(response)
+        return _im_bot(response.json())
+
+    async def im_remove(self, bot_id: str) -> None:
+        _raise_for(await self._client.delete(f"/v1/im/bots/{_segment(bot_id)}"))
 
     async def commands(self, session_id: str) -> tuple[HostCommand, ...]:
         response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/commands")

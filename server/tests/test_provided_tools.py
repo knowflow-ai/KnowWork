@@ -6,7 +6,6 @@ import pytest
 from knowwork_server.profile.clearance import AuthorizedToolRegistry, ToolClearance
 from knowwork_server.tools.provided import ProvidedTool, ProvidedTools
 from knowwork_server.tools.registry import (
-    KW_NOW,
     BuiltinTool,
     CompositeToolRegistry,
     StaticToolRegistry,
@@ -14,6 +13,8 @@ from knowwork_server.tools.registry import (
     ToolFailure,
     ToolSpec,
 )
+
+from .tool_samples import KW_NOW
 
 pytestmark = pytest.mark.anyio
 SCHEMA = {"type": "object", "properties": {"content": {"type": "string"}}}

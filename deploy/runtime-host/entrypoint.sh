@@ -36,6 +36,14 @@ for file in package.json cordis.yml cordis.patch.yml pnpm-workspace.yaml; do
 done
 ln -s "$APP_DIR/plugins/dsh-host" "$staging/node_modules/@knowwork/dsh-host"
 ln -s "$APP_DIR/plugins/host-bundle" "$staging/node_modules/@knowwork/dsh-host-bundle"
+# 宿主另装、配置补丁按包名引用的官方包（官方 IM）：加载器按配置档的位置解析包名，找不到 $APP_DIR/node_modules，也链进来。
+# 清单在 host-bundle/package.json 的 knowwork.profilePackages（同 server 的 hosts/launcher.py profile_packages）
+for name in $(node -e 'for (const n of require(process.argv[1]).knowwork?.profilePackages ?? []) console.log(n)' \
+    "$APP_DIR/plugins/host-bundle/package.json"); do
+  [ -d "$APP_DIR/node_modules/$name" ] || fail "找不到官方包 $name，镜像里没装"
+  mkdir -p "$staging/node_modules/$(dirname "$name")"
+  ln -s "$APP_DIR/node_modules/$name" "$staging/node_modules/$name"
+done
 # 扩展的镜像多挂的配置层（例如在线编辑的插件）：KNOWWORK_HOST_BUNDLES 是逗号分隔的包名，包装在 $APP_DIR/node_modules 下，
 # 链接进配置档、排在开源那几层之后（同 scripts/dev_stack.py）
 extra="$(printf '%s' "${KNOWWORK_HOST_BUNDLES:-}" | tr ',' ' ')"

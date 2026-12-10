@@ -17,6 +17,10 @@ SCHEMA_VERSION = "knowwork.runtime-profile.v1"
 NAME_PATTERN = r"^[A-Za-z0-9_.:-]{1,128}$"
 MAX_SELECTED = 32
 
+# 个人助理（官方 IM）对话的会话预设：业务服务新建个人助理对话时带上（conversations/activation.py），编译运行配置时按它决定给不给
+# 官方 im_* 工具（facts.py 的 IM_TOOLS）；宿主 multi-user/im.mjs 登记同名预设
+IM_ASSISTANT_PRESET = "im-assistant"
+
 
 class _Frozen(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)

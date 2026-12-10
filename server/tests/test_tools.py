@@ -2,7 +2,6 @@
 
 import uuid
 from dataclasses import replace
-from datetime import datetime
 
 import httpx
 import pytest
@@ -15,8 +14,10 @@ from knowwork_server.kernel.tokens import TokenError, TokenSigner, derive_key
 from knowwork_server.tools import build_tool_service
 from knowwork_server.tools.api import PUBLIC_PREFIX, build_internal_router
 from knowwork_server.tools.models import ActionReceipt, ActionResultBlob
-from knowwork_server.tools.registry import KW_NOW, BuiltinTool, StaticToolRegistry, ToolFailure, ToolOutput, ToolSpec
+from knowwork_server.tools.registry import BuiltinTool, StaticToolRegistry, ToolFailure, ToolOutput, ToolSpec
 from knowwork_server.tools.tokens import ToolTokenSigner
+
+from .tool_samples import KW_NOW
 
 pytestmark = pytest.mark.anyio
 MASTER = "m" * 40
@@ -135,6 +136,34 @@ async def test_sessions_without_a_server_sandbox_do_not_get_sandbox_tools(env):
     server = service.verify(await service.issue_session_token("ws1", "s-server", user_id="u1"))
     assert server.tools == frozenset({"kw_now", "kw_put"})
     assert service.token_ttl_seconds == 600
+
+
+async def test_preset_only_tools_go_only_to_conversations_with_that_preset(env):
+    """声明了 presets 的工具只签进带这几种会话预设的对话（照官方：一段会话选一种预设，能力跟着预设走）：别的对话、
+    没有对话预设的会话（本机会话、工作流）拿不到，执行时也就用不了。没声明的工具不受影响。"""
+    model = BuiltinTool(ToolSpec("kw_model", "改模型", NOTE_SCHEMA, "write", presets=frozenset({"kw-model"})), Counting())
+    peek = BuiltinTool(ToolSpec("kw_peek", "看模型", NOTE_SCHEMA, presets=frozenset({"kw-model", "kw-draft"})),
+                       Counting())
+    service = build_tool_service(MASTER, env["sessionmaker"], registry=StaticToolRegistry.of([KW_NOW, model, peek]))
+
+    async def tools(preset=None, **kwargs):
+        return service.verify(await service.issue_session_token("ws1", "s1", user_id="u1", preset=preset,
+                                                                **kwargs)).tools
+
+    assert await tools() == frozenset({"kw_now"})
+    assert await tools("kw-other") == frozenset({"kw_now"})
+    assert await tools("kw-model") == frozenset({"kw_now", "kw_model", "kw_peek"})
+    assert await tools("kw-draft") == frozenset({"kw_now", "kw_peek"})
+    assert await tools("kw-model", sandbox=False) == frozenset({"kw_now", "kw_model", "kw_peek"})
+
+
+def test_tool_presets_are_checked_and_not_sent_to_the_host():
+    """预设名同合同里的会话预设（kernel/contract.SessionSpec.preset）；只在签令牌时用，不随描述交给宿主。"""
+    spec = ToolSpec("kw_x", "x", NOTE_SCHEMA, presets=frozenset({"kw-model"}))
+    assert "presets" not in spec.describe()
+    for bad in (frozenset({"Model"}), frozenset({""}), frozenset({"kw_model"})):
+        with pytest.raises(ValueError):
+            ToolSpec("kw_x", "x", NOTE_SCHEMA, presets=bad)
 
 
 async def test_the_same_router_can_be_mounted_at_a_public_prefix(env):
@@ -321,14 +350,6 @@ async def test_results_over_the_limit_are_cut_and_marked(limited):
     env = await limited(32 * 1024)
     body = (await call(env, "big", call_id="cut-1")).json()
     assert body["truncated"] is True and len(body["content"].encode()) <= 32 * 1024
-
-
-async def test_kw_now_returns_current_time(env):
-    response = await env["client"].post(f"{PREFIX}/execute",
-                                        json={"toolName": "kw_now", "agentSessionId": env["session_id"], "callId": "t"},
-                                        headers={"authorization": f"Bearer {env['token']}", "idempotency-key": f"{env['session_id']}:t"})
-    assert response.json()["status"] == "succeeded"
-    assert datetime.fromisoformat(response.json()["content"]).year >= 2026
 
 
 async def test_discard_session_removes_receipts_and_blobs(env):

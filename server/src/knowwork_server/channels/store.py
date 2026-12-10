@@ -33,6 +33,15 @@ class SessionRow:
 
 
 @dataclass(frozen=True)
+class Location:
+    """一段会话在 IM 里的位置：哪个渠道、哪个对话位置（会话键，见 IncomingMessage.session_key）、回答它的是谁。"""
+
+    channel_id: str
+    session_key: str
+    user_id: str
+
+
+@dataclass(frozen=True)
 class StrangerRow:
     external_id: str
     display_name: str
@@ -82,6 +91,16 @@ class ChannelStore:
         async with self._sessionmaker() as session:
             return await session.scalar(select(Conversation.channel_id).where(
                 Conversation.workspace_id == workspace_id, Conversation.id == conversation_id))
+
+    async def location_of(self, workspace_id: str, conversation_id: str) -> Location | None:
+        """这段会话现在在哪个渠道的哪个对话位置（主动推回 IM 用，push.py）。不是从 IM 来的、对话位置已经另起了新会话
+        （新会话命令、网页里删了重建）的为空。"""
+        async with self._sessionmaker() as session:
+            row = (await session.execute(
+                select(ChannelSession.channel_id, ChannelSession.session_key, ChannelSession.user_id)
+                .where(ChannelSession.workspace_id == workspace_id, ChannelSession.conversation_id == conversation_id)
+                .order_by(ChannelSession.updated_at.desc()).limit(1))).first()
+        return Location(*row) if row is not None else None
 
     async def create(self, channel: Channel) -> Channel:
         channel.id = channel.id or f"ch_{uuid.uuid4().hex[:20]}"

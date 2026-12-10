@@ -16,6 +16,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, StreamingResponse
 from starlette.routing import Route
 
+from knowwork_server.hosts.launcher import profile_packages
+
 RUNTIME_HOST = Path(__file__).resolve().parents[2] / "runtime-host"
 PINNED_NODE_BIN = Path.home() / ".nvm/versions/node/v24.22.3/bin"  # 与 scripts/dev_stack.py 同一版本
 STOP_TIMEOUT = 30  # 秒：宿主收到 SIGTERM 后最多等这么久
@@ -137,6 +139,10 @@ class HostProcess:
         modules.mkdir(parents=True)
         (modules / "dsh-host").symlink_to(RUNTIME_HOST / "plugins" / "dsh-host")
         (modules / "dsh-host-bundle").symlink_to(RUNTIME_HOST / "plugins" / "host-bundle")
+        for name, target in profile_packages(RUNTIME_HOST).items():
+            link = profile / "node_modules" / name
+            link.parent.mkdir(parents=True, exist_ok=True)
+            link.symlink_to(target)
 
     async def __aenter__(self):
         self._prepare_home()

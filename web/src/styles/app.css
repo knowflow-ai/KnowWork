@@ -447,3 +447,107 @@ body {
   line-height: var(--font-text-xs-line-height);
   text-align: center;
 }
+
+/* 站内通知（layout/Notifications.tsx）：账号按钮那一行右边一个铃铛，收起侧栏时叠在头像上面；有没读的时右上角一个灰黑小点 */
+.kw-sidebar-footer {
+  display: flex;
+  flex-direction: row-reverse;
+  align-items: center;
+  gap: 4px;
+}
+
+.kw-sidebar-footer > :not(.kw-notice-button) {
+  flex: 1;
+  min-width: 0;
+}
+
+.kw-sidebar.is-collapsed .kw-sidebar-footer {
+  flex-direction: column-reverse;
+}
+
+.kw-notice-button {
+  position: relative;
+  flex: none;
+  width: auto;
+}
+
+.kw-notice-dot {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-text);
+}
+
+.kw-notice-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: min(480px, 60vh);
+  padding: 8px;
+}
+
+.kw-notice-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  min-height: 32px;
+  padding: 0 8px;
+}
+
+.kw-notice-empty {
+  margin: 4px 8px 8px;
+}
+
+.kw-notice-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+
+.kw-notice-item {
+  display: grid;
+  grid-template-columns: 6px minmax(0, 1fr);
+  column-gap: 8px;
+  width: 100%;
+  padding: 8px;
+  border: 0;
+  border-radius: var(--radius-md);
+  background: none;
+  color: var(--color-text);
+  text-align: left;
+  cursor: pointer;
+}
+
+.kw-notice-item:hover {
+  background: var(--kw-hover-bg);
+}
+
+.kw-notice-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kw-notice-title {
+  color: var(--color-text-secondary);
+}
+
+/* 没读的：标题前一个小圆点、加粗、正文色；读过的淡一些（看过就算读过，面板关上时标） */
+.kw-notice-item.is-unread .kw-notice-title {
+  color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
+}
+
+/* 小圆点和标题第一行对齐 */
+.kw-notice-item.is-unread .kw-notice-mark {
+  width: 6px;
+  height: 6px;
+  margin-top: 8px;
+  border-radius: var(--radius-full);
+  background: var(--color-text);
+}

@@ -85,15 +85,18 @@ class ToolService:
         return self._ttl
 
     async def issue_session_token(self, workspace_id: str, session_id: str, *, user_id: str,
-                                  only: frozenset[str] | None = None, sandbox: bool = True) -> str:
+                                  only: frozenset[str] | None = None, sandbox: bool = True,
+                                  preset: str | None = None) -> str:
         """会话打开（或续期）时签发；可用工具名取注册表当时的判定。user_id 是会话所属用户。
 
         only 不为空时再与它取交集：受限子会话（固定工作流的 agent 步骤）只拿到该步声明的工具。
         sandbox 为假时会话没有服务端沙箱（桌面端的本机会话），去掉要用它的工具（ToolSpec.needs_sandbox）。
+        preset 是这段对话的会话预设（没有就是空）：只给某几种预设的工具（ToolSpec.presets），预设对不上的不签。
         """
         specs = await self.available_specs(workspace_id, session_id, user_id=user_id)
         names = [spec.name for spec in specs
-                 if (only is None or spec.name in only) and (sandbox or not spec.needs_sandbox)]
+                 if (only is None or spec.name in only) and (sandbox or not spec.needs_sandbox)
+                 and (not spec.presets or preset in spec.presets)]
         return self._signer.issue(workspace_id=workspace_id, session_id=session_id, user_id=user_id,
                                   tools=names, ttl_seconds=self._ttl)
 

@@ -23,6 +23,7 @@ from ..audit.context import annotate
 from ..kernel.contract import (
     ANSWER_MODE_PATTERN,
     MODEL_ALIAS_PATTERN,
+    PRESET_PATTERN,
     CommandUnknown,
     KernelError,
     ModelUnknown,
@@ -34,7 +35,7 @@ from ..kernel.contract import (
 )
 from ..net import client_ip
 from ..profile.errors import ProfileUnavailable
-from ..profile.snapshot import MAX_DROPPED, MAX_SELECTED, NO_SELECTION, TurnSelection
+from ..profile.snapshot import IM_ASSISTANT_PRESET, MAX_DROPPED, MAX_SELECTED, NO_SELECTION, TurnSelection
 from .answer_modes import AnswerModes, AnswerModeUnavailable, ModeContext, UnknownAnswerMode
 from .feedback import MAX_NOTE, RUN_ID, Feedback, FeedbackStore
 from .mention_kinds import MentionRejected
@@ -356,6 +357,10 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
     @router.post("", status_code=201)
     async def create(body: CreateConversation, who: Who, request: Request):
         """新建对话"""
+        # 个人助理的对话只由宿主收到主人的 IM 消息时经激活接口建（conversations/activation.py）：页面上自己建的那段会拿到
+        # 官方 im_* 工具（官方只替 IM 托管的会话办事，调了也是报错），侧栏还会当成个人助理置顶
+        if body.preset == IM_ASSISTANT_PRESET:
+            raise HTTPException(status_code=403, detail="个人助理的对话不能在这里新建，接到飞书后它会自己出现")
         if who.channel_id is not None:
             if embedded is None:
                 raise HTTPException(status_code=403, detail="网页嵌入没有打开")
@@ -389,11 +394,16 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
     @router.get("")
     async def list_conversations(who: Who, limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 30,
                                  before: datetime | None = None,
-                                 ids: Annotated[str | None, Query(max_length=MAX_LOOKUP * 64)] = None):
+                                 ids: Annotated[str | None, Query(max_length=MAX_LOOKUP * 64)] = None,
+                                 preset: Annotated[str | None, Query(pattern=PRESET_PATTERN)] = None):
         """列出我的对话
-        ids（逗号分隔，最多 50 个）：只要这几段，一次取齐（侧栏按本机工作区分组时，列表里还没翻到的那些），这时不分页。"""
+        ids（逗号分隔，最多 50 个）：只要这几段，一次取齐（侧栏按本机工作区分组时，列表里还没翻到的那些），这时不分页。
+        preset：只要这个会话预设的（侧栏把个人助理的对话置顶），最近的在前，不分页。"""
         if who.channel_id is not None:
             return {"items": [conversation_view(c) for c in await embedded_mine(who)], "next": None}
+        if preset is not None:
+            found = await service.list_by_preset(workspace_id=who.workspace_id, user_id=who.user_id, preset=preset)
+            return {"items": [conversation_view(c) for c in found], "next": None}
         if ids is not None:
             wanted = tuple(dict.fromkeys(item for item in ids.split(",") if item))
             if len(wanted) > MAX_LOOKUP:

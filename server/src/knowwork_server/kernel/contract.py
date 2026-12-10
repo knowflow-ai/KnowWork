@@ -12,6 +12,8 @@ from typing import Annotated, Any, Literal, Protocol
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 SCHEMA_VERSION = "kernel.v1"
+# 会话预设的键（SessionSpec.preset；工具也按它声明只给带哪几种预设的对话，tools/registry.py 的 ToolSpec.presets）
+PRESET_PATTERN = r"^[a-z][a-z0-9-]{0,47}$"
 
 
 class _Frozen(BaseModel):
@@ -64,7 +66,7 @@ class SessionSpec(_Frozen):
     plugins: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")], ...] = Field(default=(), max_length=32)
     # 会话预设（照官方：一段会话选一种 Agent 预设，例如造插件的创造模式）：宿主的环境层登记的预设键，宿主把它和上面的
     # 预置插件一起装进这段会话的预设；不认识的键宿主拒绝开会话
-    preset: str | None = Field(default=None, pattern=r"^[a-z][a-z0-9-]{0,47}$")
+    preset: str | None = Field(default=None, pattern=PRESET_PATTERN)
     # 这段对话要在共享宿主里装的空间插件（业务服务按「对他生效、适用于云端、试装通过」算好），宿主运行中装上、和预置插件
     # 一起组成这段会话的预设。设备上的本机宿主不认这一项（本机的插件由桌面端同步）
     uploads: tuple[UploadRef, ...] = Field(default=(), max_length=32)
@@ -289,11 +291,17 @@ class QuestionAnswer(_Frozen):
 
 
 class HostModel(_Frozen):
-    """推给宿主的一个可选对话模型：宿主据此声明官方模型适配器的路由（id 就是模型网关认的别名）。"""
+    """推给宿主的一个可选对话模型：宿主据此声明官方模型适配器的路由（id 就是模型网关认的别名）。
+
+    context_window、max_output 是管理后台填的上下文长度与最大输出：官方按它们算余量、快满时先压缩，没填时宿主用自己的默认值。
+    default 标出宿主请求 default 时实际落到的那个：宿主的 default 路由也按它的上下文长度与最大输出。"""
 
     id: str = Field(pattern=MODEL_ALIAS_PATTERN)
     name: str = Field(min_length=1, max_length=200)
     vision: bool = False
+    context_window: int | None = Field(default=None, ge=1)
+    max_output: int | None = Field(default=None, ge=1)
+    default: bool = False
 
 
 class BundledSkill(_Frozen):
@@ -367,6 +375,83 @@ class SessionLogExists(KernelError):
     """写回会话日志时宿主上已经有这段会话的日志：不覆盖（宿主上那份更新）。"""
 
 
+class ImUnavailable(KernelError):
+    """宿主没挂官方 IM（个人助理用不了）。"""
+
+
+class ImNotFound(KernelError):
+    """没有这个个人助理机器人（或没登记主人），或这次扫码不存在、已过期。"""
+
+
+class ImConflict(KernelError):
+    """code 是 bot_conflict：这个飞书应用已经接成机器人了；bot_bound：机器人已经绑定主人，不用再发绑定码。"""
+
+
+# ---- 个人助理（官方 IM）：业务服务替人管理宿主上的机器人（宿主 multi-user/im-admin.mjs）。宿主只按这里给的属主过滤和记账，
+# 谁能做什么（只动自己的、管理员看全空间、空间开没开）由业务服务判 ----
+
+class ImOwner(_Frozen):
+    workspace_id: str = Field(min_length=1, max_length=128)
+    user_id: str = Field(min_length=1, max_length=128)
+
+
+class ImProvision(_Frozen):
+    """一次扫码建机器人的进度：waiting 等扫码（带飞书创建页的链接和验证码），done 建好了（带机器人 id），
+    failed、cancelled 带原因。宿主重启时进行中的扫码作废（查不到了）。"""
+
+    id: str
+    state: Literal["waiting", "done", "failed", "cancelled"]
+    owner: ImOwner
+    url: str | None = None
+    code: str | None = None
+    bot_id: str | None = None
+    error: str | None = None
+    error_code: str | None = None  # 官方飞书注册的错误码：denied（在飞书里取消）、expired（二维码过期）、protocol
+
+
+class ImBotState(_Frozen):
+    """官方接入服务报的运行状态：running、starting、stopped、unavailable、conflict、failed（带原因）。"""
+
+    kind: str
+    error: str | None = None
+    avatar: str | None = None
+
+
+class ImBot(_Frozen):
+    id: str
+    label: str
+    platform: str
+    app_id: str
+    enabled: bool
+    owner: ImOwner
+    created_at: int  # 毫秒
+    state: ImBotState
+    # 填已有应用的凭据建的，主人在飞书里私聊发绑定码之前是 False：这时它谁的消息都不理
+    bound: bool = True
+
+
+class ImBinding(_Frozen):
+    """绑定码：主人在飞书里私聊机器人发这 6 位数字认领它。只存在宿主内存里，过期、错太多次、宿主重启都要重新生成。"""
+
+    code: str
+    expires_at: int  # 毫秒
+
+
+class ImIssue(_Frozen):
+    """官方就绪检查的一条：code 是官方飞书连接器的问题码，message 是官方的英文说明，items 是缺的权限、事件，url 是去处理的页面。"""
+
+    code: str
+    message: str
+    items: tuple[str, ...] = ()
+    url: str | None = None
+
+
+class ImReadiness(_Frozen):
+    kind: Literal["ready", "incomplete", "unknown"]
+    issues: tuple[ImIssue, ...] = ()
+    error: str | None = None
+
+
 class OpenedSession(_Frozen):
     """宿主打开会话的结果。header 是官方会话头（宿主会话日志的第一行）：业务服务存一份，宿主的会话日志没了
     （K8s 上宿主换了机器、单机丢了数据卷）时随库里的事件写回（restore_log），见 conversations/host_log.py。"""
@@ -421,6 +506,29 @@ class AgentKernel(Protocol):
 
     # 长任务目标的自动续跑此刻开着没有（官方 dsh-goal 只记在宿主内存里、不进会话日志）；没有目标时 False
     async def goal_armed(self, session_id: str) -> bool: ...
+
+    # 个人助理的机器人（见上面 ImBot 一节）：没挂官方 IM 抛 ImUnavailable，机器人或扫码不存在抛 ImNotFound
+    async def im_start_provision(self, owner: ImOwner, label: str) -> ImProvision: ...
+
+    # 用已有飞书应用的凭据建机器人（先待绑定）；应用已经接过了抛 ImConflict
+    async def im_create_bot(self, owner: ImOwner, label: str, app_id: str, secret: str) -> tuple[ImBot, ImBinding]: ...
+
+    # 待绑定的机器人重新发绑定码；已经绑定了抛 ImConflict
+    async def im_issue_binding(self, bot_id: str) -> ImBinding: ...
+
+    async def im_provision(self, provision_id: str) -> ImProvision: ...
+
+    async def im_cancel_provision(self, provision_id: str) -> None: ...
+
+    async def im_bots(self, workspace_id: str, user_id: str | None = None) -> tuple[ImBot, ...]: ...
+
+    async def im_bot(self, bot_id: str) -> ImBot: ...
+
+    async def im_check(self, bot_id: str) -> ImReadiness: ...
+
+    async def im_set_enabled(self, bot_id: str, enabled: bool) -> ImBot: ...
+
+    async def im_remove(self, bot_id: str) -> None: ...
 
     # positions：各来源已经收到的官方序号（来源见 ROOT_SOURCE），宿主从那之后接着给（先补积压、再接实时，不断档）
     def subscribe(self, session_id: str, *, positions: Mapping[str, int] | None = None) -> AsyncIterator[KernelEvent]: ...

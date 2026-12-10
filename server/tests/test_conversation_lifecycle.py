@@ -86,6 +86,26 @@ async def test_listing_by_ids_fetches_only_my_own_in_one_request(sessionmaker):
     await writer.close()
 
 
+async def test_listing_by_preset_lists_my_assistant_conversations_for_pinning(sessionmaker):
+    """侧栏把个人助理的对话置顶：按会话预设取本人的，不论多久没动都在，不分页；预设格式不对拒绝。
+    个人助理的对话只由激活接口建，页面上带这个预设新建一律拒绝（这里的列出用别的预设测）。"""
+    kernel, erased = FakeKernel(), []
+    alice, bob, pump, writer = stack(kernel, sessionmaker, erased)
+    async with alice, bob:
+        refused = await alice.post(CONV, json={"title": "个人助理（飞书）", "preset": "im-assistant"})
+        assert refused.status_code == 403
+        mine = (await alice.post(CONV, json={"title": "造插件", "preset": "creator"})).json()["id"]
+        await alice.post(CONV, json={"title": "普通的"})
+        await bob.post(CONV, json={"title": "造插件", "preset": "creator"})
+        got = (await alice.get(CONV, params={"preset": "creator"})).json()
+        assert [c["id"] for c in got["items"]] == [mine] and got["next"] is None
+        assert got["items"][0]["preset"] == "creator"
+        assert (await alice.get(CONV, params={"preset": "im-assistant"})).json()["items"] == []
+        assert (await alice.get(CONV, params={"preset": "Not Valid"})).status_code == 422
+    await pump.close()
+    await writer.close()
+
+
 async def test_delete_releases_host_session_and_erases_everything(sessionmaker):
     kernel, erased = FakeKernel([[session_event(1, "turn/start", {"turn": 1})]]), []
     alice, bob, pump, writer = stack(kernel, sessionmaker, erased)

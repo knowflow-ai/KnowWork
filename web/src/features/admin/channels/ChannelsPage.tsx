@@ -4,12 +4,14 @@
  * 运行记录里按它筛；认人的私聊按提问人本人回答、记在本人名下，「谁在问」里显示成员姓名，另列没认出的人。
  * 机器人一律长连接，服务器主动连出去，不用开入站端口。连接状态与最近一次错误在表里看。
  * 网页嵌入不用连接：开着就能用，「嵌入代码」里复制悬浮窗、整页与分享链接（EmbedCodeSheet）。
+ * IM 机器人能「检查配置」：还缺什么、去哪儿处理（Readiness.tsx）。
+ * 「个人助理」标签：员工把自己的个人助理接进飞书，管理员开关、看谁接了、停掉某一个（AssistantsTab.tsx）。
  */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { Plus } from '@openai/apps-sdk-ui/components/Icon';
 import { useQuery } from '@tanstack/react-query';
-import { Link } from 'react-router';
+import { Link, useSearchParams } from 'react-router';
 import {
   BUILT_IN_CHANNEL_MODES,
   deleteChannel,
@@ -27,6 +29,7 @@ import {
   type StrangerReason,
 } from '../../../api/channels';
 import { Sheet } from '../../../ui/Sheet';
+import { Tabs } from '../../../ui/Tabs';
 import { Skeleton } from '../../../ui/Skeleton';
 import { StatusDot, type Tone } from '../../../ui/StatusDot';
 import { Table, type Column } from '../../../ui/Table';
@@ -35,8 +38,11 @@ import { AdminPage, Toolbar } from '../AdminPage';
 import { RowActions } from '../common';
 import { KEYS } from '../queries';
 import { useAction } from '../useAction';
+import { AssistantsTab } from './AssistantsTab';
 import { ChannelDialog } from './ChannelDialog';
 import { EmbedCodeSheet } from './EmbedCodeSheet';
+import { ReadinessDialog } from './Readiness';
+import { channelCheck } from './readinessCheck';
 
 const STATUS: Readonly<Record<ChannelStatus, { readonly tone: Tone; readonly label: string }>> = {
   connected: { tone: 'success', label: '已连接' },
@@ -168,6 +174,7 @@ function Strangers({
 }
 
 export default function ChannelsPage() {
+  const [params, setParams] = useSearchParams();
   // 连接中、出错时状态会变：每 10 秒刷新一次
   const channels = useQuery({ queryKey: KEYS.channels, queryFn: listChannels, refetchInterval: 10_000 });
   const modes = useQuery({ queryKey: [...KEYS.channels, 'answer-modes'], queryFn: listChannelAnswerModes });
@@ -176,6 +183,7 @@ export default function ChannelsPage() {
   const [editing, setEditing] = useState<{ readonly item?: Channel } | null>(null);
   const [people, setPeople] = useState<Channel | null>(null);
   const [code, setCode] = useState<Channel | null>(null);
+  const [checking, setChecking] = useState<Channel | null>(null);
   const toggle = useAction(
     ({ id, enabled }: { readonly id: string; readonly enabled: boolean }) => setChannelEnabled(id, enabled),
     { invalidate: [KEYS.channels], failure: '没能改，请稍后重试' },
@@ -243,6 +251,9 @@ export default function ChannelsPage() {
             { key: 'edit', label: '修改', onClick: () => setEditing({ item: c }) },
             ...(c.platform === 'web' ? [{ key: 'code', label: '嵌入代码', onClick: () => setCode(c) }] : []),
             { key: 'people', label: '谁在问', onClick: () => setPeople(c) },
+            ...(c.platform === 'web'
+              ? []
+              : [{ key: 'check', label: '检查配置', onClick: () => setChecking(c) }]),
             {
               key: 'toggle',
               label: c.enabled ? '停用' : '启用',
@@ -263,11 +274,8 @@ export default function ChannelsPage() {
       ),
     },
   ];
-  return (
-    <AdminPage
-      title="渠道"
-      description="让员工在企业微信、飞书、钉钉里，或在你们自己的网站上直接向智能体提问，不用登录 KnowWork。它只查给它选的资料；谁能找到机器人由 IM 平台的可见范围决定，网页嵌入只能嵌在允许的网站里。"
-    >
+  const channelsTab = (
+    <>
       <Toolbar
         right={
           <Button color="primary" onClick={() => setEditing({})}>
@@ -286,9 +294,29 @@ export default function ChannelsPage() {
           empty={channels.isError ? '没能加载渠道，请刷新重试' : '还没有渠道'}
         />
       )}
+    </>
+  );
+  const items = [
+    { key: 'channels', label: '机器人与网页嵌入', children: channelsTab },
+    { key: 'assistant', label: '个人助理', children: <AssistantsTab /> },
+  ];
+  const value = items.find((item) => item.key === params.get('tab'))?.key ?? 'channels';
+  return (
+    <AdminPage
+      title="渠道"
+      description="让员工在企业微信、飞书、钉钉里，或在你们自己的网站上直接向智能体提问，不用登录 KnowWork。它只查给它选的资料；谁能找到机器人由 IM 平台的可见范围决定，网页嵌入只能嵌在允许的网站里。员工也能把自己的个人助理接进飞书。"
+    >
+      <Tabs items={items} value={value} onChange={(tab) => setParams({ tab }, { replace: true })} />
       {editing ? <ChannelDialog channel={editing.item} onClose={() => setEditing(null)} /> : null}
       {people ? <SessionsSheet channel={people} onClose={() => setPeople(null)} /> : null}
       {code ? <EmbedCodeSheet channel={code} onClose={() => setCode(null)} /> : null}
+      {checking ? (
+        <ReadinessDialog
+          source={channelCheck(checking.id)}
+          name={checking.name}
+          onClose={() => setChecking(null)}
+        />
+      ) : null}
     </AdminPage>
   );
 }

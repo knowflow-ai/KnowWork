@@ -50,6 +50,8 @@ export interface PluginRow {
   readonly panel?: { readonly plugin: string; readonly ui: string; readonly title: string };
   /** 自己装的：已经提交给管理员 */
   readonly submitted: boolean;
+  /** 自己装的：管理员退回了最近一次提交（卡片里写原因） */
+  readonly rejected?: string;
   readonly toggle: (enabled: boolean) => Promise<unknown>;
   readonly view: PluginDetailView;
 }
@@ -72,7 +74,8 @@ function uploadStatus(upload: MyUpload): string {
         ? '新版本没通过'
         : undefined;
   if (upload.locked) return join('管理员已设为默认启用', update);
-  return join(upload.enabled ? '可用' : '没开', update, upload.submitted ? '已提交到空间' : undefined);
+  const submission = upload.submitted ? '已提交到空间' : upload.rejection ? '提交被退回' : undefined;
+  return join(upload.enabled ? '可用' : '没开', update, submission);
 }
 
 /** 能在云端对话里用（输入框 @ 里列）：同 openableInCloud，但不要求有界面（没界面的 @ 了这一问优先用它的工具） */
@@ -119,6 +122,9 @@ function uploadRow(upload: MyUpload, cloudAvailable: boolean, uiNetwork: boolean
       ? { panel: { plugin: upload.id, ui: panel.id, title: panel.title || title } }
       : {}),
     submitted: upload.submitted,
+    ...(upload.rejection && !upload.submitted
+      ? { rejected: `管理员退回了提交：${upload.rejection}。改好以后可以再提交` }
+      : {}),
     toggle: (enabled) => switchMyUpload(upload.id, enabled),
     view: uploadDetailView(
       upload,

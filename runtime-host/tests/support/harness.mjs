@@ -5,7 +5,7 @@
 
 import { spawn } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
-import { mkdtempSync, cpSync, mkdirSync, symlinkSync, rmSync } from 'node:fs'
+import { mkdtempSync, cpSync, mkdirSync, readFileSync, symlinkSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -27,7 +27,18 @@ export function freshDshHome() {
   mkdirSync(join(profile, 'node_modules', '@knowwork'), { recursive: true })
   symlinkSync(join(ROOT, 'plugins', 'dsh-host'), join(profile, 'node_modules', '@knowwork', 'dsh-host'))
   symlinkSync(join(ROOT, 'plugins', 'host-bundle'), join(profile, 'node_modules', '@knowwork', 'dsh-host-bundle'))
+  // 宿主另装、配置补丁按包名引用的官方包（官方 IM），同试装宿主（server 的 hosts/launcher.py profile_packages）
+  for (const name of profilePackages()) {
+    mkdirSync(dirname(join(profile, 'node_modules', name)), { recursive: true })
+    symlinkSync(join(ROOT, 'node_modules', name), join(profile, 'node_modules', name))
+  }
   return home
+}
+
+/** host-bundle/package.json 的 knowwork.profilePackages */
+export function profilePackages() {
+  const manifest = JSON.parse(readFileSync(join(ROOT, 'plugins', 'host-bundle', 'package.json'), 'utf8'))
+  return manifest.knowwork?.profilePackages ?? []
 }
 
 /**

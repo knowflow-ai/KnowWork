@@ -21,7 +21,7 @@ services:
 
   egress-proxy:
     # 同一个业务服务镜像换启动命令（同 model-gateway）
-    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-server:${KNOWWORK_VERSION:-v0.1.6}
+    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-server:${KNOWWORK_VERSION:-v0.1.7}
     pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
     restart: unless-stopped
     read_only: true

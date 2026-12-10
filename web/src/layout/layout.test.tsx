@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '../test/user';
-import { jsonResponse, ME, renderWithApp, routeFetch } from '../test/render';
+import { jsonResponse, ME, renderWithApp, routeFetch, type RecordedCall } from '../test/render';
 import { AdminLayout } from './AdminLayout';
 import { AppLayout } from './AppLayout';
 import { flattenPages } from '../features/conversations/queries';
@@ -48,13 +48,110 @@ function api(admin: boolean, extra = {}) {
     'GET /api/auth/me': jsonResponse(ME),
     'GET /api/workspaces/default/me/check': jsonResponse({ allowed: admin }),
     'GET /api/workspaces/default/conversations': (call) =>
-      jsonResponse(call.query.get('before') ? page2 : page1),
+      // 带 preset 的是侧栏置顶的个人助理对话：默认没有
+      call.query.get('preset')
+        ? jsonResponse({ items: [], next: null })
+        : jsonResponse(call.query.get('before') ? page2 : page1),
     'POST /api/auth/logout': new Response(null, { status: 204 }),
     ...extra,
   });
 }
 
 describe('AppLayout 与侧栏', () => {
+  it('站内通知：账号按钮旁一个铃铛，有没读的带小圆点；点一条跳过去并标已读，可以全部标为已读', async () => {
+    let items = [
+      {
+        id: 'ntf_1',
+        kind: 'suggestions.weekly',
+        title: '差旅与报销：这周新出 3 条建议',
+        body: '有人说答错了 1 次',
+        link: '/library/kb_1?tab=improve',
+        created_at: '2026-12-14T01:00:00Z',
+        read: false,
+        count: 3,
+      },
+      {
+        id: 'ntf_2',
+        kind: 'suggestions.weekly',
+        title: '星辰商贸销售：这周解决了 2 条',
+        body: '',
+        link: '/metrics',
+        created_at: '2026-12-07T01:00:00Z',
+        read: true,
+      },
+    ];
+    const calls = api(false, {
+      'GET /api/workspaces/default/me/notifications': () =>
+        jsonResponse({ items, unread: items.some((item) => !item.read) }),
+      'POST /api/workspaces/default/me/notifications/read': (call: RecordedCall) => {
+        const ids = (call.body as { ids?: string[] } | undefined)?.ids;
+        items = items.map((item) => (!ids || ids.includes(item.id) ? { ...item, read: true } : item));
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
+    const bell = await screen.findByRole('button', { name: '通知，有没读的' });
+    await userEvent.click(bell);
+    expect(await screen.findByText('有人说答错了 1 次')).toBeInTheDocument();
+    expect(screen.getByText(/^3 条 · /)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '全部标为已读' })).toBeInTheDocument();
+    expect(screen.getAllByLabelText('没读')).toHaveLength(1); // 没读的一条前面有小圆点
+    await userEvent.click(screen.getByRole('button', { name: /差旅与报销：这周新出 3 条建议/ }));
+    await waitFor(() =>
+      expect(calls.find('POST', '/api/workspaces/default/me/notifications/read')[0]?.body).toEqual({
+        ids: ['ntf_1'],
+      }),
+    );
+    expect(await screen.findByRole('button', { name: '通知' })).toBeInTheDocument();
+    expect(screen.queryByText('有人说答错了 1 次')).toBeNull();
+  });
+
+  it('站内通知：看过就算读过，面板关上时把看过的没读的标掉，下次打开分得出哪些是新的', async () => {
+    let items = [
+      {
+        id: 'ntf_3',
+        kind: 'suggestions.new',
+        title: '差旅与报销：有新的待处理建议',
+        body: '',
+        link: '/library?gaps=kb_1',
+        created_at: '2026-12-10T01:00:00Z',
+        read: false,
+        count: 1,
+      },
+    ];
+    const calls = api(false, {
+      'GET /api/workspaces/default/me/notifications': () =>
+        jsonResponse({ items, unread: items.some((item) => !item.read) }),
+      'POST /api/workspaces/default/me/notifications/read': (call: RecordedCall) => {
+        const ids = (call.body as { ids: string[] }).ids;
+        items = items.map((item) => (ids.includes(item.id) ? { ...item, read: true } : item));
+        return new Response(null, { status: 204 });
+      },
+    });
+    renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
+    await userEvent.click(await screen.findByRole('button', { name: '通知，有没读的' }));
+    expect(await screen.findByLabelText('没读')).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}'); // 看完关上，没点哪一条
+    await waitFor(() =>
+      expect(calls.find('POST', '/api/workspaces/default/me/notifications/read')[0]?.body).toEqual({
+        ids: ['ntf_3'],
+      }),
+    );
+    await userEvent.click(await screen.findByRole('button', { name: '通知' }));
+    expect(await screen.findByText('差旅与报销：有新的待处理建议')).toBeInTheDocument();
+    expect(screen.queryByLabelText('没读')).toBeNull();
+  });
+
+  it('站内通知：没有时是一个灰色铃铛，点开写「还没有通知」', async () => {
+    api(false, {
+      'GET /api/workspaces/default/me/notifications': jsonResponse({ items: [], unread: false }),
+    });
+    renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
+    await userEvent.click(await screen.findByRole('button', { name: '通知' }));
+    expect(await screen.findByText('还没有通知')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '全部标为已读' })).toBeNull();
+  });
+
   it('侧栏可以收起成只有图标的窄栏（照 ChatGPT）：入口名字放进悬停提示，最近会话不显示；记在本浏览器里；快捷键也能切换', async () => {
     api(false);
     renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
@@ -88,6 +185,33 @@ describe('AppLayout 与侧栏', () => {
     expect(nav).not.toHaveClass('is-collapsed');
     expect(useSidebar.getState()).toMatchObject({ collapsed: false, folded: false });
     act(() => useSidebar.getState().fold(false));
+  });
+
+  it('个人助理的对话置顶：不在最近一页里也排在最上面，下面的列表不重复', async () => {
+    const assistant = {
+      id: 'im-1',
+      title: '个人助理（飞书）',
+      source: 'feishu',
+      preset: 'im-assistant',
+      createdAt: null,
+      updatedAt: null,
+    };
+    api(false, {
+      'GET /api/workspaces/default/conversations': (call: { query: URLSearchParams }) =>
+        jsonResponse(
+          call.query.get('preset') === 'im-assistant'
+            ? { items: [assistant], next: null }
+            : { items: [...page1.items, assistant], next: null },
+        ),
+    });
+    renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
+    const pinned = await screen.findByRole('link', { name: /个人助理（飞书）/ });
+    expect(pinned).toHaveAttribute('href', '/chat/im-1');
+    const links = screen
+      .getAllByRole('link')
+      .filter((link) => link.getAttribute('href')?.startsWith('/chat/'));
+    expect(links[0]).toBe(pinned);
+    expect(screen.getAllByRole('link', { name: /个人助理（飞书）/ })).toHaveLength(1);
   });
 
   it('显示新对话、分页的最近会话与用户；管理入口不在侧栏，在用户菜单里', async () => {
@@ -147,6 +271,39 @@ describe('AppLayout 与侧栏', () => {
     expect(await within(link).findByLabelText('1 个待处理')).toHaveTextContent('1');
   });
 
+  it('使用端提醒管理员：成员提交上来的技能、插件一共几个，账号按钮和「管理后台」旁边显示，点进去直接到待处理的那一页', async () => {
+    const uploads = (submitted: boolean) =>
+      jsonResponse({
+        plugins: [],
+        member_plugins: [{ id: 'pi_1', name: 'team-expense', scope: 'personal', owner: 'u-a', submitted }],
+        settings: { allow_personal: true, allow_personal_device: true, blocked: [] },
+        cloud_available: true,
+      });
+    api(true, {
+      'GET /api/workspaces/default/skill-submissions': jsonResponse({ submissions: [] }),
+      'GET /api/workspaces/default/plugins/uploads': uploads(true),
+    });
+    renderWithApp(<AppLayout />, {
+      route: '/chat',
+      path: '*',
+      extraRoutes: { '/admin/plugins': <div>插件管理页</div> },
+    });
+    const account = await screen.findByRole('button', { name: '账号菜单，1 个待处理' });
+    expect(within(account).getByLabelText('1 个待处理')).toHaveTextContent('1');
+    await userEvent.click(account);
+    await userEvent.click(await screen.findByRole('menuitem', { name: /管理后台\s*1 个待处理/ }));
+    expect(await screen.findByText('插件管理页')).toBeInTheDocument();
+  });
+
+  it('使用端提醒：普通成员不去取待处理，账号按钮照旧', async () => {
+    const member = api(false);
+    renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
+    await screen.findByRole('link', { name: /季度总结/ });
+    expect(screen.getByRole('button', { name: '账号菜单' })).toBeInTheDocument();
+    expect(member.find('GET', '/api/workspaces/default/skill-submissions')).toHaveLength(0);
+    expect(member.find('GET', '/api/workspaces/default/plugins/uploads')).toHaveLength(0);
+  });
+
   it('使用端的用户菜单里选回答语言，浏览器记住所选；管理后台的菜单里没有这一项', async () => {
     api(false);
     renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
@@ -175,7 +332,12 @@ describe('AppLayout 与侧栏', () => {
     fireEvent.click(await screen.findByRole('menuitemradio', { name: '财务部' }));
     await waitFor(() => expect(useWorkspaceStore.getState().id).toBe('ws2'));
     expect(window.localStorage.getItem('kw.workspace')).toBe('ws2');
-    await waitFor(() => expect(calls.find('GET', '/api/workspaces/ws2/conversations')).toHaveLength(1));
+    // 分页的最近会话只取一次（置顶的个人助理对话另带 preset 取，不算在内）
+    await waitFor(() =>
+      expect(
+        calls.find('GET', '/api/workspaces/ws2/conversations').filter((call) => !call.query.has('preset')),
+      ).toHaveLength(1),
+    );
   });
 
   it('只在一个空间里时没有切换空间这一项', async () => {

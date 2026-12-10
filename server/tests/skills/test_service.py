@@ -12,7 +12,7 @@ from .conftest import actor, skill_zip
 
 pytestmark = pytest.mark.anyio
 
-EXTRACT = {"allowed": "extract_records kw_now", "completion": "extract_records"}
+EXTRACT = {"allowed": "extract_records subagent", "completion": "extract_records"}
 
 
 async def test_install_personal_is_published_at_once_and_private(env):
@@ -124,7 +124,7 @@ async def test_one_tool_one_skill_across_scopes(env):
     with pytest.raises(SkillConflict) as caught:
         await svc.install(actor("carol"), "personal", skill_zip("my-extract", **EXTRACT))
     assert caught.value.code == "tool_already_claimed"
-    other = await svc.install(actor("bob"), "workspace", skill_zip("report", allowed="kw_now"))
+    other = await svc.install(actor("bob"), "workspace", skill_zip("report", allowed="subagent"))
     with pytest.raises(SkillConflict):
         await svc.replace_draft(actor("bob"), other.id, skill_zip("report", **EXTRACT))
 

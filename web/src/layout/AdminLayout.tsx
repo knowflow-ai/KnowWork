@@ -12,17 +12,8 @@ import { RequireAdmin } from '../features/auth/RequireAdmin';
 import { BrandMark } from '../features/brand/BrandMark';
 import { useBrandHead, useIsSystemAdmin } from '../features/brand/queries';
 import { adminNav, linkClass, systemNav } from './nav';
+import { SidebarCount } from './SidebarCount';
 import { UserMenu } from './UserMenu';
-
-/** 菜单上的待办数：没有就不显示 */
-function SidebarCount({ count, label }: { readonly count: number; readonly label: string }) {
-  if (count === 0) return null;
-  return (
-    <span className="kw-sidebar-count" aria-label={`${count} ${label}`}>
-      {count > 99 ? '99+' : count}
-    </span>
-  );
-}
 
 /** 「技能」菜单上的待审数：有成员提交上来的个人技能时提醒管理员去审。 */
 function PendingSkillCount() {

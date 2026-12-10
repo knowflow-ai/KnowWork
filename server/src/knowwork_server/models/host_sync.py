@@ -21,8 +21,11 @@ Push = Callable[[tuple[ChatModel, ...]], Awaitable[None]]
 
 
 def host_models_of(chats: tuple[ChatModel, ...]) -> tuple[HostModel, ...]:
-    """推给宿主的样子（别名、名字、能不能看图）：服务端宿主与用户设备上的本机宿主收同一份（kernel/wire.py 的 models_body）。"""
-    return tuple(HostModel(id=c.alias, name=c.name, vision=c.vision) for c in chats)
+    """推给宿主的样子（别名、名字、能不能看图、上下文长度与最大输出、是不是 default 落到的那个）：服务端宿主与用户
+    设备上的本机宿主收同一份（kernel/wire.py 的 models_body）。上下文长度要推过去：宿主不知道就按自己的默认值（131072）
+    算，32K 的模型一轮里读多了资料会在压缩之前就撞上限（12-08 飞书里问一句就失败）。"""
+    return tuple(HostModel(id=c.alias, name=c.name, vision=c.vision, context_window=c.context_length,
+                           max_output=c.max_output_tokens, default=c.default) for c in chats)
 
 
 class ChatModelSource(Protocol):

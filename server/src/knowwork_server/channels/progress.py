@@ -22,7 +22,6 @@ LABELS = {
     "write": "写入文件",
     "edit": "修改文件",
     "present": "交付文件",
-    "kw_now": "获取当前时间",
     "skill": "加载技能",
     "subagent": "交给子任务",
 }
