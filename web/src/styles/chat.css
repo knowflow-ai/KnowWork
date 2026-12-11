@@ -371,6 +371,7 @@
 .kw-user-bubble {
   max-width: 70%;
   background: var(--kw-user-bubble-bg);
+  color: var(--kw-user-bubble-fg);
   border-radius: var(--radius-3xl);
   padding: 10px 16px;
   font-size: var(--font-text-md-size);
@@ -514,7 +515,7 @@
   padding: 0 5px;
   border: none;
   border-radius: var(--radius-md);
-  background: var(--kw-user-bubble-bg);
+  background: var(--kw-chip-bg);
   color: var(--color-text-secondary);
   font-size: var(--font-text-xs-size);
   line-height: 16px;
@@ -871,7 +872,7 @@ a.kw-source-item:hover {
   overflow: auto;
   padding: 8px 12px;
   border-radius: var(--radius-md);
-  background: var(--kw-user-bubble-bg);
+  background: var(--kw-chip-bg);
   color: var(--color-text);
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   font-size: var(--font-text-xs-size);
@@ -1007,14 +1008,14 @@ a.kw-source-item:hover {
   margin-left: 6px;
   padding: 0 6px;
   border-radius: var(--radius-md);
-  background: var(--kw-user-bubble-bg);
+  background: var(--kw-chip-bg);
   color: var(--color-text-secondary);
   font-size: var(--font-text-xs-size);
 }
 
 .kw-question-reply {
   font-size: var(--font-text-sm-size);
-  color: var(--color-text);
+  color: var(--kw-user-bubble-fg);
   word-break: break-word;
 }
 

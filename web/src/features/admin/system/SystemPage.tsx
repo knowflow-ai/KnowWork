@@ -1,6 +1,6 @@
 /**
- * 系统设置：整套部署共用的品牌（名称、Logo）与系统信息。只有系统管理员（初始化时建的账号）能进，
- * 服务端同样逐个接口判定。改完品牌，侧栏、登录页、浏览器标签页都跟着变。
+ * 系统设置：整套部署共用的品牌（名称、Logo、主题色）与系统信息。只有系统管理员（初始化时建的账号）能进，
+ * 服务端同样逐个接口判定。改完品牌，侧栏、登录页、浏览器标签页都跟着变；主题色点了就生效（同 Logo）。
  */
 import { useRef, useState, type FormEvent } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -15,6 +15,8 @@ import {
   MAX_BRAND_NAME,
   renameBrand,
   resetLogo,
+  setBrandTheme,
+  THEME_COLORS,
   uploadLogo,
   validateBrandName,
   validateLogo,
@@ -138,6 +140,33 @@ function LogoForm() {
   );
 }
 
+function ThemeForm() {
+  const brand = useBrand();
+  const change = useBrandChange(setBrandTheme, '主题色已保存', '主题色没能保存，请稍后重试');
+  return (
+    <Field label="主题色" help="侧栏、你发的消息、主按钮和链接跟着换；默认是黑白">
+      <div className="kw-theme-options" role="radiogroup" aria-label="主题色">
+        {THEME_COLORS.map((option) => (
+          <button
+            key={option.value}
+            type="button"
+            role="radio"
+            aria-checked={brand.theme === option.value}
+            className="kw-theme-option"
+            disabled={change.isPending}
+            onClick={() => {
+              if (brand.theme !== option.value) change.mutate(option.value);
+            }}
+          >
+            <span className={`kw-theme-dot is-${option.value}`} aria-hidden="true" />
+            {option.label}
+          </button>
+        ))}
+      </div>
+    </Field>
+  );
+}
+
 function SystemInfoList() {
   const info = useQuery({ queryKey: ['system', 'info'], queryFn: getSystemInfo });
   if (info.isPending) return <Skeleton rows={3} />;
@@ -181,6 +210,7 @@ export default function SystemPage() {
         </div>
         <NameForm />
         <LogoForm />
+        <ThemeForm />
       </section>
       <section className="kw-system-section" aria-label="系统信息">
         <h2>系统信息</h2>

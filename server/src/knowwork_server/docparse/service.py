@@ -10,9 +10,13 @@
 - 解析模式（backend）：auto 不强制，按用途定（知识库 hybrid-http-client、附件 pipeline）；也可以强制 vlm-http-client、
   hybrid-http-client 或 pipeline，附件与知识库都按它走。hybrid 自动判断版面有时效果不好，整页交给 VLM 更稳。
   选了要 VLM 服务的模式就必须填地址，保存时拦住，不让它悄悄退回 pipeline；
-- 会话附件与扩展共用这一份（档位、图片解析增强各自按用途定，不在这里配）。
+- 会话附件与扩展共用这一份（档位、图片解析增强各自按用途定，不在这里配）；
+- 部署方式（kind）：内置的是本地部署的 MinerU；扩展登记的别的方式（kinds.py）地址固定、必须有令牌，VLM 服务地址与
+  解析模式对它不适用（启用时才要求令牌）。换部署方式时原来的令牌一律清掉（一家的令牌不能发给另一家）；存的部署方式没有扩展登记
+  （扩展没启用）时当作没配，不退回环境变量；测试连接只用同一种部署方式下存的令牌。
 """
 
+import logging
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
@@ -29,7 +33,10 @@ from ..access.rls import set_workspace
 from ..attachments.mineru import HTTP_CLIENT_BACKENDS
 from ..attachments.settings import AttachmentSettings
 from ..models.crypto import SecretBox, SecretError, last4
+from .kinds import SELF_HOSTED, ParserKind, ParserKinds
 from .models import DocumentParserRow
+
+log = logging.getLogger(__name__)
 
 CACHE_SECONDS = 5.0
 SECRET_SCOPE = "document-parser"  # 加密时的关联数据：解不开别处的密文
@@ -50,6 +57,29 @@ class ParserConfig:
     source: str
     server_url: str | None = None  # VLM 推理服务；不配时要它的后端退回 pipeline
     backend: str | None = None     # 强制的解析模式；None 是自动（按调用方的默认）
+    kind: str = SELF_HOSTED        # 部署方式；不是本地部署的由登记它的扩展造客户端
+
+
+@dataclass(frozen=True)
+class KindView:
+    """「部署方式」里的一项。fixed_url：地址固定（扩展登记的），界面只让填令牌。"""
+
+    kind: str
+    label: str
+    fixed_url: bool
+    notice: str
+    token_help: str
+
+
+SELF_HOSTED_VIEW = KindView(kind=SELF_HOSTED, label="本地部署", fixed_url=False, notice="", token_help="")
+
+
+class ParserError(Exception):
+    """保存的配置不合规（部署方式没登记、缺令牌）：接口回 422，message 直接给管理员看。"""
+
+    def __init__(self, message: str) -> None:
+        super().__init__(message)
+        self.message = message
 
 
 @dataclass(frozen=True)
@@ -66,6 +96,9 @@ class ParserView:
     lang: str
     max_concurrency: int
     updated_at: datetime | None
+    kind: str = SELF_HOSTED
+    available: bool = True                    # 存的部署方式现在能用（登记它的扩展启用着）
+    kinds: tuple[KindView, ...] = (SELF_HOSTED_VIEW,)
 
 
 @dataclass(frozen=True)
@@ -82,27 +115,33 @@ def _clean_url(value: str) -> str:
     return value
 
 
+def _optional_url(value: str) -> str:
+    """扩展登记的部署方式不用填地址，空着就是空着；本地部署时要不要填由模型校验拦。"""
+    return _clean_url(value) if value.strip() else ""
+
+
 class ParserSave(BaseModel):
     """保存界面里的配置。api_key：不传（None）保持原样，空字符串清掉，其余是新令牌。"""
 
     model_config = ConfigDict(extra="forbid")
+    kind: Annotated[str, Field(max_length=16)] = SELF_HOSTED
     enabled: bool = True
-    base_url: Annotated[str, Field(max_length=500)]
+    base_url: Annotated[str, Field(max_length=500)] = ""
     server_url: Annotated[str, Field(max_length=500)] = ""  # 空字符串是不用 VLM 服务
     backend: Backend = AUTO
     api_key: Annotated[str | None, Field(max_length=500)] = None
     lang: Lang = "ch"
     max_concurrency: Annotated[int, Field(ge=1, le=64)] = 3
 
-    _url = field_validator("base_url")(_clean_url)
-
-    @field_validator("server_url")
-    @classmethod
-    def _vlm(cls, value: str) -> str:
-        return _clean_url(value) if value.strip() else ""
+    _url = field_validator("base_url")(_optional_url)
+    _vlm = field_validator("server_url")(_optional_url)
 
     @model_validator(mode="after")
-    def _vlm_needed(self) -> "ParserSave":
+    def _self_hosted_needs(self) -> "ParserSave":
+        if self.kind != SELF_HOSTED:
+            return self
+        if not self.base_url:
+            raise ValueError("要填 MinerU 的地址，例如 http://mineru:8000")
         if self.enabled and self.backend in HTTP_CLIENT_BACKENDS and not self.server_url:
             raise ValueError("VLM、hybrid 模式要填 VLM 服务地址；没有 VLM 服务时选 pipeline 或自动")
         return self
@@ -112,15 +151,24 @@ class ParserTest(BaseModel):
     """测试连接：用表单里还没保存的值测；令牌不填时用已存的。"""
 
     model_config = ConfigDict(extra="forbid")
-    base_url: Annotated[str, Field(max_length=500)]
+    kind: Annotated[str, Field(max_length=16)] = SELF_HOSTED
+    base_url: Annotated[str, Field(max_length=500)] = ""
     api_key: Annotated[str | None, Field(max_length=500)] = None
 
-    _url = field_validator("base_url")(_clean_url)
+    _url = field_validator("base_url")(_optional_url)
+
+    @model_validator(mode="after")
+    def _self_hosted_needs_url(self) -> "ParserTest":
+        if self.kind == SELF_HOSTED and not self.base_url:
+            raise ValueError("要填 MinerU 的地址，例如 http://mineru:8000")
+        return self
 
 
 class DocumentParsers:
     def __init__(self, sessionmaker: async_sessionmaker, master_key: str, env: AttachmentSettings | None = None, *,
-                 http: httpx.AsyncClient | None = None, clock: Callable[[], float] = time.monotonic) -> None:
+                 http: httpx.AsyncClient | None = None, clock: Callable[[], float] = time.monotonic,
+                 kinds: ParserKinds | None = None) -> None:
+        self.kinds = kinds or ParserKinds()  # 扩展登记的部署方式；同一个实例交给取客户端的一方（MinerUProvider）
         self._sessionmaker = sessionmaker
         self._box = SecretBox.from_master_key(master_key)
         self._env = env or AttachmentSettings()
@@ -151,7 +199,15 @@ class DocumentParsers:
         return config
 
     def _config(self, row: DocumentParserRow) -> ParserConfig | None:
-        if not row.enabled or not row.base_url:
+        if not row.enabled:
+            return None
+        if row.kind != SELF_HOSTED:
+            found, secret = self.kinds.get(row.kind), self._secret(row)
+            if found is None or not secret:
+                return None
+            return ParserConfig(base_url=found.base_url, api_key=secret, lang=row.lang,
+                                max_concurrency=row.max_concurrency, source="settings", kind=row.kind)
+        if not row.base_url:
             return None
         return ParserConfig(base_url=row.base_url, api_key=self._secret(row), lang=row.lang,
                             max_concurrency=row.max_concurrency, source="settings", server_url=row.server_url or None,
@@ -173,31 +229,56 @@ class DocumentParsers:
         except SecretError:  # 换了主密钥：当作没有令牌，测试连接时会提示令牌不对
             return None
 
+    def _kind_views(self) -> tuple[KindView, ...]:
+        return (SELF_HOSTED_VIEW, *(KindView(kind=k.kind, label=k.label, fixed_url=True, notice=k.notice,
+                                             token_help=k.token_help) for k in self.kinds.all()))
+
     async def view(self) -> ParserView:
         async with self._tx() as session:
             row = await self._row(session)
+        kinds = self._kind_views()
         if row is not None:
-            return ParserView(source="settings", enabled=row.enabled, base_url=row.base_url,
+            found = self.kinds.get(row.kind)
+            return ParserView(source="settings", enabled=row.enabled,
+                              base_url=found.base_url if found is not None else row.base_url,
                               server_url=row.server_url or "", backend=row.backend or AUTO,
                               api_key_set=bool(row.api_key_ciphertext), api_key_last4=row.api_key_last4,
-                              lang=row.lang, max_concurrency=row.max_concurrency, updated_at=row.updated_at)
+                              lang=row.lang, max_concurrency=row.max_concurrency, updated_at=row.updated_at,
+                              kind=row.kind, available=row.kind == SELF_HOSTED or found is not None, kinds=kinds)
         env = self._env
         return ParserView(source="env" if env.mineru_configured else "none", enabled=env.mineru_configured,
                           base_url=env.mineru_base_url, server_url=env.mineru_server_url, backend=AUTO,
                           api_key_set=False, api_key_last4=None, lang=env.mineru_lang,
-                          max_concurrency=env.mineru_max_concurrency, updated_at=None)
+                          max_concurrency=env.mineru_max_concurrency, updated_at=None, kinds=kinds)
+
+    def _registered(self, kind: str) -> ParserKind | None:
+        """保存、测试时认部署方式：本地部署的是 None，没登记的报错。"""
+        if kind == SELF_HOSTED:
+            return None
+        found = self.kinds.get(kind)
+        if found is None:
+            raise ParserError("没有这种部署方式（提供它的扩展没有启用）")
+        return found
 
     async def save(self, actor: str, body: ParserSave) -> ParserView:
+        registered = self._registered(body.kind)
+        key = body.api_key.strip() if body.api_key is not None else None
         async with self._tx() as session:
             row = await self._row(session, lock=True)
+            switched = row is not None and row.kind != body.kind
+            keeps_token = row is not None and not switched and bool(row.api_key_ciphertext)
+            # 停用时不要求令牌（停用就是没配，用不到它）
+            if registered is not None and body.enabled and not key and not (key is None and keeps_token):
+                raise ParserError("要填 Token")
             if row is None:
-                row = DocumentParserRow(workspace_id=PLATFORM_WORKSPACE_ID, kind="mineru")
+                row = DocumentParserRow(workspace_id=PLATFORM_WORKSPACE_ID, kind=body.kind)
                 session.add(row)
-            row.enabled, row.base_url, row.lang = body.enabled, body.base_url, body.lang
-            row.server_url, row.backend = body.server_url or None, body.backend
+            row.kind, row.enabled, row.lang = body.kind, body.enabled, body.lang
+            row.base_url = registered.base_url if registered is not None else body.base_url
+            row.server_url = None if registered is not None else body.server_url or None
+            row.backend = AUTO if registered is not None else body.backend
             row.max_concurrency, row.updated_by = body.max_concurrency, actor
-            if body.api_key is not None:
-                key = body.api_key.strip()
+            if key is not None or switched:  # 换了部署方式又没给新令牌：原来的清掉
                 row.api_key_ciphertext = self._box.encrypt(key, workspace_id=row.workspace_id,
                                                            provider_id=SECRET_SCOPE) if key else None
                 row.api_key_last4 = last4(key) if key else None
@@ -205,8 +286,14 @@ class DocumentParsers:
         return await self.view()
 
     async def probe(self, body: ParserTest) -> ProbeView:
-        """取 /openapi.json：连得上、令牌对、有 MinerU 的解析接口才算通。"""
-        api_key = body.api_key.strip() if body.api_key else await self._saved_key()
+        """本地部署的取 /openapi.json：连得上、令牌对、有 MinerU 的解析接口才算通；登记的交给它自己测。"""
+        try:
+            registered = self._registered(body.kind)
+        except ParserError as error:
+            return ProbeView(False, error.message, 0)
+        api_key = body.api_key.strip() if body.api_key else await self._saved_key(body.kind)
+        if registered is not None:
+            return await self._probe_registered(registered, api_key)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
         started = self._clock()
         try:
@@ -233,10 +320,22 @@ class DocumentParsers:
                              elapsed)
         return ProbeView(True, "连接正常", elapsed)
 
-    async def _saved_key(self) -> str | None:
+    async def _probe_registered(self, kind: ParserKind, api_key: str | None) -> ProbeView:
+        if not api_key:
+            return ProbeView(False, "先填 Token 再测试", 0)
+        started = self._clock()
+        try:
+            ok, message = await kind.probe(api_key)
+        except Exception:  # 扩展的测试出了意外：当作没通，不把异常带到界面上
+            log.exception("probing document parser kind %s failed", kind.kind)
+            ok, message = False, "测试时出错了，请稍后再试"
+        return ProbeView(ok, message, self._elapsed(started))
+
+    async def _saved_key(self, kind: str) -> str | None:
+        """只用同一种部署方式下存的令牌：测本地部署的 MinerU 时不能把在线服务的令牌带过去，反过来也一样。"""
         async with self._tx() as session:
             row = await self._row(session)
-        return self._secret(row) if row is not None else None
+        return self._secret(row) if row is not None and row.kind == kind else None
 
     def _elapsed(self, started: float) -> int:
         return max(0, int((self._clock() - started) * 1000))

@@ -1,20 +1,18 @@
 /**
- * 宿主写进官方会话日志的记录（state.mjs 的 RECORD_PREFIX、session-log-repair.mjs）：
+ * 宿主写进官方会话日志的记录（state.mjs 的 RECORD_PREFIX）：
  * - 现在写的是官方插件记录（plugin:knowwork/<原类型>，带 ignorable）：宿主重启后从日志恢复会话、接着聊；
- * - 12-04 以前写的旧记录（原类型名、不带 ignorable）：官方恢复时拒绝解读整份日志；宿主启动前修一遍就能恢复。
  * 记录用内容检查拦下员工消息时写的那条（content-safety/blocked），别的几种（技能加载、自动批准、技能门）写法相同。
  */
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { readdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { zstdCompressSync, zstdDecompressSync } from 'node:zlib'
+import { zstdDecompressSync } from 'node:zlib'
 import { startHost, collectEvents, isTurnEnd, isTurnEndAfter } from './support/harness.mjs'
 import { startOpenAiStub } from './support/openai-stub.mjs'
 import { startToolsStub } from './support/tools-stub.mjs'
 import { startContentSafetyStub } from './support/content-safety-stub.mjs'
-import { repairSessionLogs } from '../plugins/dsh-host/src/session-log-repair.mjs'
 
 const WORD = '星河计划'
 const TOKEN = 'records-tools-token-'.padEnd(40, 'r')
@@ -58,7 +56,6 @@ function logOf(home) {
   throw new Error('没找到会话日志')
 }
 const readLog = path => (path.endsWith('.zstd') ? zstdDecompressSync(readFileSync(path)) : readFileSync(path)).toString('utf8')
-const writeLog = (path, text) => writeFileSync(path, path.endsWith('.zstd') ? zstdCompressSync(Buffer.from(text)) : text)
 
 /** 起一个宿主、员工的消息被拦（写一条拦截记录），停掉、留着主目录 */
 async function blockedSession(stubs) {
@@ -91,36 +88,6 @@ test('拦截这类记录写成官方插件记录：宿主重启后从日志恢�
     ;({ host, resumed } = await resume(home, stubs))
     assert.ok(resumed.status < 300, JSON.stringify(resumed.body))
     assert.equal(turnEnd(await askAfterResume(host, '重启后接着问'))?.reason?.kind, 'completed')
-  } finally {
-    await host?.stop()
-    await stubs.close()
-  }
-})
-
-test('12-04 以前的旧记录：不修恢复不了（官方拒绝解读整份日志），宿主启动前修一遍就能恢复', async () => {
-  const stubs = await startStubs()
-  let host
-  try {
-    const home = await blockedSession(stubs)
-    const path = logOf(home)
-    // 改回旧写法：原类型名、不带 ignorable（同 12-04 以前宿主直接 session.append 写的）
-    writeLog(path, readLog(path).replace('"type":"plugin:knowwork/content-safety/blocked"', '"type":"content-safety/blocked"')
-      .replace(/(\{"type":"content-safety\/blocked"[^\n]*),"ignorable":true\}/, '$1}'))
-    assert.match(readLog(path), /"type":"content-safety\/blocked"(?![^\n]*ignorable)/)
-
-    const broken = await resume(home, stubs)
-    assert.ok(broken.resumed.status >= 400, `旧日志不该恢复得了：${JSON.stringify(broken.resumed.body)}`)
-    assert.equal(broken.resumed.body?.error?.code, 'session_open_failed', '官方拒绝解读整份日志（详情在宿主日志里）')
-    await broken.host.stop({ keepHome: true })
-
-    const result = repairSessionLogs(join(home, 'sessions'))
-    assert.deepEqual({ repaired: result.repaired, events: result.events, failed: result.failed }, { repaired: 1, events: 1, failed: 0 })
-    assert.equal(repairSessionLogs(join(home, 'sessions')).skipped, true, '修过（留了标记）的再起宿主直接跳过')
-
-    let resumed
-    ;({ host, resumed } = await resume(home, stubs))
-    assert.ok(resumed.status < 300, JSON.stringify(resumed.body))
-    assert.equal(turnEnd(await askAfterResume(host, '修过以后接着问'))?.reason?.kind, 'completed')
   } finally {
     await host?.stop()
     await stubs.close()

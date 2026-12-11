@@ -24,11 +24,16 @@ import logging
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 import httpx
 
 from .settings import AttachmentSettings
+
+if TYPE_CHECKING:
+    from ..docparse.kinds import ParserConnection, ParserKinds
+
+SELF_HOSTED = "mineru"  # 同 docparse.kinds.SELF_HOSTED（那边引用这里，这里不反过来引用，免得循环导入）
 
 log = logging.getLogger(__name__)
 
@@ -269,12 +274,21 @@ def _images(value: Any) -> dict[str, bytes]:
     return images
 
 
+class MinerULike(Protocol):
+    """解析客户端对外的样子：本地部署的 MinerUClient 和扩展登记的部署方式造出来的客户端都是这样。"""
+
+    async def parse(self, filename: str, data: bytes, mime: str) -> str: ...
+
+    async def parse_full(self, filename: str, data: bytes, mime: str, *, layout: bool = True,
+                         image_analysis: bool | None = None) -> MinerUResult: ...
+
+
 class GatedMinerU:
     """MinerU 同时只能跑几个解析：每次调用先占一个名额（jobs.gate，所有 worker 进程共用名额池 mineru）。"""
 
     GATE = "mineru"
 
-    def __init__(self, client: MinerUClient, gate, limit: int) -> None:
+    def __init__(self, client: MinerULike, gate, limit: int) -> None:
         self._client = client
         self._gate = gate
         self._limit = limit
@@ -296,7 +310,7 @@ class ParserSettingsSource(Protocol):
     async def current(self, workspace_id: str) -> Any: ...
 
 
-MinerU = MinerUClient | GatedMinerU
+MinerU = MinerULike
 
 
 class MinerUProvider:
@@ -304,16 +318,20 @@ class MinerUProvider:
 
     - http 连接按（地址, 令牌）复用，配置改了自然换一个，旧的留到关停时一起关（改配置很少，攒不了几个）；
     - 令牌有值时放在 Authorization: Bearer 里（MinerU 前面有网关要令牌的部署）；
+    - 部署方式不是本地部署（配置的 kind）：由 kinds 里登记它的扩展按令牌造连接、给客户端，连接同样按令牌复用；
+      没拿到登记表或没登记这种方式时当作没配；
     - gate 给了时每次调用先过闸门，名额按配置里的「同时解析上限」。
     """
 
-    def __init__(self, settings: ParserSettingsSource, gate=None, *, request_timeout: float = 60.0,
-                 transport: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(self, settings: ParserSettingsSource, gate=None, *, kinds: "ParserKinds | None" = None,
+                 request_timeout: float = 60.0, transport: httpx.AsyncBaseTransport | None = None) -> None:
         self._settings = settings
         self._gate = gate
+        self._kinds = kinds
         self._timeout = request_timeout
         self._transport = transport
         self._http: dict[tuple[str, str | None], httpx.AsyncClient] = {}
+        self._connections: dict[tuple[str, str], ParserConnection] = {}
 
     async def configured(self, workspace_id: str) -> bool:
         return await self._settings.current(workspace_id) is not None
@@ -322,6 +340,24 @@ class MinerUProvider:
         config = await self._settings.current(workspace_id)
         if config is None:
             return None
+        kind = getattr(config, "kind", SELF_HOSTED)
+        client = self._self_hosted(config, options) if kind == SELF_HOSTED else self._registered(kind, config, options)
+        if client is None:
+            return None
+        return GatedMinerU(client, self._gate, config.max_concurrency) if self._gate is not None else client
+
+    def _registered(self, kind: str, config: Any, options: MinerUOptions) -> MinerULike | None:
+        found = self._kinds.get(kind) if self._kinds is not None else None
+        if found is None or not config.api_key:
+            return None
+        key = (kind, config.api_key)
+        connection = self._connections.get(key)
+        if connection is None:
+            connection = found.connect(config.api_key, self._transport)
+            self._connections = {**self._connections, key: connection}
+        return connection.client(replace(options, lang=config.lang or options.lang))
+
+    def _self_hosted(self, config: Any, options: MinerUOptions) -> MinerUClient:
         key = (config.base_url, config.api_key)
         http = self._http.get(key)
         if http is None:
@@ -332,12 +368,14 @@ class MinerUProvider:
         forced = getattr(config, "backend", None)  # 管理后台强制的解析模式；为空是「自动」，按调用方的默认
         chosen = replace(options, lang=config.lang or options.lang, server_url=getattr(config, "server_url", None),
                          backend=forced or options.backend)
-        client = MinerUClient(http, usable(chosen))
-        return GatedMinerU(client, self._gate, config.max_concurrency) if self._gate is not None else client
+        return MinerUClient(http, usable(chosen))
 
     async def aclose(self) -> None:
         clients, self._http = list(self._http.values()), {}
+        connections, self._connections = list(self._connections.values()), {}
         for http in clients:
             await http.aclose()
+        for connection in connections:
+            await connection.aclose()
 
 

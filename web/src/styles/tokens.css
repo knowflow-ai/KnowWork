@@ -5,12 +5,25 @@
  */
 :root {
   --kw-link: #2b7de9;
-  /* 品牌字样的深色（同商标图） */
+  /* 品牌字样的深色与「Work」的晴空蓝（同商标图）：固定不变，不跟主题色走（主题色会换掉链接色） */
   --kw-brand-ink: #1d2433;
+  --kw-brand-blue: #2b7de9;
+  /* 区域的底色：只用中性色，分层靠明暗与分隔线，主题色不铺底 */
   --kw-sidebar-bg: var(--color-surface-secondary);
   --kw-content-bg: var(--color-surface);
-  --kw-user-bubble-bg: var(--color-surface-tertiary);
+  /* 二级菜单（页面里的目录树、语义模型）属于这个页面，和内容区同一层，用分隔线隔开 */
+  --kw-subnav-bg: var(--kw-content-bg);
   --kw-hover-bg: var(--gray-100);
+  /* 选中（当前页、当前项）：主菜单、二级菜单、内容区的树和列表只用这一组。默认是中性灰；选了主题色由 theme.css 换成
+     浅主题色底、主题色字。选中指示是页签下划线这类细条 */
+  --kw-selected-bg: var(--kw-hover-bg);
+  --kw-selected-fg: var(--color-text);
+  --kw-selected-indicator: var(--color-text);
+  /* 用户消息气泡：品牌元素，选了主题色时是实心主题色、白字 */
+  --kw-user-bubble-bg: var(--color-surface-tertiary);
+  --kw-user-bubble-fg: var(--color-text);
+  /* 小标签的底色（引用角标等）：不跟主题色 */
+  --kw-chip-bg: var(--color-surface-tertiary);
   /* 彩色文件图标上的白色图案，亮色暗色都不变 */
   --kw-on-color: #ffffff;
   --kw-shadow-input: 0 4px 16px rgb(0 0 0 / 6%);
@@ -35,4 +48,31 @@
   /* 页面里的二级侧栏（知识库目录、指标的语义模型），比主侧栏窄一点 */
   --kw-sidenav-width: 240px;
   --kw-chat-max-width: 760px;
+}
+
+/*
+ * 主题色（系统设置 → 品牌）：默认黑白之外的三种，根元素标 data-kw-theme 时生效，哪些地方跟着换见 theme.css。
+ * --kw-theme 上放白字，对比度都在 4.5 以上（蓝 4.6、绿 5.3、橙 5.2，2026-12-10 算过；绿、橙比设计稿深一档就是为了这个）；
+ * --kw-theme-deep 是同色的深一档，用在链接、选中项的文字上（7 以上）。--kw-theme-option-* 是设置页色块用的。
+ */
+:root {
+  --kw-theme-option-default: var(--gray-900);
+  --kw-theme-option-blue: #1f6feb;
+  --kw-theme-option-green: #0b7a5c;
+  --kw-theme-option-orange: #c2410c;
+}
+
+:root[data-kw-theme='blue'] {
+  --kw-theme: var(--kw-theme-option-blue);
+  --kw-theme-deep: #174fae;
+}
+
+:root[data-kw-theme='green'] {
+  --kw-theme: var(--kw-theme-option-green);
+  --kw-theme-deep: #09624a;
+}
+
+:root[data-kw-theme='orange'] {
+  --kw-theme: var(--kw-theme-option-orange);
+  --kw-theme-deep: #9a3412;
 }

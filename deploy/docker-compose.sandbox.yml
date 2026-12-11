@@ -22,7 +22,7 @@ services:
       # 空间插件的试装（默认关，见 .env.example）：worker 经同一个 Docker 起一个一次性的宿主容器加载一遍，
       # 用宿主的镜像、接在宿主那张内部网络上，回调与调模型的地址同 runtime-host
       KNOWWORK_PLUGIN_TRIAL: ${KNOWWORK_PLUGIN_TRIAL:-off}
-      KNOWWORK_PLUGIN_HOST_IMAGE: ${KNOWWORK_PLUGIN_HOST_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.1.7}}
+      KNOWWORK_PLUGIN_HOST_IMAGE: ${KNOWWORK_PLUGIN_HOST_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.1.8}}
       KNOWWORK_PLUGIN_HOST_NETWORK: ${KNOWWORK_PLUGIN_HOST_NETWORK:-knowwork_host-link}
       KNOWWORK_PLUGIN_HOST_CALLBACK_URL: http://api:8001
       KNOWWORK_PLUGIN_HOST_MODEL_BASE_URL: http://model-gateway:8002/internal/model/v1

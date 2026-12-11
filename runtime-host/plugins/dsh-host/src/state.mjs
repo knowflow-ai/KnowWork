@@ -296,7 +296,8 @@ export const publishLive = publish
  *
  * 12-04 查出：原来直接 session.append('skill/loaded', …)，官方当时收下、但不标 ignorable；之后从日志恢复会话时官方遇到
  * 不认识又没标可忽略的类型，整份日志拒绝解读（unknown to this harness and not marked ignorable），云端宿主重启、会话空闲释放、
- * 配置变了重开，以及本机执行环境重启以后，这些对话都接不着聊。旧日志由 session-log-repair.mjs 在宿主启动前补标记。
+ * 配置变了重开，以及本机执行环境重启以后，这些对话都接不着聊。v0.1.5～v0.1.7 的宿主在启动前给旧日志补过标记，客户的日志都已
+ * 修过，v0.1.8 删掉了那段修补（session-log-repair.mjs）。
  */
 export const RECORD_PREFIX = 'plugin:knowwork/'
 

@@ -5,6 +5,7 @@
 - GET    /api/system/check     → 当前用户是不是系统管理员（决定要不要显示「系统设置」入口）
 - GET    /api/system/info      → 系统信息
 - PUT    /api/system/brand     → 改名称（空表示恢复默认）
+- PUT    /api/system/brand/theme → 改主题色（default 恢复默认黑白）
 - PUT    /api/system/brand/logo → 上传 Logo
 - DELETE /api/system/brand/logo → 恢复默认 Logo
 
@@ -36,9 +37,13 @@ class NameBody(BaseModel):
     name: str | None = Field(default=None, max_length=200)
 
 
+class ThemeBody(BaseModel):
+    theme: str = Field(max_length=16)
+
+
 def _brand_json(brand: Brand) -> dict:
     logo_url = f"{LOGO_PATH}?v={brand.logo_version}" if brand.logo_version else None
-    return {"name": brand.name, "logo_url": logo_url}
+    return {"name": brand.name, "logo_url": logo_url, "theme": brand.theme}
 
 
 def build_router(brand: BrandService, info: SystemInfoService, principal) -> APIRouter:
@@ -92,6 +97,11 @@ def build_router(brand: BrandService, info: SystemInfoService, principal) -> API
     async def rename(body: NameBody, actor: Admin) -> dict:
         """修改品牌名称"""
         return await run(brand.rename(actor, body.name))
+
+    @router.put("/api/system/brand/theme")
+    async def set_theme(body: ThemeBody, actor: Admin) -> dict:
+        """修改主题色"""
+        return await run(brand.set_theme(actor, body.theme))
 
     @router.put("/api/system/brand/logo")
     async def upload_logo(file: UploadFile, actor: Admin) -> dict:

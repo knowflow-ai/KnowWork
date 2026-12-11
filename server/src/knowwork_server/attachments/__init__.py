@@ -57,7 +57,7 @@ def build_attachments(sessionmaker: async_sessionmaker, stores: SessionStores, s
     """parsers 是解析服务的运行时配置（管理后台「模型 → 文档解析」，docparse.DocumentParsers；后台没配时它退回
     环境变量）。gate 给了时 MinerU 的调用先过闸门（worker 里给；业务服务进程不调 MinerU）。"""
     settings = settings or AttachmentSettings()
-    mineru = MinerUProvider(parsers, gate,
+    mineru = MinerUProvider(parsers, gate, kinds=getattr(parsers, "kinds", None),
                             request_timeout=settings.mineru_request_timeout_seconds, transport=transport)
     service = AttachmentService(sessionmaker, stores, sandbox, settings, parse_kind(settings), expire_kind(),
                                 digest_kind(), parser_configured=mineru.configured)

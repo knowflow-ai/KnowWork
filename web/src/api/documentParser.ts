@@ -1,6 +1,7 @@
 /**
  * 文档解析服务（MinerU）的配置（server/src/knowwork_server/docparse/api.py）：全平台共用一份，只给系统管理员。
- * 会话附件与扩展解析 PDF、Word、PPT 都用它；保存后几秒内生效，不用重启。
+ * 会话附件与扩展解析 PDF、Word、PPT 都用它；保存后几秒内生效，不用重启。部署方式内置的是本地部署的 MinerU，
+ * 扩展可以登记别的（地址固定、只填令牌），服务端在 kinds 里列出能选的。
  */
 import { request } from './http';
 import { bool, isRecord, num, str } from './parse';
@@ -35,7 +36,43 @@ const BACKEND_VALUES = PARSER_BACKENDS.map((b) => b.value);
 const needsVlm = (backend: ParserBackend) =>
   backend === 'vlm-http-client' || backend === 'hybrid-http-client';
 
+export const SELF_HOSTED = 'mineru';
+
+/** 「部署方式」里的一项。fixedUrl：地址固定（扩展登记的），只填令牌；notice：选它时要写明的事 */
+export interface ParserKindOption {
+  readonly kind: string;
+  readonly label: string;
+  readonly fixedUrl: boolean;
+  readonly notice: string;
+  readonly tokenHelp: string;
+}
+
+const SELF_HOSTED_OPTION: ParserKindOption = {
+  kind: SELF_HOSTED,
+  label: '本地部署',
+  fixedUrl: false,
+  notice: '',
+  tokenHelp: '',
+};
+
+function kindOf(value: unknown): ParserKindOption | null {
+  if (!isRecord(value)) return null;
+  const kind = str(value.kind);
+  if (!kind) return null;
+  return {
+    kind,
+    label: str(value.label) ?? kind,
+    fixedUrl: bool(value.fixed_url),
+    notice: str(value.notice) ?? '',
+    tokenHelp: str(value.token_help) ?? '',
+  };
+}
+
 export interface DocumentParser {
+  /** 部署方式；available 为假时是存了用不了的（提供它的扩展没启用） */
+  readonly kind: string;
+  readonly available: boolean;
+  readonly kinds: readonly ParserKindOption[];
   /** settings：界面里配的；env：部署时的环境变量；none：都没配 */
   readonly source: 'settings' | 'env' | 'none';
   readonly enabled: boolean;
@@ -51,6 +88,7 @@ export interface DocumentParser {
 }
 
 export interface DocumentParserInput {
+  readonly kind: string;
   readonly enabled: boolean;
   readonly baseUrl: string;
   readonly serverUrl: string;
@@ -72,7 +110,13 @@ const path = () => '/api/system/document-parser';
 function parserOf(value: unknown): DocumentParser {
   const r = isRecord(value) ? value : {};
   const source = r.source === 'settings' || r.source === 'env' ? r.source : 'none';
+  const kinds = Array.isArray(r.kinds)
+    ? r.kinds.map(kindOf).filter((k): k is ParserKindOption => k !== null)
+    : [];
   return {
+    kind: str(r.kind) ?? SELF_HOSTED,
+    available: r.available !== false,
+    kinds: kinds.length > 0 ? kinds : [SELF_HOSTED_OPTION],
     source,
     enabled: bool(r.enabled),
     baseUrl: str(r.base_url) ?? '',
@@ -92,6 +136,7 @@ export async function getDocumentParser(): Promise<DocumentParser> {
 
 export async function saveDocumentParser(input: DocumentParserInput): Promise<DocumentParser> {
   const body = {
+    kind: input.kind,
     enabled: input.enabled,
     base_url: input.baseUrl.trim(),
     server_url: input.serverUrl.trim(),
@@ -103,10 +148,14 @@ export async function saveDocumentParser(input: DocumentParserInput): Promise<Do
   return parserOf(await request<unknown>(path(), { method: 'PUT', body }));
 }
 
-export async function testDocumentParser(baseUrl: string, apiKey?: string): Promise<ParserProbe> {
+export async function testDocumentParser(
+  kind: string,
+  baseUrl: string,
+  apiKey?: string,
+): Promise<ParserProbe> {
   const body = await request<unknown>(`${path()}/test`, {
     method: 'POST',
-    body: { base_url: baseUrl.trim(), ...(apiKey ? { api_key: apiKey } : {}) },
+    body: { kind, base_url: baseUrl.trim(), ...(apiKey ? { api_key: apiKey } : {}) },
   });
   const r = isRecord(body) ? body : {};
   return { ok: bool(r.ok), message: str(r.message) ?? '', latencyMs: num(r.latency_ms) ?? 0 };

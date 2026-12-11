@@ -1,17 +1,32 @@
 /**
- * 系统设置接口（server/src/knowwork_server/system/api.py）：品牌（名称、Logo）与系统信息。
+ * 系统设置接口（server/src/knowwork_server/system/api.py）：品牌（名称、Logo、主题色）与系统信息。
  * 品牌不用登录就能取（登录页也要显示）；修改与系统信息只给系统管理员。
  */
 import { request } from './http';
 import { isRecord, str } from './parse';
 
+/** 主题色：默认黑白之外的几种预设（服务端 system/brand.py 的 THEMES），换哪些地方见 styles/theme.css */
+export type ThemeColor = 'default' | 'blue' | 'green' | 'orange';
+
+export const THEME_COLORS: readonly { readonly value: ThemeColor; readonly label: string }[] = [
+  { value: 'default', label: '默认黑白' },
+  { value: 'blue', label: '蓝' },
+  { value: 'green', label: '绿' },
+  { value: 'orange', label: '橙' },
+];
+
+export function themeColorOf(value: unknown): ThemeColor {
+  return THEME_COLORS.find((t) => t.value === value)?.value ?? 'default';
+}
+
 export interface Brand {
   readonly name: string;
   /** 自定义 Logo 的地址；为空用默认的 KnowWork 叶子 K。 */
   readonly logoUrl: string | null;
+  readonly theme: ThemeColor;
 }
 
-export const DEFAULT_BRAND: Brand = { name: 'KnowWork', logoUrl: null };
+export const DEFAULT_BRAND: Brand = { name: 'KnowWork', logoUrl: null, theme: 'default' };
 /**
  * 默认素材在 web/public/brand（叶子 K，同 KnowFlow 商标图的做法）：
  * - knowwork-mark.svg：四周留白的方形图标，自定义名称但没传 Logo 时用，也是 favicon；
@@ -28,6 +43,7 @@ function parseBrand(value: unknown): Brand {
     name: str(value.name)?.trim() || DEFAULT_BRAND.name,
     // 只认本站的 Logo 地址，免得被塞进外链
     logoUrl: logoUrl?.startsWith('/api/brand/logo') ? logoUrl : null,
+    theme: themeColorOf(value.theme),
   };
 }
 
@@ -107,6 +123,10 @@ export async function uploadLogo(file: File): Promise<Brand> {
   const form = new FormData();
   form.append('file', file, file.name);
   return parseBrand(await request<unknown>('/api/system/brand/logo', { method: 'PUT', form }));
+}
+
+export async function setBrandTheme(theme: ThemeColor): Promise<Brand> {
+  return parseBrand(await request<unknown>('/api/system/brand/theme', { method: 'PUT', body: { theme } }));
 }
 
 export async function resetLogo(): Promise<Brand> {

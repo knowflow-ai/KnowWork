@@ -16,7 +16,7 @@ class DocumentParserRow(Base):
     __tablename__ = "document_parser"
 
     workspace_id: Mapped[str] = mapped_column(ID, primary_key=True)
-    kind: Mapped[str] = mapped_column(String(16), default="mineru")  # mineru：自己部署的 MinerU；以后加官方在线 API
+    kind: Mapped[str] = mapped_column(String(16), default="mineru")  # mineru：本地部署的 MinerU；别的由扩展登记（docparse/kinds.py）
     enabled: Mapped[bool] = mapped_column(Boolean, default=True)
     base_url: Mapped[str] = mapped_column(String(500))
     # VLM 推理服务（sglang / vllm，常见 30000 端口）：MinerU 的 vlm、hybrid 后端去访问它，是 MinerU 那台机器看到的地址

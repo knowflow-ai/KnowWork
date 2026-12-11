@@ -1,0 +1,42 @@
+/*
+ * 主题色（系统设置 → 品牌）：默认黑白；选了蓝、绿、橙时根元素标 data-kw-theme，这里只换「角色」的取值，
+ * 组件都引用角色（tokens.css），不在这里逐个组件覆盖。规则：
+ * - 区域底色只用中性色：主菜单浅灰、二级菜单和内容区白、浮层白加阴影，主题色不铺底
+ *   （给侧栏铺淡主题色时，两列导航占了半屏、整片发灰）；
+ * - 选中（主菜单、二级菜单、内容区的树和列表、页签）：浅主题色底、主题色的字和图标、主题色的指示条；
+ * - 主动作与控件选中（主按钮、发送、开关、复选、单选）：实心主题色、白字；用户消息气泡同样实心；
+ * - 链接、焦点框、选中文字的底色用主题色；状态色（成功、警告、失败）不跟主题色。
+ * 颜色取值在 tokens.css（--kw-theme 上放白字对比度 4.5 以上，--kw-theme-deep 用在字上）。
+ */
+:root[data-kw-theme] {
+  /* 组件库的「主色」，本来是灰黑 */
+  --color-background-primary-solid: var(--kw-theme);
+  --color-background-primary-solid-hover: var(--kw-theme-deep);
+  --color-background-primary-solid-active: var(--kw-theme-deep);
+  --color-text-primary-solid: var(--kw-on-color);
+  --color-ring: var(--kw-theme);
+  --switch-track-color-checked: var(--kw-theme);
+  /* 我们自己的角色 */
+  --kw-link: var(--kw-theme-deep);
+  --kw-selected-bg: color-mix(in srgb, var(--kw-theme) 12%, transparent);
+  --kw-selected-fg: var(--kw-theme-deep);
+  --kw-selected-indicator: var(--kw-theme);
+  --kw-user-bubble-bg: var(--kw-theme);
+  --kw-user-bubble-fg: var(--kw-on-color);
+}
+
+/* 选中项里的图标跟着用主题色（默认黑白时图标照旧，所以没有做成角色） */
+:root[data-kw-theme] .kw-sidebar-link.is-active > svg,
+:root[data-kw-theme] .kw-tree-row.is-selected svg {
+  color: var(--kw-theme);
+}
+
+/* 例外：组件库的复选框把选中色写死成 gray-900，不走令牌；类名会被打包改写，按角色和状态选 */
+:root[data-kw-theme] button[role='checkbox'][data-state='checked'] {
+  border-color: var(--kw-theme);
+  background-color: var(--kw-theme);
+}
+
+:root[data-kw-theme] ::selection {
+  background: color-mix(in srgb, var(--kw-theme) 24%, transparent);
+}

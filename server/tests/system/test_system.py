@@ -1,4 +1,4 @@
-"""系统设置：品牌的读取与修改（只有系统管理员能改）、Logo 校验、系统信息。"""
+"""系统设置：品牌的读取与修改（只有系统管理员能改）、Logo 校验、主题色、系统信息。"""
 
 import httpx
 import pytest
@@ -45,6 +45,19 @@ async def test_admin_renames_and_blank_restores_default(brand):
         await brand.rename("admin", "<b>x</b>")
     with pytest.raises(Forbidden):
         await brand.rename("someone", "别人改的")
+
+
+async def test_theme_is_black_and_white_until_an_admin_picks_one(brand):
+    assert (await brand.brand()).theme == "default"
+    await brand.rename("admin", "星河智能")
+    picked = await brand.set_theme("admin", "green")
+    assert (picked.theme, picked.name) == ("green", "星河智能"), "换主题色不动名称"
+    assert (await brand.set_theme("admin", "default")).theme == "default"
+    with pytest.raises(InvalidBrand, match="主题色"):
+        await brand.set_theme("admin", "purple")
+    with pytest.raises(Forbidden):
+        await brand.set_theme("someone", "blue")
+    await brand.rename("admin", "")  # 品牌是全局一行：恢复默认，别影响别的用例
 
 
 async def test_logo_type_is_checked_by_content_and_can_be_reset(brand):
@@ -113,7 +126,7 @@ ADMIN = {"x-user": "admin"}
 
 async def test_brand_is_public_and_only_system_admin_can_change_it(client):
     async with client:
-        assert (await client.get("/api/brand")).json() == {"name": DEFAULT_NAME, "logo_url": None}
+        assert (await client.get("/api/brand")).json() == {"name": DEFAULT_NAME, "logo_url": None, "theme": "default"}
         assert (await client.get("/api/brand/logo")).status_code == 404
 
         assert (await client.get("/api/system/check", headers={"x-user": "u2"})).json() == {"allowed": False}
@@ -126,7 +139,7 @@ async def test_brand_is_public_and_only_system_admin_can_change_it(client):
         assert (by_key.status_code, by_key.json()["detail"]) == (403, "系统设置只能在网页上修改")
 
         renamed = await client.put("/api/system/brand", json={"name": "星河智能"}, headers=ADMIN)
-        assert renamed.json() == {"name": "星河智能", "logo_url": None}
+        assert renamed.json() == {"name": "星河智能", "logo_url": None, "theme": "default"}
         assert (await client.put("/api/system/brand", json={"name": "x" * 41}, headers=ADMIN)).status_code == 422
 
 
@@ -155,3 +168,16 @@ async def test_system_info_is_admin_only(client):
         info = (await client.get("/api/system/info", headers=ADMIN)).json()
         assert info == {"knowwork": "1.0.0", "dsh": "0.2.1-rc.2", "database": None,
                         "license": "没有安装授权，只启用开源功能", "extensions": []}
+
+
+async def test_theme_is_public_and_only_system_admin_can_change_it(client):
+    async with client:
+        path = "/api/system/brand/theme"
+        assert (await client.put(path, json={"theme": "blue"}, headers={"x-user": "u2"})).status_code == 403
+        by_key = await client.put(path, json={"theme": "blue"}, headers={**ADMIN, "x-key": "1"})
+        assert by_key.status_code == 403
+        assert (await client.put(path, json={"theme": "pink"}, headers=ADMIN)).status_code == 422
+        changed = await client.put(path, json={"theme": "orange"}, headers=ADMIN)
+        assert changed.json()["theme"] == "orange"
+        assert (await client.get("/api/brand")).json()["theme"] == "orange", "登录页不用登录也拿得到主题色"
+        assert (await client.put(path, json={"theme": "default"}, headers=ADMIN)).json()["theme"] == "default"

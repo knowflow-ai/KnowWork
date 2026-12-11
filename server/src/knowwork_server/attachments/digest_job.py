@@ -40,13 +40,11 @@ log = logging.getLogger(__name__)
 
 KIND_NAME = "attachment.digest"
 PROGRESS_SECONDS = 1.0   # 进度最多每秒写一次库
-SECTION_TOKENS = 600
-OVERVIEW_TOKENS = 1500
 
 
 class ChatModel(Protocol):
     async def chat(self, workspace_id: str, alias: str, messages: Sequence[dict[str, Any]], *,
-                   max_tokens: int = 1024, temperature: float = 0.2, background: bool = True) -> str: ...
+                   max_tokens: int | None = None, temperature: float = 0.2, background: bool = True) -> str: ...
 
 
 def digest_kind() -> JobKind:
@@ -111,7 +109,7 @@ class DigestJob:
         async def one(section: Section) -> str:
             nonlocal done, last
             async with gate:
-                summary = await self._ask(ctx.workspace_id, section_messages(name, section, total), SECTION_TOKENS)
+                summary = await self._ask(ctx.workspace_id, section_messages(name, section, total))
             done += 1
             if done == total or time.monotonic() - last >= PROGRESS_SECONDS:
                 last = time.monotonic()
@@ -131,17 +129,18 @@ class DigestJob:
             if len(groups) == len(material):  # 每段都已经很长，压不动了
                 break
             material = list(await asyncio.gather(*(
-                self._ask(ctx.workspace_id, collapse_messages(name, group), OVERVIEW_TOKENS) for group in groups)))
+                self._ask(ctx.workspace_id, collapse_messages(name, group)) for group in groups)))
             material = [summary for summary in material if summary != FAILED] or material
-        overview = await self._ask(ctx.workspace_id, overview_messages(name, material), OVERVIEW_TOKENS)
+        overview = await self._ask(ctx.workspace_id, overview_messages(name, material))
         return "（没能生成全文摘要，请看下面各段要点）" if overview == FAILED else overview
 
-    async def _ask(self, workspace_id: str, messages: list[dict], max_tokens: int) -> str:
-        """一次模型调用，失败重试一次；还不行返回 FAILED（这一段在导读里标出来）。用户在等着，用前台的并发额度。"""
+    async def _ask(self, workspace_id: str, messages: list[dict]) -> str:
+        """一次模型调用，失败重试一次；还不行返回 FAILED（这一段在导读里标出来）。用户在等着，用前台的并发额度。
+        写多长由提示词里的字数要求管，输出上限用模型配置的最大输出（models/client.py）。"""
         for attempt in (1, 2):
             try:
-                text = await self._models.chat(workspace_id, DEFAULT_ALIAS, messages, max_tokens=max_tokens,
-                                               temperature=0.2, background=False)
+                text = await self._models.chat(workspace_id, DEFAULT_ALIAS, messages, temperature=0.2,
+                                               background=False)
             except ModelCallError as error:
                 log.warning("attachment digest call failed (attempt %s): %s", attempt, error.code)
                 if not error.retryable:

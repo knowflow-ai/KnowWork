@@ -136,6 +136,7 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
         TrialJob(scoped, plugin_store(settings), PluginTrial(launcher)).register(runner)
     context = WorkerContext(settings=settings, engine=engine, sessionmaker=scoped, runner=runner, stores=stores,
                             sandbox=session_sandbox, models=models, gate=gate, mineru=attachments.mineru,
+                            parser_kinds=parsers.kinds,
                             stores_for=lambda namespace: namespaced_stores(settings, namespace),
                             access=AccessService(plain, mirror=False), accounts=DirectoryAccounts(plain),
                             identities=identity_lookup(plain),

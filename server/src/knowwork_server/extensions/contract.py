@@ -27,6 +27,7 @@ from ..conversations.scopes import ConversationScopes
 from ..conversations.summaries import Contributor
 from ..conversations.turn_context import TurnContextHook
 from ..conversations.turn_state import TurnStateHook
+from ..docparse.kinds import ParserKinds
 from ..documents.editing import ConversationFileEditing
 from ..identity.directory_accounts import DirectoryAccounts
 from ..identity.im_identities import ImIdentities
@@ -175,6 +176,8 @@ class ApiContext:
     # 内容安全的现成词表（content_safety/sources.py）：扩展登记一份（例如内置的常见违规词），配置页列出来、每个空间自己勾，
     # 勾上的和管理员填的自定义词合起来查。没登记时只有自定义词表
     content_safety_sources: WordSources = field(default_factory=WordSources)
+    # 文档解析的部署方式：扩展登记自己提供的（地址固定、只填令牌），「模型 → 文档解析」里就能选。worker 那边也要登记一次
+    parser_kinds: ParserKinds = field(default_factory=ParserKinds)
 
 
 @dataclass(frozen=True)
@@ -193,6 +196,8 @@ class WorkerContext:
     gate: Gate = field(default_factory=LocalGate)
     # 文档解析服务（MinerU）：按空间取管理后台里当前的配置，已经过闸门；没给时扩展自己看环境变量
     mineru: MinerUProvider | None = None
+    # 文档解析的部署方式：同业务服务那边登记一次，worker 按它给 mineru 造客户端
+    parser_kinds: ParserKinds = field(default_factory=ParserKinds)
     # 权限与企业组织的写入（组织同步写部门、成员规则）。worker 不判定：只写库，提交时通知业务服务重新加载
     access: AccessService | None = None
     # 目录同步的账号部分（同 ApiContext.accounts）

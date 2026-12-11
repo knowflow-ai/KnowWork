@@ -4,11 +4,16 @@
 - 都是 OpenAI 兼容接口：/embeddings、/rerank（Jina、SiliconFlow、vLLM、TEI 的写法都认）、/chat/completions；
 - 后台（worker 的批量入库、富化）与交互（检索时的重排）各一份并发额度，批量入库不会把交互调用挤满；
 - 不重试：后台任务由任务框架按失败类别重试，检索时重排失败由调用方退回检索结果。失败分可重试（超时、限流、5xx）
-  与不可重试（鉴权、模型不存在、返回格式不对、输入超限）；message 给用户看，不带上游原文与密钥。
+  与不可重试（鉴权、模型不存在、返回格式不对、输入超限）；message 给用户看，不带上游原文与密钥；
+- 对话（chat）是后台自己的判断、抽取、归类这类小任务（2026-12-10 起）：管理员给模型设过思考开关的，一律关掉思考；输出上限用
+  模型配置的最大输出，不在各处写死，并按上下文长度给提示词留位置（_output_limit）。原来各处写死 1500、1024 这类小数，只算了
+  答案没算思考：默认模型开了思考后，思考把额度吃光、正文为空，「答上没有」的判断从此每一批都失败。对话里的智能体走模型网关，
+  照管理员的思考设置，不受这里影响。
 """
 
 import asyncio
 import base64
+import json
 import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -28,6 +33,8 @@ EMBED_TIMEOUT = 60.0
 RERANK_TIMEOUT = 30.0
 VISION_TIMEOUT = 60.0
 CHAT_TIMEOUT = 120.0
+# 估提示词时额外留的余量（角色、模板这些消息以外的 token）
+PROMPT_MARGIN = 256
 
 
 class ModelCallError(Exception):
@@ -65,6 +72,29 @@ def _status_error(status: int) -> ModelCallError:
 
 def _malformed() -> ModelCallError:
     return ModelCallError("model_bad_response", "模型返回的结果无法识别", retryable=False)
+
+
+def _exhausted() -> ModelCallError:
+    return ModelCallError("model_output_exhausted", "模型的输出额度在思考阶段就用完了，没写出答案：在「管理 → 模型」里调大"
+                          "这个模型的最大输出，或者关掉它的思考", retryable=False)
+
+
+def _prompt_estimate(messages: Sequence[dict[str, Any]]) -> int:
+    """提示词大概多少 token：按 UTF-8 字节数的一半算，宁多勿少（一个汉字三个字节，常见分词器一个汉字不到一个 token；
+    英文、符号一个 token 也有两三个字节）。只用来给提示词留位置，不用来计费。"""
+    return len(json.dumps(list(messages), ensure_ascii=False).encode("utf-8")) // 2
+
+
+def _output_limit(route: Route, requested: int | None, messages: Sequence[dict[str, Any]]) -> int | None:
+    """这次最多输出多少：调用方要了上限（转发外部请求时）就照它，收紧到模型配置的最大输出；没要就用最大输出；模型也没填就不带，
+    由服务按自己的上限。知道上下文长度时再给提示词留位置，免得「提示词 + 输出」超过上下文被服务拒绝；留不出位置时不改，
+    由服务报输入超限。"""
+    limit = route.max_output_tokens if requested is None else min(requested, route.max_output_tokens or requested)
+    if route.context_length:
+        room = route.context_length - _prompt_estimate(messages) - PROMPT_MARGIN
+        if room > 0:
+            limit = room if limit is None else min(limit, room)
+    return limit
 
 
 class ModelClient:
@@ -107,21 +137,25 @@ class ModelClient:
         return _scores(body, len(documents))
 
     async def chat(self, workspace_id: str, alias: str, messages: Sequence[dict[str, Any]], *,
-                   max_tokens: int = 1024, temperature: float = 0.2, background: bool = True,
+                   max_tokens: int | None = None, temperature: float = 0.2, background: bool = True,
                    capability: str = Capability.CHAT, response_format: dict[str, Any] | None = None) -> str:
-        """response_format 原样交给厂商（要结构化输出的调用方用）；不传就不带。"""
+        """后台自己的一次对话调用。max_tokens 只有转发外部请求时给（照它、收紧到模型的最大输出），自己的调用不给，
+        用模型配置的最大输出（_output_limit）；管理员给模型设过思考开关的一律关掉思考，没设过的不带开关（有的服务不认这个字段）。
+        response_format 原样交给厂商（要结构化输出的调用方用）；不传就不带。"""
         route = await self._route(workspace_id, alias, capability)
-        request = with_thinking({"model": route.upstream_model, "messages": list(messages), "max_tokens": max_tokens,
+        limit = _output_limit(route, max_tokens, messages)
+        request = with_thinking({"model": route.upstream_model, "messages": list(messages),
+                                 **({"max_tokens": limit} if limit is not None else {}),
                                  "temperature": temperature, "stream": False, **(
                                      {"response_format": response_format} if response_format else {})},
-                                route.thinking, route.base_url)
+                                None if route.thinking is None else "off", route.base_url)
         body = await self._post(route, "/chat/completions", request,
                                 timeout=VISION_TIMEOUT if capability == Capability.VISION else CHAT_TIMEOUT,
                                 background=background)
         return _content(body)
 
     async def describe_image(self, workspace_id: str, alias: str, image: bytes, mime: str, prompt: str, *,
-                             max_tokens: int = 512, background: bool = True) -> str:
+                             max_tokens: int | None = None, background: bool = True) -> str:
         url = f"data:{mime};base64,{base64.b64encode(image).decode('ascii')}"
         messages = [{"role": "user", "content": [{"type": "text", "text": prompt},
                                                  {"type": "image_url", "image_url": {"url": url}}]}]
@@ -190,9 +224,11 @@ def _scores(body: Any, count: int) -> list[float]:
 
 def _content(body: Any) -> str:
     try:
-        content = body["choices"][0]["message"]["content"]
+        choice = body["choices"][0]
+        content = choice["message"]["content"]
     except (KeyError, IndexError, TypeError) as error:
         raise _malformed() from error
     if not isinstance(content, str):
-        raise _malformed()
+        # 推理模型的思考把输出额度用光、正文还没开始写就被截断：服务给的正文是空的，结束原因是 length
+        raise _exhausted() if isinstance(choice, dict) and choice.get("finish_reason") == "length" else _malformed()
     return content

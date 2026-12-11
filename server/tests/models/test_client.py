@@ -87,15 +87,69 @@ async def test_image_description_goes_through_chat_completions(catalog):
     assert content[1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
-async def test_chat_follows_the_models_thinking_setting(catalog):
-    """后台调对话模型（自动打标等）和对话一样按模型的思考设置补参数。"""
-    await setup(catalog)
+def answered(path, body):
+    return httpx.Response(200, json={"choices": [{"message": {"content": "好"}}]})
+
+
+async def chat_model(catalog, **settings):
+    """「chat」这个模型改成给定的设置（思考、上下文长度、最大输出）"""
     [chat] = [m for m in await catalog.list_models("root") if m.alias == "chat"]
-    await catalog.update_model("root", chat.id, ModelUpdate(thinking="off"))
-    models, upstream = client(catalog, lambda path, body: httpx.Response(200, json={
-        "choices": [{"message": {"content": "好"}}]}))
+    await catalog.update_model("root", chat.id, ModelUpdate(**settings))
+
+
+@pytest.mark.parametrize("thinking", ["on", "off"])
+async def test_background_chat_turns_thinking_off_when_the_model_has_a_thinking_setting(catalog, thinking):
+    """后台的判断、抽取、归类不用思考（2026-12-10：默认模型开着思考时，思考把输出额度吃光、正文为空，「答上没有」的
+    判断每一批都失败）。管理员给模型设了思考开或关，说明这家服务认这个开关：后台调用一律关掉；对话不受影响（走网关）。"""
+    await setup(catalog)
+    await chat_model(catalog, thinking=thinking)
+    models, upstream = client(catalog, answered)
     assert await models.chat("ws1", "chat", [{"role": "user", "content": "打个标签"}]) == "好"
     assert upstream.requests[0]["body"]["chat_template_kwargs"] == {"enable_thinking": False}
+
+
+async def test_background_chat_leaves_thinking_alone_when_the_model_has_no_setting(catalog):
+    """没设过思考的不带开关：有的服务不认这个字段，强行带上会把原来能用的调用弄坏"""
+    await setup(catalog)
+    models, upstream = client(catalog, answered)
+    await models.chat("ws1", "chat", [{"role": "user", "content": "打个标签"}])
+    assert "chat_template_kwargs" not in upstream.requests[0]["body"]
+
+
+async def test_background_chat_takes_the_models_max_output_unless_the_caller_asks_for_less(catalog):
+    """输出上限不在各处写死（原来 1500、1024 这类小数只算了答案没算思考）：用管理员给模型填的最大输出；调用方明确要了
+    上限的（转发外部请求）收紧到它；模型没填、调用方也没要，就不带，由服务按自己的上限"""
+    await setup(catalog)
+    models, upstream = client(catalog, answered)
+    message = [{"role": "user", "content": "判断"}]
+    await models.chat("ws1", "chat", message)
+    await chat_model(catalog, max_output_tokens=32768)
+    await models.chat("ws1", "chat", message)
+    await models.chat("ws1", "chat", message, max_tokens=4096)
+    await models.chat("ws1", "chat", message, max_tokens=65536)
+    assert "max_tokens" not in upstream.requests[0]["body"]
+    assert [r["body"]["max_tokens"] for r in upstream.requests[1:]] == [32768, 4096, 32768]
+
+
+async def test_background_chat_leaves_room_for_the_prompt_within_the_context(catalog):
+    """管理员把最大输出填得和上下文一样长时，「提示词 + 输出」会超过上下文被服务拒绝：给提示词留出位置（粗估，宁多勿少）"""
+    await setup(catalog)
+    await chat_model(catalog, context_length=8192, max_output_tokens=8192)
+    models, upstream = client(catalog, answered)
+    await models.chat("ws1", "chat", [{"role": "user", "content": "字" * 3000}])
+    limit = upstream.requests[0]["body"]["max_tokens"]
+    assert 0 < limit < 8192 - 3000, limit
+
+
+async def test_an_answer_lost_to_thinking_says_so(catalog):
+    """思考把额度用光、正文为空（结束原因 length）：报说得清的错，不笼统地说「无法识别」"""
+    await setup(catalog)
+    lost = {"choices": [{"finish_reason": "length", "message": {"content": None, "reasoning_content": "想" * 99}}]}
+    models, _ = client(catalog, lambda path, body: httpx.Response(200, json=lost))
+    with pytest.raises(ModelCallError) as caught:
+        await models.chat("ws1", "chat", [{"role": "user", "content": "判断"}])
+    assert caught.value.code == "model_output_exhausted" and not caught.value.retryable
+    assert "思考" in caught.value.message and "最大输出" in caught.value.message
 
 
 async def test_chat_passes_the_requested_output_format_and_nothing_by_default(catalog):

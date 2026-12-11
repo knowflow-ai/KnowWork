@@ -11,12 +11,15 @@ import './styles/preview.css';
 import './styles/admin.css';
 import './styles/auth.css';
 import './styles/trace.css';
+import './styles/theme.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router';
 import { Providers } from './app/Providers';
 import { createRouter } from './app/router';
+import { applyStoredTheme } from './features/brand/theme';
 
+applyStoredTheme(); // 先套上次的主题色，取到品牌后再按它校正
 const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(

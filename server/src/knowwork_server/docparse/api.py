@@ -9,12 +9,12 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 
 from ..access.deps import require_system_admin
 from ..access.service import AccessService
 from ..auth.principal import Principal
-from .service import DocumentParsers, ParserSave, ParserTest
+from .service import DocumentParsers, ParserError, ParserSave, ParserTest
 
 
 def build_router(parsers: DocumentParsers, authorizer: AccessService,
@@ -30,7 +30,10 @@ def build_router(parsers: DocumentParsers, authorizer: AccessService,
     @router.put("")
     async def save(body: ParserSave, who: Admin) -> dict:
         """保存文档解析服务的配置"""
-        return asdict(await parsers.save(who.user_id, body))
+        try:
+            return asdict(await parsers.save(who.user_id, body))
+        except ParserError as error:
+            raise HTTPException(status_code=422, detail=error.message) from error
 
     @router.post("/test")
     async def test(body: ParserTest, _: Admin) -> dict:

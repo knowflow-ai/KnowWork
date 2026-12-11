@@ -17,6 +17,10 @@ from .models import SINGLETON_ID, SystemBrand
 DEFAULT_NAME = "KnowWork"
 MAX_NAME_LENGTH = 40
 MAX_LOGO_BYTES = 512 * 1024
+# 主题色：默认黑白之外的几种，界面上侧栏、气泡、主按钮等几处跟着换（前端 styles/theme.css）。
+# 只给预设，不开放自定义色值：预设的几种都核对过白字的对比度
+DEFAULT_THEME = "default"
+THEMES = ("blue", "green", "orange")
 
 # SVG 里不许出现的东西：脚本、事件属性、外链脚本、内嵌 HTML、DOCTYPE 与实体（防实体膨胀）
 _SVG_FORBIDDEN = re.compile(
@@ -39,6 +43,7 @@ class Brand:
     name: str
     # Logo 的版本号（修改时间戳），为空表示用默认 Logo；前端拼进地址，换了 Logo 浏览器就不用旧缓存
     logo_version: str | None
+    theme: str = DEFAULT_THEME
 
 
 IsSystemAdmin = Callable[[str], Awaitable[bool]]
@@ -76,6 +81,16 @@ def clean_name(name: str | None) -> str | None:
     return value
 
 
+def clean_theme(theme: str | None) -> str | None:
+    """主题色：default 或空表示恢复默认黑白（存成空），其余只认预设的几种。"""
+    value = (theme or "").strip()
+    if value in ("", DEFAULT_THEME):
+        return None
+    if value not in THEMES:
+        raise InvalidBrand("不认识这种主题色")
+    return value
+
+
 class BrandService:
     def __init__(self, sessionmaker: async_sessionmaker, is_system_admin: IsSystemAdmin,
                  clock: Callable[[], datetime] = _utcnow) -> None:
@@ -110,6 +125,10 @@ class BrandService:
             raise InvalidBrand("Logo 不能超过 512 KB")
         return await self._save(actor, logo=(data, logo_type_of(data)))
 
+    async def set_theme(self, actor: str, theme: str | None) -> Brand:
+        await self._require(actor)
+        return await self._save(actor, theme=clean_theme(theme))
+
     async def clear_logo(self, actor: str) -> Brand:
         await self._require(actor)
         return await self._save(actor, logo=(None, None))
@@ -122,6 +141,8 @@ class BrandService:
         values: dict[str, object] = {"updated_at": self._clock(), "updated_by": actor}
         if "name" in changes:
             values["name"] = changes["name"]
+        if "theme" in changes:
+            values["theme"] = changes["theme"]
         if "logo" in changes:
             data, kind = changes["logo"]  # type: ignore[misc]
             values["logo"], values["logo_type"] = data, kind
@@ -136,4 +157,4 @@ def _brand_of(row: SystemBrand | None) -> Brand:
     if row is None:
         return Brand(name=DEFAULT_NAME, logo_version=None)
     version = str(int(row.updated_at.timestamp() * 1000)) if row.logo is not None and row.updated_at else None
-    return Brand(name=row.name or DEFAULT_NAME, logo_version=version)
+    return Brand(name=row.name or DEFAULT_NAME, logo_version=version, theme=row.theme or DEFAULT_THEME)

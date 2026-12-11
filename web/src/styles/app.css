@@ -98,7 +98,7 @@ body {
 }
 
 .kw-brand-accent {
-  color: var(--kw-link);
+  color: var(--kw-brand-blue);
 }
 
 .kw-sidebar-brand {
@@ -330,10 +330,14 @@ body {
   box-sizing: border-box;
 }
 
-.kw-sidebar-link:hover,
-.kw-sidebar-link.is-active {
+.kw-sidebar-link:hover {
   background: var(--kw-hover-bg);
   color: var(--color-text);
+}
+
+.kw-sidebar-link.is-active {
+  background: var(--kw-selected-bg);
+  color: var(--kw-selected-fg);
 }
 
 .kw-sidebar-link .kw-ellipsis {

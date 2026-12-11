@@ -237,3 +237,35 @@ def test_rejects_bad_arguments(sandbox):
     assert result.returncode != 0
     result, _ = _run(sandbox, "--bogus", port=_free_port())
     assert result.returncode != 0
+
+
+FAKE_CRONTAB = r"""#!/bin/sh
+case "$1" in
+  -l) [ -f "$FAKE_CRONTAB" ] && cat "$FAKE_CRONTAB" || exit 1 ;;
+  -) cat > "$FAKE_CRONTAB" ;;
+esac
+"""
+
+
+def test_auto_backup_replaces_the_entry_left_by_the_previous_directory(sandbox, ready_server):
+    """升级时解到新目录：同一个编排项目旧目录那条、目录已经不在的那条删掉，另一套部署（项目名不同）的和别的任务照留。"""
+    deploy, bin_dir, tmp = sandbox
+    (bin_dir / "crontab").write_text(FAKE_CRONTAB)
+    (bin_dir / "crontab").chmod(0o755)
+    (deploy / "backup.sh").write_text("#!/bin/sh\n")
+    (deploy / "backup.sh").chmod(0o755)
+    previous, other, gone = tmp / "know_work_v0.1.6", tmp / "another", tmp / "removed"
+    previous.mkdir()
+    other.mkdir()
+    (previous / ".env").write_text("KNOWWORK_VERSION=v0.1.6\n")
+    (other / ".env").write_text("COMPOSE_PROJECT_NAME=knowwork-test\n")
+    mark = "# knowwork-auto-backup"
+    table = tmp / "crontab.txt"
+    table.write_text("".join(f"0 3 * * * cd '{d}' && ./backup.sh 2>&1 {mark} {d}/\n" for d in (previous, other, gone))
+                     + "@reboot /home/me/tunnel.sh\n")
+    result, _ = _run(sandbox, port=ready_server, FAKE_CRONTAB=str(table))
+    assert result.returncode == 0, result.stderr
+    lines = table.read_text().splitlines()
+    assert "@reboot /home/me/tunnel.sh" in lines
+    assert [line.rsplit(mark, 1)[1].strip() for line in lines if mark in line] == [f"{other}/", f"{deploy}/"]
+    assert f"删掉旧部署目录 {previous}" in result.stderr and f"删掉旧部署目录 {gone}" in result.stderr

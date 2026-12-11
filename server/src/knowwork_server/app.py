@@ -699,7 +699,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                          knowledge_sources=knowledge.provided, tools=provided_tools, turn_context=turn_context,
                          turn_state=turn_state,
                          answer_modes=answer_modes, results=results, mentions=mention_kinds, conversation_scopes=scopes,
-                         content_safety_sources=word_sources,
+                         content_safety_sources=word_sources, parser_kinds=parsers.kinds,
                          links=links, profiles=identity.users.get_many, identities=identity_lookup(global_sessionmaker),
                          on_turn_ended=summaries.contribute,
                          platform_skills=skills.platform, enterprise_mcp=mcp.enterprise, accounts=identity.accounts,

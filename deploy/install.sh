@@ -234,6 +234,32 @@ wait_ready() {
   die "等待 ${timeout} 秒仍未就绪。排查：cd $SCRIPT_DIR && docker compose logs api runtime-host"
 }
 
+# 一个部署目录的编排项目名：.env 里的 COMPOSE_PROJECT_NAME，没有就是编排文件里写的 knowwork
+project_of() {
+  name=""
+  [ -f "$1/.env" ] && name="$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' "$1/.env" | tail -n 1)"
+  printf '%s' "${name:-knowwork}"
+}
+
+# crontab 里除了这套部署的自动备份以外的行。这套部署的：本目录的那条，以及同一个编排项目、别的目录的那条（升级时解到新目录，
+# 旧目录那条不删的话两条每天同时备份，旧的还拿着旧版本的编排；v0.1.7 升级 123 时撞上）、目录已经不在了的那条。
+# 项目名不同的是同一台机器上另装的一套，照留。删掉的在标准错误里说一声（标准输出要写进 crontab）
+cron_others() {
+  ours="$(project_of "$SCRIPT_DIR")"
+  crontab -l 2>/dev/null | while IFS= read -r cron_line; do
+    case "$cron_line" in
+      *"$CRON_MARK "*)
+        dir="${cron_line##*"$CRON_MARK "}"; dir="${dir%/}"
+        if [ "$dir" = "$SCRIPT_DIR" ]; then continue; fi
+        if [ ! -d "$dir" ] || [ "$(project_of "$dir")" = "$ours" ]; then
+          printf '[knowwork] 删掉旧部署目录 %s 的每天自动备份（同一套部署，备份改由本目录做）\n' "$dir" >&2
+          continue
+        fi ;;
+    esac
+    printf '%s\n' "$cron_line"
+  done
+}
+
 # 每天自动备份（默认开）：写进运行本脚本的用户自己的 crontab（root 运行就是 root 的）。照成熟产品「装好就有」的做法，
 # 客户不用自己配 cron；只放在本机的备份防不住硬盘坏，提醒拷到别处（.env 的 KNOWWORK_BACKUP_TO 可以指到挂载的 NAS）
 setup_auto_backup() {
@@ -244,9 +270,9 @@ setup_auto_backup() {
     [ "$enabled" = false ] || log "提醒：这台机器没有 cron（crontab 命令），没配上每天自动备份。装上 cron 后重跑本脚本，或者自己定时运行 $SCRIPT_DIR/backup.sh"
     return 0
   fi
-  others="$(crontab -l 2>/dev/null | grep -vF "$mark" || true)"
+  others="$(cron_others)"
   if [ "$enabled" = false ]; then
-    if crontab -l 2>/dev/null | grep -qF "$mark"; then printf '%s\n' "$others" | sed '/^$/d' | crontab -; fi
+    if crontab -l 2>/dev/null | grep -qF "$CRON_MARK "; then printf '%s\n' "$others" | sed '/^$/d' | crontab -; fi
     log "每天自动备份：关着（.env 里 KNOWWORK_AUTO_BACKUP=false；要开就改成 true 再跑一次本脚本）"
     return 0
   fi

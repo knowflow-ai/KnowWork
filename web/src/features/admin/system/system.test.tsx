@@ -9,7 +9,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 const LOGO = '/api/brand/logo?v=1700000000000';
 
-function api(allowed = true, extra = {}) {
+function api(allowed = true, extra: Parameters<typeof routeFetch>[0] = {}) {
   return routeFetch({
     'GET /api/auth/me': jsonResponse(ME),
     'GET /api/system/check': jsonResponse({ allowed }),
@@ -87,6 +87,24 @@ describe('系统设置', () => {
     await waitFor(() =>
       expect(within(brand).queryByRole('button', { name: '恢复默认' })).not.toBeInTheDocument(),
     );
+  });
+
+  it('主题色：点了就保存，选中的那个标出来；默认是黑白', async () => {
+    const calls = api(true, {
+      'PUT /api/system/brand/theme': (call) =>
+        jsonResponse({ name: 'KnowWork', logo_url: null, theme: (call.body as { theme: string }).theme }),
+    });
+    renderWithApp(<SystemPage />);
+    const group = await screen.findByRole('radiogroup', { name: '主题色' });
+    expect(within(group).getByRole('radio', { name: '默认黑白' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.click(within(group).getByRole('radio', { name: '绿' }));
+    await waitFor(() => expect(calls.find('PUT', '/api/system/brand/theme')).toHaveLength(1));
+    expect(calls.find('PUT', '/api/system/brand/theme')[0]?.body).toEqual({ theme: 'green' });
+    await waitFor(() =>
+      expect(within(group).getByRole('radio', { name: '绿' })).toHaveAttribute('aria-checked', 'true'),
+    );
+    await userEvent.click(within(group).getByRole('radio', { name: '绿' }));
+    expect(calls.find('PUT', '/api/system/brand/theme')).toHaveLength(1);
   });
 
   it('不是系统管理员时看到没有权限，不去取系统信息', async () => {

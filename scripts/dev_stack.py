@@ -164,12 +164,8 @@ def main() -> int:
 
     home = DEV / "dsh"
     install_profile(home)
-    # 每次起宿主前先修会话日志（同部署的 entrypoint.sh）：旧版宿主写进日志的自己的事件补上 ignorable，不然官方恢复这些会话时
-    # 拒绝解读整份日志。改代码自动重启时也先修：watchfiles 等旧进程退出才起新的，那时没人在写日志
-    repair = shlex.join(["node", str(ROOT / "runtime-host/plugins/dsh-host/src/session-log-repair.mjs"), str(home / "sessions")])
-    dsh = shlex.join([str(ROOT / "runtime-host/node_modules/.bin/dsh"), "--profile", "knowwork-host"])
-    host = start("runtime-host", watched(["sh", "-c", f"{repair} >&2 || true; exec {dsh}"],
-                                         [ROOT / "runtime-host/plugins"], python_only=False),
+    dsh = [str(ROOT / "runtime-host/node_modules/.bin/dsh"), "--profile", "knowwork-host"]
+    host = start("runtime-host", watched(dsh, [ROOT / "runtime-host/plugins"], python_only=False),
                  cwd=ROOT / "runtime-host", env={
                      **base_env, "DSH_HOME": str(home), "KNOWWORK_HOST_TOKEN": host_token,
                      "KNOWWORK_HOST_PORT": str(HOST_PORT), "KNOWWORK_MODEL": "default",

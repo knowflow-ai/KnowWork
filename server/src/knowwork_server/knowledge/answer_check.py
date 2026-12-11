@@ -295,8 +295,8 @@ class AnswerChecker:
 
     async def _judge(self, workspace_id: str, batch: Sequence[Pending]) -> dict[str, Verdict]:
         try:
-            text = await self._models.chat(workspace_id, DEFAULT_ALIAS, _messages(batch), max_tokens=1500,
-                                           temperature=0.0)
+            # 输出上限用模型配置的最大输出、关掉思考（models/client.py）：原来写死 1500，默认模型开了思考后思考把它吃光、正文为空
+            text = await self._models.chat(workspace_id, DEFAULT_ALIAS, _messages(batch), temperature=0.0)
         except ModelCallError as error:
             raise JobError(error.code, error.message, retryable=error.retryable) from error
         verdicts = parse_verdicts(text, [p.id for p in batch])

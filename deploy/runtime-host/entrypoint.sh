@@ -90,10 +90,5 @@ fi
 rm -rf "$profile"
 mv "$staging" "$profile"
 
-# 启动前修会话日志（还没打开任何会话）：旧版宿主写进日志的自己的事件补上 ignorable，不然官方恢复这些会话时拒绝解读整份日志
-# （plugins/dsh-host/src/session-log-repair.mjs）。修不成只记一笔，宿主照常启动
-node "$APP_DIR/plugins/dsh-host/src/session-log-repair.mjs" "$DSH_HOME/sessions" >&2 \
-  || echo "knowwork-runtime-host: 会话日志没修成，照常启动" >&2
-
 cd "$APP_DIR"
 exec "$APP_DIR/node_modules/.bin/dsh" --profile "$PROFILE_NAME" --patch "$DEPLOY_PATCH" "$@"
