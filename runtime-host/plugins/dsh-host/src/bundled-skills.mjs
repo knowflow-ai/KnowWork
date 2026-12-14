@@ -27,6 +27,7 @@ import { fileURLToPath } from 'node:url'
 import { BUNDLED_SKILL_RANK } from '@deepseek-ai/dsh-skill'
 import { createScope } from '@deepseek-ai/dsh-scope'
 import { gateSkillsByMode } from './answer-mode.mjs'
+import { gateSkillsByAgent } from './agent-skills.mjs'
 import { ensureCatalog } from './skill-catalog.mjs'
 import { resolveRootSession } from './state.mjs'
 
@@ -127,7 +128,7 @@ export function apply(ctx, config = {}) {
     const scope = createScope(ctx, agent)
     scopes.set(agent, scope)
     // 不能用技能的回答方式下一个不给（官方 alpha.3 起目录不跟着 skill 工具被收窄而藏掉，见 answer-mode）
-    scope.ctx.skills.registerProvider(control => gateSkillsByMode(root, providerOf(candidates), control))
+    scope.ctx.skills.registerProvider(control => gateSkillsByAgent(root, agent, gateSkillsByMode(root, providerOf(candidates), control)))
   })
 
   ctx.on('agent/disposed', async ({ agent }) => {

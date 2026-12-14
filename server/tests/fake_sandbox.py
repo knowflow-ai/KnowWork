@@ -54,6 +54,12 @@ class FakeSandbox:
             raise SandboxTooLarge("文件超过上限")
         return data
 
+    async def write_file(self, workspace_id, session_id, path, data):
+        """同 write_back，但沙箱回收了也写（照真的：没起就起一个）。"""
+        self.recycled.discard((workspace_id, session_id))
+        self.outputs.setdefault((workspace_id, session_id), {})[path.relative] = bytes(data)
+        return len(data)
+
     async def write_back(self, workspace_id, session_id, path, data):
         """同 read_delivered：outputs 按工作区路径存；回收了的会话不写。"""
         if (workspace_id, session_id) in self.recycled:

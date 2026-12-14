@@ -17,7 +17,8 @@ import { AdminPage, Toolbar } from '../AdminPage';
 import { changeOf, completionRate, endedOf, number, percent, rateChangeOf } from './measures';
 import { BaseTable, Concerns, ToolTable } from './sections';
 
-function Overview({ data }: { readonly data: Insights }) {
+/** 上面一排指标：提问、提问人数、完成率、估算费用，和上一段同样长的时间比。后台总览也用它 */
+export function InsightMetrics({ data }: { readonly data: Insights }) {
   const { totals, previous } = data;
   const rate = completionRate(totals.completed, endedOf(totals));
   return (
@@ -68,7 +69,7 @@ function Trends({ data }: { readonly data: Insights }) {
 function Body({ data, refreshing }: { readonly data: Insights; readonly refreshing: boolean }) {
   return (
     <div className={cx('kw-insights', refreshing ? 'is-refreshing' : undefined)}>
-      <Overview data={data} />
+      <InsightMetrics data={data} />
       <Trends data={data} />
       <section aria-label="需要关注">
         <h2>需要关注</h2>

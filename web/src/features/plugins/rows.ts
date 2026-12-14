@@ -38,8 +38,10 @@ export interface PluginRow {
   readonly meta: string;
   readonly description: string;
   readonly enabled: boolean;
-  /** 开关不能动的原因（悬停提示）；没有就是能动 */
+  /** 开关不能动的原因；有就不放开关（2026-12-12 设计稿：灰掉的开关看着像关了），原因写在状态上、悬停看全 */
   readonly fixed?: string;
+  /** 管理员定的（全员启用、禁用）：状态前面带一把锁 */
+  readonly locked?: boolean;
   /** 卡片左下角的状态 */
   readonly status: string;
   /** 上传的插件，试装中或没通过时（卡片里单独一块写原因） */
@@ -73,9 +75,9 @@ function uploadStatus(upload: MyUpload): string {
       : upload.update?.status === 'failed'
         ? '新版本没通过'
         : undefined;
-  if (upload.locked) return join('管理员已设为默认启用', update);
+  if (upload.locked) return join('管理员已开启', update);
   const submission = upload.submitted ? '已提交到空间' : upload.rejection ? '提交被退回' : undefined;
-  return join(upload.enabled ? '可用' : '没开', update, submission);
+  return join(upload.enabled ? '已开启' : '没开', update, submission);
 }
 
 /** 能在云端对话里用（输入框 @ 里列）：同 openableInCloud，但不要求有界面（没界面的 @ 了这一问优先用它的工具） */
@@ -111,6 +113,7 @@ function uploadRow(upload: MyUpload, cloudAvailable: boolean, uiNetwork: boolean
         : upload.status !== 'ready'
           ? '试装通过以后才能开关'
           : undefined,
+    ...(upload.blocked || upload.locked ? { locked: true } : {}),
     status: uploadStatus(upload),
     ...(upload.status !== 'ready' ? { trial: upload } : {}),
     ...(upload.update?.status === 'failed'
@@ -172,8 +175,8 @@ export function usePluginRows() {
             meta: SOURCE_TEXT.builtin,
             description: p.description,
             enabled: p.enabled,
-            ...(p.locked ? { fixed: '管理员已为全员启用' } : {}),
-            status: p.locked ? '全员启用' : p.enabled ? '' : '可选，没开',
+            ...(p.locked ? { fixed: '管理员已为全员启用', locked: true } : {}),
+            status: p.locked ? '管理员已开启' : p.enabled ? '已开启' : '没开',
             submitted: false,
             toggle: (enabled) => switchMyPlugin(p.key, enabled),
             view: builtinDetailView(p, [

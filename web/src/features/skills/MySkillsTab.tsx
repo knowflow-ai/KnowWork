@@ -8,9 +8,9 @@ import { Fragment, useMemo, useRef, useState } from 'react';
 import { Bolt, FileUpload } from '@openai/apps-sdk-ui/components/Icon';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { Switch } from '@openai/apps-sdk-ui/components/Switch';
-import type { Skill } from '../../api/skills';
+import { skillKind, skillTitle, type Skill } from '../../api/skills';
 import { readableError } from '../../api/http';
-import { formatDateTime } from '../../utils/format';
+import { RelativeTime } from '../../ui/RelativeTime';
 import { slotItems } from '../../slots/registry';
 import { CapabilityCard, CapabilityGrid } from '../../ui/CapabilityCard';
 import { Empty } from '../../ui/Empty';
@@ -18,7 +18,7 @@ import { SearchInput } from '../../ui/SearchInput';
 import { Skeleton } from '../../ui/Skeleton';
 import { Toolbar } from '../admin/AdminPage';
 import { ZipPicker, type ZipPickerHandle } from '../admin/skills/ZipPicker';
-import { filterByKeyword, mySkillState, submissionState } from './model';
+import { filterByKeyword, mySkillState, submissionState, versionText } from './model';
 import { MySkillActions } from './MySkillActions';
 import { MySkillDetail } from './MySkillDetail';
 import { useMySkillActions, useMySkills } from './queries';
@@ -27,20 +27,30 @@ function SkillCard({ skill, onDetail }: { readonly skill: Skill; readonly onDeta
   const { toggle } = useMySkillActions();
   const state = mySkillState(skill);
   const submission = submissionState(skill);
+  const version = versionText(skill.publishedVersion);
+  // 元信息：版本 · 几天前更新（相对时间，悬停看完整时间）
+  const meta =
+    skill.kindLabel || version || skill.updatedAt ? (
+      <>
+        {skill.kindLabel ? `${skill.kindLabel}${version || skill.updatedAt ? ' · ' : ''}` : null}
+        {version}
+        {version && skill.updatedAt ? ' · ' : null}
+        {skill.updatedAt ? (
+          <>
+            <RelativeTime iso={skill.updatedAt} /> 更新
+          </>
+        ) : null}
+      </>
+    ) : undefined;
   return (
     <CapabilityCard
-      title={skill.name}
+      title={skillTitle(skill)}
       mark={<Bolt />}
-      meta={[
-        skill.publishedVersion ?? undefined,
-        skill.updatedAt ? `${formatDateTime(skill.updatedAt)} 更新` : undefined,
-      ]
-        .filter(Boolean)
-        .join(' · ')}
+      meta={meta}
       description={skill.description}
       corner={
         <Switch
-          aria-label={`${skill.enabled ? '停用' : '启用'}「${skill.name}」`}
+          aria-label={`${skill.enabled ? '停用' : '启用'}「${skillTitle(skill)}」`}
           checked={skill.enabled}
           disabled={toggle.pending}
           onCheckedChange={(enabled) => void toggle.run({ skill, enabled })}
@@ -57,7 +67,7 @@ function SkillCard({ skill, onDetail }: { readonly skill: Skill; readonly onDeta
       actions={
         <>
           {slotItems('skills.item.actions').map(({ Component }, index) => (
-            <Component key={index} skill={{ id: skill.id, name: skill.name }} />
+            <Component key={index} skill={{ id: skill.id, name: skill.name, kind: skillKind(skill) }} />
           ))}
           <MySkillActions skill={skill} />
         </>
@@ -103,6 +113,7 @@ export function MySkillsTab() {
         <p className="kw-secondary-text">{readableError(skills.error, '技能列表没有加载出来')}</p>
       ) : rows.length === 0 ? (
         <Empty
+          className="kw-cap-empty"
           title={keyword ? '没有找到匹配的技能' : '还没有自己的技能'}
           description={
             keyword
@@ -117,6 +128,9 @@ export function MySkillsTab() {
           ))}
         </CapabilityGrid>
       )}
+      {slotItems('skills.mine.extra').map(({ Component }, index) => (
+        <Component key={index} keyword={keyword} />
+      ))}
       <MySkillDetail
         listed={skills.data?.find((skill) => skill.id === detailId)}
         onClose={() => setDetailId(undefined)}

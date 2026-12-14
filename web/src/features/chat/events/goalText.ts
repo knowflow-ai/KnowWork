@@ -1,7 +1,7 @@
 /**
  * 官方 /goal 命令（dsh-command-goal）的结果是英文，逐行换成中文给人看；认不出的行原样留着。
- * 用词照官方目标栏的中文词条（dsh-client-ui-goal 的 zh：进行中、待继续、已暂停、受阻）；「Commands:」那行不要，
- * 暂停、恢复、清除在输入框上方的目标面板上有按钮。只换显示，记进对话的原文不动。
+ * 用词照官方目标栏的中文词条（dsh-client-ui-goal 的 zh：进行中、待继续、已暂停、受阻）。页面上不显示目标面板
+ * （12-13 定：没多大意义），看、改、暂停、恢复都靠 /goal 命令，所以「Commands:」那行也换成中文留着。只换显示，记进对话的原文不动。
  */
 
 const PHASES: Readonly<Record<string, string>> = {
@@ -52,7 +52,9 @@ export function goalReasonText(reason: string): string {
 
 function line(raw: string, status: string | undefined): string | null {
   const text = raw.trim();
-  if (!text || text.startsWith('Commands:')) return null;
+  if (!text) return null;
+  if (text.startsWith('Commands:'))
+    return `可用命令：${text.slice('Commands:'.length).trim().replaceAll('<objective>', '新目标').split(/,\s*/).join('、')}`;
   if (LINES[text]) return LINES[text];
   if (text.startsWith('Usage: /goal')) return USAGE;
   let match = /^Status: (\w+)$/.exec(text);
@@ -67,7 +69,7 @@ function line(raw: string, status: string | undefined): string | null {
   if (match) {
     // 只在进行中却没开自动续跑时说（官方目标栏的「待继续」）；开着、或已暂停、受阻时不用说
     return match[1] === 'disarmed' && status === 'active'
-      ? '待继续：还没开始自动接着做，点目标面板上的「恢复」'
+      ? '待继续：还没开始自动接着做，打 /goal resume 接着做'
       : null;
   }
   match = /^No goal is currently set; \/goal (\w+) requires one\.(?: Usage: .*)?$/.exec(text);

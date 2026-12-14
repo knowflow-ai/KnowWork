@@ -20,7 +20,7 @@ from urllib.parse import parse_qs
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from . import context
-from .actions import UNAUDITED_ROUTES, WRITE_METHODS, action_for
+from .actions import AUDIT_EXTRA_KEY, UNAUDITED_ROUTES, WRITE_METHODS, action_for
 from .events import AuditEvent
 from .sink import AuditSink, safe_record
 
@@ -93,7 +93,8 @@ class AuditMiddleware:
         if route is None or (method not in WRITE_METHODS and not note.record) or (method, route) in UNAUDITED_ROUTES:
             return None
         params = dict(scope.get("path_params") or {})
-        spec = action_for(method, route)
+        declared = (getattr(scope.get("route"), "openapi_extra", None) or {}).get(AUDIT_EXTRA_KEY)
+        spec = action_for(method, route, declared)
         principal = note.principal
         actor_id = principal.user_id if principal is not None else note.actor_id
         credential_type = principal.auth_method if principal is not None else None

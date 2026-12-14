@@ -206,6 +206,20 @@ class PolicyEngine:
             log.exception("subject expansion failed; only the user")
             return frozenset({sub})
 
+    def permissions(self, workspace_id: str,
+                    subjects: frozenset[str] | None = None) -> tuple[tuple[str, str, str], ...]:
+        """空间里的授权规则（主体, 资源, 档位），给了 subjects 只要这些主体的（解释权限从哪来用，见 explain.py）。
+        判定器不可用或出错时是空的（调用方先看 healthy）。"""
+        enforcer = self._enforcer
+        if enforcer is None:
+            return ()
+        try:
+            rows = enforcer.get_filtered_policy(1, workspace_id)
+        except Exception:
+            log.exception("listing policies failed")
+            return ()
+        return tuple((p[0], p[2], p[3]) for p in rows if subjects is None or p[0] in subjects)
+
     def visible(self, user_id: str, workspace_id: str, resource_type: str, action: str) -> VisibleSet:
         enforcer = self._enforcer
         if enforcer is None:

@@ -20,6 +20,7 @@ const EmbedPage = lazy(() => import('../features/embed/EmbedPage'));
 const SettingsPage = lazy(() => import('../features/settings/SettingsPage'));
 const MySkillsPage = lazy(() => import('../features/skills/SkillsPage'));
 const MyPluginsPage = lazy(() => import('../features/plugins/PluginsPage'));
+const SchedulesPage = lazy(() => import('../features/schedules/SchedulesPage'));
 const SkillsPage = lazy(() => import('../features/admin/skills/SkillsPage'));
 const ChannelsPage = lazy(() => import('../features/admin/channels/ChannelsPage'));
 const MembersPage = lazy(() => import('../features/admin/members/MembersPage'));
@@ -29,6 +30,7 @@ const ModelsPage = lazy(() => import('../features/admin/models/ModelsPage'));
 const KnowledgePage = lazy(() => import('../features/admin/knowledge/KnowledgePage'));
 const UsagePage = lazy(() => import('../features/admin/UsagePage'));
 const AuditPage = lazy(() => import('../features/admin/audit/AuditPage'));
+const OverviewPage = lazy(() => import('../features/admin/overview/OverviewPage'));
 const PluginsPage = lazy(() => import('../features/admin/plugins/PluginsPage'));
 const ContentSafetyPage = lazy(() => import('../features/admin/contentSafety/ContentSafetyPage'));
 const RunsPage = lazy(() => import('../features/admin/runs/RunsPage'));
@@ -45,6 +47,7 @@ const page = (node: ReactNode) => (
 // 扩展注册的页面插在兜底的 * 之前
 const adminRoutes = (): RouteObject[] => [
   { index: true, element: <Navigate to={ADMIN_HOME} replace /> },
+  { path: 'overview', element: page(<OverviewPage />) },
   { path: 'members', element: page(<MembersPage />) },
   { path: 'org', element: page(<OrgPage />) },
   { path: 'grants', element: page(<GrantsPage />) },
@@ -90,6 +93,7 @@ export const buildRoutes = (): RouteObject[] => [
       { path: 'settings', element: page(<SettingsPage />) },
       { path: 'skills', element: page(<MySkillsPage />) },
       { path: 'plugins', element: page(<MyPluginsPage />) },
+      { path: 'schedules', element: page(<SchedulesPage />) },
       ...slotItems('app.routes'),
       { path: '*', element: <Navigate to="/chat" replace /> },
     ],

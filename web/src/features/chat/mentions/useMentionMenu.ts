@@ -11,6 +11,7 @@ import {
   getMentionOptions,
   type Mention,
   type MentionDocument,
+  type MentionExtension,
   type MentionOptions,
 } from '../../../api/mentions';
 import { sections, type Candidate, type MentionPlugin, type Trigger } from './candidates';
@@ -60,6 +61,8 @@ export interface MentionNarrowing {
   readonly skills?: (name: string) => boolean;
   readonly services?: (name: string) => boolean;
   readonly extension?: (kind: string, id: string) => boolean;
+  /** 只列这几组（例如扩展的编辑页里能引用的只有知识库、文件、数据源这些，不列标签） */
+  readonly groups?: (group: MentionGroup) => boolean;
 }
 
 /** @ 候选按谁的范围取：已有对话给对话 id（服务端按对话的范围收窄），还没有对话的由外层收窄。 */
@@ -104,6 +107,7 @@ export function useMentionOptions(scope?: MentionScope): {
 
 const NO_DOCUMENTS: readonly MentionDocument[] = [];
 const NO_PLUGINS: readonly MentionPlugin[] = [];
+const NO_EXTRA: readonly MentionExtension[] = [];
 
 function rootRows(options: MentionOptions, files: boolean, plugins: readonly MentionPlugin[]): Row[] {
   const tags = options.bases.filter((b) => b.pinnable).reduce((sum, b) => sum + b.tags.length, 0);
@@ -153,14 +157,24 @@ export function useMentionMenu(
   files?: MentionFiles,
   /** 这段对话里能 @ 的插件（输入框原来「+」里列的那份，加上没界面的）；快速问答用不了插件的工具，不列 */
   plugins: readonly MentionPlugin[] = NO_PLUGINS,
+  /**
+   * 调用方自己补的几组（同扩展登记的那种：类型名、选了会怎样、候选），排在扩展登记的后面，选中给出 type 为 extension 的 @。
+   * 例如扩展编辑页里的「上游产出」：只在那个页面有，不经服务端
+   */
+  extra: readonly MentionExtension[] = NO_EXTRA,
 ): MentionMenu {
-  const { options: offered, loading } = useMentionOptions(scope);
+  const { options: listed, loading } = useMentionOptions(scope);
+  const offered = useMemo(
+    () => (extra.length ? { ...listed, extensions: [...listed.extensions, ...extra] } : listed),
+    [listed, extra],
+  );
   // 技能改到输入框开头的 / 里了（照 DSH 官方与业内做法：@ 是材料与范围，/ 是做法与命令），@ 菜单不再列技能
   const options = useMemo(
     () => (agent ? { ...offered, skills: [] } : { ...offered, services: [], skills: [] }),
     [offered, agent],
   );
   const pickable = agent ? plugins : NO_PLUGINS;
+  const onlyGroups = scope.narrowing?.groups;
   const open = trigger !== null;
   const start = trigger?.start;
   const query = trigger?.query ?? '';
@@ -202,7 +216,7 @@ export function useMentionMenu(
     [documents.data, bases],
   );
 
-  const rows = useMemo<readonly Row[]>(() => {
+  const listedRows = useMemo<readonly Row[]>(() => {
     if (!open) return [];
     if (group === null && !query) return rootRows(options, files !== undefined, pickable);
     const fileRows = (wantsFiles ? (references.data ?? []) : [])
@@ -219,6 +233,10 @@ export function useMentionMenu(
       ]),
     );
   }, [open, group, query, options, wantsDocuments, docs, files, wantsFiles, references.data, pickable]);
+  const rows = useMemo(
+    () => (onlyGroups ? listedRows.filter((row) => onlyGroups(row.group)) : listedRows),
+    [listedRows, onlyGroups],
+  );
 
   const busy = loading || (wantsDocuments && documents.isFetching) || (wantsFiles && references.isFetching);
   const empty = rows.length > 0 || busy ? null : '没有匹配的内容';

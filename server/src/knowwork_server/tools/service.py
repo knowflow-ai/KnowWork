@@ -64,13 +64,17 @@ ToolAuditHook = Callable[[ToolExecution], Awaitable[None]]
 # 交给宿主写进系统提示的一段说明（和工具的使用规则放在一起），例如「这些服务你还没连接」；没有就返回 None
 ToolNotes = Callable[[ToolContext], Awaitable[str | None]]
 MAX_NOTES = 1000
+# 派发前的最后一道：(带上实际发起调用的子会话的上下文, 工具名) → 不让调时给模型看的原因，能调返回 None。
+# 例如扩展按子会话定的范围（conversations/agent_scopes.py）；工具在不在本会话范围仍由令牌和注册表判，这一道只会更窄
+ToolGate = Callable[[ToolContext, str], Awaitable[str | None]]
 
 
 class ToolService:
     def __init__(self, registry: ToolRegistry, signer: ToolTokenSigner, receipts: ReceiptStore, *,
                  token_ttl_seconds: int = 900, audit: ToolAuditHook | None = None,
-                 notes: ToolNotes | None = None) -> None:
+                 notes: ToolNotes | None = None, gate: ToolGate | None = None) -> None:
         self._registry = registry
+        self._gate = gate
         self._signer = signer
         self._receipts = receipts
         self._ttl = token_ttl_seconds
@@ -138,6 +142,11 @@ class ToolService:
         except ToolAccessError as error:
             await self._report(ctx, request, None, "denied", code=error.code)
             raise
+        if self._gate is not None:
+            reason = await self._gate(replace(ctx, agent_session_id=request.agent_session_id), request.tool_name)
+            if reason is not None:
+                await self._report(ctx, request, spec.risk, "denied", code="outside_agent_scope")
+                raise ToolAccessError(403, "outside_agent_scope", reason)
         try:
             result = await self._execute(ctx, spec, request)
         except ToolAccessError as error:

@@ -337,6 +337,16 @@
     - id: tool-subagent-control
       name: '@deepseek-ai/dsh-tool-subagent-control'
 
+    # 官方会话查询服务（照官方 dsh-base 的行）：send_message、list_agents 按名字找子 Agent 要用它，没挂时报
+    # 「listing subagents requires the sessionQuery service」，主智能体没法按名字叫做完的子 Agent 接着做。
+    # openAt: never：服务照常可用（精确读取、子 Agent 关系），全文搜索关着、SQLite 从不打开（官方注释的默认做法）。
+    # 桌面端本机宿主挂的是官方 dsh-base，本来就有。
+    - id: session-query-sqlite
+      name: '@deepseek-ai/dsh-session-query-sqlite'
+      config:
+        path: ':memory:'
+        openAt: never
+
     - id: tool-subagent
       name: '@deepseek-ai/dsh-tool-subagent'
       config:

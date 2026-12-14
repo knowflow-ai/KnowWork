@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { pickOption } from '../../../test/user';
@@ -6,6 +7,10 @@ import { Composer, type InputLimits } from '../components/Composer';
 import type { FileReference } from '../sources';
 import { BUILT_IN_ANSWER_MODES, type ConversationCommand } from '../../../api/conversations';
 import { currentAnswerMode, useAnswerMode } from '../../../stores/answerMode';
+import type { Mention } from '../../../api/mentions';
+import { activeTrigger } from './candidates';
+import { MentionMenu } from './MentionMenu';
+import { useMentionMenu } from './useMentionMenu';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -162,11 +167,13 @@ describe('回答方式', () => {
   const modeSelect = () => screen.getByRole('group', { name: '回答方式' });
   const pick = (mode: RegExp) => pickOption(document.body, '回答方式', mode);
 
-  it('回答方式在输入框外常驻显示：默认智能体；选快速问答后占位文字换成查知识库，选择记住', async () => {
+  it('回答方式在输入框底行常驻显示（照 ChatGPT 的工具位）：默认智能体；选快速问答后占位文字换成查知识库，选择记住', async () => {
     const { input } = setup();
     expect(within(modeSelect()).getByRole('button')).toHaveTextContent('智能体');
     expect(input).toHaveAttribute('placeholder', '有问题，尽管问');
-    expect(input.closest('.kw-composer-box')).not.toContainElement(modeSelect());
+    expect(input.closest('.kw-composer-box')?.querySelector('.kw-composer-bar')).toContainElement(
+      modeSelect(),
+    );
     // 每项的说明有自己的样式（小一号、灰一档），不和模式名一个样
     await userEvent.click(within(modeSelect()).getByRole('button'));
     const quickOption = await screen.findByRole('option', { name: /快速问答/ });
@@ -406,6 +413,51 @@ describe('输入框 /', () => {
     expect(goal).toHaveAttribute('aria-selected', 'true');
   });
 
+  it('扩展登记的类型单独成组：组名和小标签写类型名、行上写给人看的名字，按这个名字也能找到，选中后小标签也写它', async () => {
+    const onSend = vi.fn(async () => undefined);
+    routeFetch({
+      'GET /api/workspaces/default/conversations/mention-options': jsonResponse({
+        ...OPTIONS,
+        skills: [
+          { name: 'auto-1a2b3c4d', description: '逐份审采购合同', kindLabel: '流程', title: '合同初审' },
+          { name: 'weekly-report', description: '写周报' },
+        ],
+      }),
+      'GET /api/workspaces/default/me/plugins': jsonResponse({ plugins: [] }),
+    });
+    renderWithApp(<Composer running={false} onSend={onSend} />);
+    const input = screen.getByRole('textbox', { name: '消息' });
+    await userEvent.type(input, '/');
+    await within(slashMenu()).findByRole('option', { name: '流程 合同初审' });
+    // 普通技能在前，类型那一组在后，各有组名
+    expect(
+      within(slashMenu())
+        .getAllByRole('option')
+        .map((o) => o.getAttribute('aria-label')),
+    ).toEqual(['技能 weekly-report', '流程 合同初审']);
+    expect(within(slashMenu()).getByText(/^流程 · /)).toBeInTheDocument();
+    await userEvent.type(input, '合同');
+    expect(
+      within(slashMenu())
+        .getAllByRole('option')
+        .map((o) => o.getAttribute('aria-label')),
+    ).toEqual(['流程 合同初审']);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    expect(
+      within(await screen.findByRole('list', { name: '这一问 @ 点名的内容' })).getByText('合同初审'),
+    ).toBeInTheDocument();
+    await userEvent.type(input, '审这批合同');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        '审这批合同',
+        'followup',
+        [],
+        [{ type: 'skill', id: 'auto-1a2b3c4d', name: '合同初审' }],
+      ),
+    );
+  });
+
   it('选技能变成小标签，后面的话照常发出去', async () => {
     const { input, onSend } = setupWithCommands();
     await userEvent.type(input, '/wee');
@@ -611,5 +663,66 @@ describe('@ 插件（原来在「+」里，有界面、没界面的都用 @ 启�
     await waitFor(() => expect(screen.getByRole('listbox', { name: '@ 点名' })).toBeInTheDocument());
     expect(screen.queryByRole('option', { name: /插件/ })).not.toBeInTheDocument();
     act(() => useAnswerMode.setState({ mode: 'agent', options: BUILT_IN_ANSWER_MODES }));
+  });
+});
+
+describe('@ 菜单给别的页面用（例如扩展的编辑页）', () => {
+  function Harness({ onPick }: { readonly onPick: (mention: Mention) => void }) {
+    const [value, setValue] = useState('');
+    const [caret, setCaret] = useState(0);
+    const trigger = activeTrigger(value, caret);
+    const menu = useMentionMenu(
+      trigger,
+      onPick,
+      () => undefined,
+      true,
+      { narrowing: NARROWING },
+      undefined,
+      undefined,
+      EXTRA,
+    );
+    return (
+      <div style={{ position: 'relative' }}>
+        <MentionMenu menu={menu} title="引用对象" />
+        <textarea
+          aria-label="要求"
+          value={value}
+          onChange={(event) => {
+            setValue(event.target.value);
+            setCaret(event.target.selectionStart);
+          }}
+          onKeyDown={(event) => {
+            if (menu.onKey(event)) event.preventDefault();
+          }}
+        />
+      </div>
+    );
+  }
+  const EXTRA = [
+    {
+      kind: 'local_output',
+      label: '上游产出',
+      effect: '用前面步骤的产出',
+      items: [{ id: 's1', name: '合同全文', description: '' }],
+    },
+  ];
+  const NARROWING = { groups: (group: string) => group !== 'tags' };
+
+  it('补的本地分组和服务端的一起列，选中给出扩展类型的 @；只列指定的几组；顶上的提示换成调用方的', async () => {
+    routeFetch({ 'GET /api/workspaces/default/conversations/mention-options': jsonResponse(OPTIONS) });
+    const onPick = vi.fn();
+    renderWithApp(<Harness onPick={onPick} />);
+    await userEvent.type(screen.getByRole('textbox', { name: '要求' }), '@');
+    await waitFor(() => expect(within(menu()).getByText('用前面步骤的产出')).toBeInTheDocument());
+    expect(screen.getByText('引用对象')).toBeInTheDocument();
+    expect(within(menu()).getByText('只在选中的知识库或目录里找')).toBeInTheDocument();
+    expect(within(menu()).queryByText('只在带这个标签的文件里找')).toBeNull();
+    await userEvent.type(screen.getByRole('textbox', { name: '要求' }), '合同');
+    await userEvent.click(await screen.findByRole('option', { name: '上游产出 合同全文' }));
+    // 第二个参数是有界面的插件要同时打开的界面，扩展类型的没有
+    expect(onPick).toHaveBeenCalledWith(
+      expect.objectContaining({ type: 'extension', kind: 'local_output', id: 's1', name: '合同全文' }),
+      undefined,
+    );
   });
 });

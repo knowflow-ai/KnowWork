@@ -28,6 +28,7 @@ class TurnContextRequest:
     conversation_id: str
     text: str
     answer_mode: str
+    preset: str = ""  # 这段对话的会话预设（建对话时定、之后不改）：扩展只给某种对话补的上下文按它判，没有是空串
 
 
 TurnContextProvider = Callable[[TurnContextRequest], Awaitable[TurnContext]]

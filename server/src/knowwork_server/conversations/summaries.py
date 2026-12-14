@@ -11,11 +11,11 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, cast, func, literal, or_, select
+from sqlalchemy import and_, cast, func, literal, or_, select, update
 from sqlalchemy.dialects.postgresql import JSONPATH, insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
@@ -31,6 +31,43 @@ STATUSES = {"completed": "completed", "max-tokens": "completed", "aborted": "can
             "interrupted": "cancelled"}
 FAILED = "failed"
 MAX_QUESTION = 2000
+# 侧栏「等你」：投影出的界面事件（events_v1）里，这些让这一轮不再等人
+RUN_EDGES = ("run.started", "run.completed", "run.failed", "run.cancelled")
+SETTLED = ("item.completed", "item.failed")
+
+
+def _turn_of(run_id: Any) -> int | None:
+    if isinstance(run_id, str) and run_id.startswith("run-") and run_id[4:].isdigit():
+        return int(run_id[4:])
+    return None
+
+
+@dataclass(frozen=True)
+class _Waiting:
+    """一段对话此刻在等的东西：第几轮、哪几项（项目编号 → approval | input）"""
+    turn: int | None = None
+    items: Mapping[str, str] = field(default_factory=dict)
+
+
+def _next_waiting(current: _Waiting, ui: Any) -> tuple[_Waiting, bool]:
+    """按投影出的界面事件推进；第二个值是这一批里有没有相关的事件"""
+    relevant = False
+    for event in ui if isinstance(ui, (list, tuple)) else ():
+        if not isinstance(event, Mapping):
+            continue
+        kind, item = event.get("type"), event.get("item_id")
+        data = event.get("data") if isinstance(event.get("data"), Mapping) else {}
+        if kind in RUN_EDGES:
+            turn = _turn_of(event.get("run_id")) if kind == "run.started" else current.turn
+            current, relevant = _Waiting(turn), True
+        elif kind == "run.waiting" and isinstance(item, str):
+            reason = str(data.get("reason") or "")
+            current = _Waiting(_turn_of(event.get("run_id")) or current.turn, {**current.items, item: reason})
+            relevant = True
+        elif isinstance(item, str) and (kind in SETTLED or (kind == "item.updated" and data.get("state") == "continued")):
+            current = _Waiting(current.turn, {key: value for key, value in current.items.items() if key != item})
+            relevant = True
+    return current, relevant
 
 
 @dataclass(frozen=True)
@@ -92,6 +129,10 @@ class RunSummaries:
         self._contributors: dict[str, Contributor] = {}
         self._turns: dict[str, _Turn] = {}
         self._tasks: set[asyncio.Task] = set()
+        self._waiting: dict[str, _Waiting] = {}
+        # 写进库的「在等什么」；没有这个键是不知道（进程刚起，库里可能还记着重启前的等待）
+        self._written: dict[str, str | None] = {}
+        self._wait_locks: dict[str, asyncio.Lock] = {}
 
     def contribute(self, name: str, contributor: Contributor) -> None:
         """登记一个模块在回合结束时要做的事与给的事实，事实写进 facts[name]；给 None 就不写。装配时调用。
@@ -143,6 +184,47 @@ class RunSummaries:
                               question=current.question or "", answer=current.answer, status=status_of(kind),
                               started_at=current.started)
             self._spawn(self._ended(ended, kind, current.tools, _time(data.get("time"))))
+
+    def projected(self, conversation_id: str, workspace_id: str, ui: Any) -> None:
+        """投影出的界面事件：这一轮停下来在等人（审批、提问）记在这一轮上，侧栏据此标「等你」（2026-12-11 起）。
+        run.waiting 开始等；同一项答了或失败（item.completed、item.failed）、转入稍后再答（item.updated 的 continued）、
+        这一轮开始或结束（run.*）都不再等。判断全看投影（同一份官方日志），不另定规则。
+        只在等的东西变了时写库，同一段对话的写按先后排队（审批发起后马上自动批准，两次写不能颠倒）。进程刚起不知道库里
+        记着什么，头一个相关事件照样写一次。"""
+        current, relevant = _next_waiting(self._waiting.get(conversation_id, _Waiting()), ui)
+        if not relevant:
+            return
+        self._waiting = {**self._waiting, conversation_id: current}
+        reason = next(iter(current.items.values()), None) or None
+        if conversation_id in self._written and self._written[conversation_id] == reason:
+            return
+        self._written = {**self._written, conversation_id: reason}
+        self._spawn(self._wait(workspace_id, conversation_id, current.turn, reason))
+
+    async def _wait(self, workspace_id: str, conversation_id: str, turn: int | None, reason: str | None) -> None:
+        lock = self._wait_locks.setdefault(conversation_id, asyncio.Lock())
+        async with lock:
+            try:
+                if reason is None:
+                    async with self._sessionmaker() as session, session.begin():
+                        await set_workspace(session, workspace_id)
+                        await session.execute(update(RunSummary).where(RunSummary.conversation_id == conversation_id,
+                                                                       RunSummary.waiting.is_not(None))
+                                              .values(waiting=None))
+                    return
+                user_id = await self._owner_of(conversation_id)
+                if turn is None or user_id is None:
+                    return
+                # 开始那一行也在后台写，这次可能先落库：没有就连行一起插（同 _asked）
+                statement = insert(RunSummary).values(
+                    conversation_id=conversation_id, turn=turn, workspace_id=workspace_id, user_id=user_id,
+                    question="", status=RUNNING, started_at=datetime.now(UTC), tools=[], facts={}, waiting=reason)
+                async with self._sessionmaker() as session, session.begin():
+                    await set_workspace(session, workspace_id)
+                    await session.execute(statement.on_conflict_do_update(
+                        index_elements=["conversation_id", "turn"], set_={"waiting": reason}))
+            except Exception:
+                log.exception("recording what %s is waiting for failed", conversation_id)
 
     def _put(self, conversation_id: str, turn: _Turn) -> None:
         self._turns = {**self._turns, conversation_id: turn}
@@ -202,7 +284,7 @@ class RunSummaries:
                 await session.execute(statement.on_conflict_do_update(
                     index_elements=["conversation_id", "turn"],
                     set_={"status": statement.excluded.status, "end_reason": statement.excluded.end_reason,
-                          "ended_at": statement.excluded.ended_at,
+                          "ended_at": statement.excluded.ended_at, "waiting": None,
                           # 重启后才收到结束帧时进程里没记下提问、工具：留着开始时（或上次）写的
                           "question": func.coalesce(func.nullif(statement.excluded.question, ""),
                                                     RunSummary.question),

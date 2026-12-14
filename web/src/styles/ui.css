@@ -1069,8 +1069,8 @@
   height: 16px;
 }
 
-/* 知识库图标（ui/KnowledgeBaseIcon）：圆角底块里的深色书本，和不带底块的目录（线条文件夹）一眼分开。
-   默认 22px 底块；树里、已选标签里小一号，@ 菜单那一格本身就是底块（见下面） */
+/* 知识库图标（ui/KnowledgeBaseIcon）：浅靛蓝圆角底块里的靛蓝书本（类型识别色，令牌 --kw-kb-icon-*），和不带底块的
+   灰色目录（线条文件夹）一眼分开。默认 22px 底块；树里、已选标签里小一号，@ 菜单那一格本身就是底块（见下面） */
 .kw-kb-icon {
   display: inline-flex;
   flex: none;
@@ -1079,8 +1079,8 @@
   width: 22px;
   height: 22px;
   border-radius: var(--radius-sm);
-  background: var(--color-surface-tertiary);
-  color: var(--color-text);
+  background: var(--kw-kb-icon-bg);
+  color: var(--kw-kb-icon-fg);
 }
 
 .kw-kb-icon svg {
@@ -1093,14 +1093,21 @@
   height: 20px;
 }
 
+/* 选中行的底色（默认浅灰、选了主题色是浅主题色）和知识库的浅色底块明暗太近，底块会被吃掉：选中时底块换白的 */
+.kw-tree-row.is-selected .kw-kb-icon {
+  background: var(--color-surface);
+}
+
 .kw-tree-node-icon .kw-kb-icon svg {
   width: 13px;
   height: 13px;
 }
 
+/* 已选标签本身是浅灰底：底块深一档 */
 .kw-mention-chip-icon .kw-kb-icon {
   width: 18px;
   height: 18px;
+  background: var(--kw-kb-icon-bg-strong);
 }
 
 .kw-mention-chip-icon .kw-kb-icon svg {
@@ -1108,10 +1115,10 @@
   height: 12px;
 }
 
-/* @ 菜单每种类型都放在浅灰底块里：知识库这一格换成深一档的底块、图标用正文色，里面不再套一层底块 */
+/* @ 菜单每种类型都放在浅灰底块里：知识库这一格换成知识库的识别色（深一档的靛蓝底、靛蓝图标），里面不再套一层底块 */
 .kw-mention-icon:has(> .kw-kb-icon) {
-  background: var(--color-surface-tertiary);
-  color: var(--color-text);
+  background: var(--kw-kb-icon-bg-strong);
+  color: var(--kw-kb-icon-fg);
 }
 
 .kw-mention-icon > .kw-kb-icon {
@@ -1330,7 +1337,10 @@
   gap: 16px;
 }
 
-.kw-cap-section + .kw-cap-section {
+.kw-cap-section + .kw-cap-section,
+.kw-cap-grid + .kw-cap-section,
+.kw-cap-empty + .kw-cap-section {
+  /* 卡片网格（或空状态）后面接一个分组（例如「我的技能」下面扩展加的一块）：和两个分组之间一样隔开 */
   margin-top: 28px;
 }
 
@@ -1365,18 +1375,78 @@
   gap: 12px;
 }
 
+/* 卡片的图标块：颜色由识别色图标块给（ui/IdentityMark，.kw-id-mark），这里只定尺寸 */
 .kw-cap-card-mark {
-  flex: none;
-  display: flex;
-  align-items: center;
-  justify-content: center;
   width: 40px;
   height: 40px;
   border-radius: var(--radius-lg);
-  background: var(--color-surface-secondary);
-  color: var(--color-text);
   font-size: var(--font-text-md-size);
+}
+
+.kw-cap-card-mark svg {
+  width: 20px;
+  height: 20px;
+}
+
+/* 识别色的图标块（ui/IdentityMark）：技能、插件卡片和专家头像按名字取一种颜色（令牌 --kw-id-*，界面规范 1.7）；
+   浅色底 + 同色深一档的图形或首字。尺寸、圆角由用它的地方定，头像是圆的 */
+.kw-id-mark {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  background: var(--kw-id-bg);
+  color: var(--kw-id-fg);
   font-weight: var(--font-weight-semibold);
+}
+
+.kw-id-mark.is-round {
+  border-radius: var(--radius-full);
+}
+
+.kw-id-mark.is-teal {
+  --kw-id-bg: var(--kw-id-teal-bg);
+  --kw-id-fg: var(--kw-id-teal-fg);
+}
+
+.kw-id-mark.is-green {
+  --kw-id-bg: var(--kw-id-green-bg);
+  --kw-id-fg: var(--kw-id-green-fg);
+}
+
+.kw-id-mark.is-amber {
+  --kw-id-bg: var(--kw-id-amber-bg);
+  --kw-id-fg: var(--kw-id-amber-fg);
+}
+
+.kw-id-mark.is-sky {
+  --kw-id-bg: var(--kw-id-sky-bg);
+  --kw-id-fg: var(--kw-id-sky-fg);
+}
+
+.kw-id-mark.is-violet {
+  --kw-id-bg: var(--kw-id-violet-bg);
+  --kw-id-fg: var(--kw-id-violet-fg);
+}
+
+.kw-id-mark.is-blue {
+  --kw-id-bg: var(--kw-id-blue-bg);
+  --kw-id-fg: var(--kw-id-blue-fg);
+}
+
+.kw-id-mark.is-orange {
+  --kw-id-bg: var(--kw-id-orange-bg);
+  --kw-id-fg: var(--kw-id-orange-fg);
+}
+
+.kw-id-mark.is-rose {
+  --kw-id-bg: var(--kw-id-rose-bg);
+  --kw-id-fg: var(--kw-id-rose-fg);
+}
+
+.kw-id-mark.is-pink {
+  --kw-id-bg: var(--kw-id-pink-bg);
+  --kw-id-fg: var(--kw-id-pink-fg);
 }
 
 .kw-cap-card-titles {
@@ -1434,16 +1504,33 @@ button.kw-cap-card-name:hover {
 }
 
 .kw-cap-card-foot {
+  /* 状态写得长、操作又多时允许换行：状态单独占一行，操作换到下一行靠右；短的照旧一行。
+     不换行的话状态会被操作挤成几个字宽的一条窄缝（12-13 技能卡片上 SOP 有三个操作时出过） */
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: 6px;
   min-height: 32px;
   margin-top: auto;
 }
 
 .kw-cap-card-status {
-  flex: 1;
+  flex: 1 1 auto;
   min-width: 0;
   color: var(--color-text-secondary);
   font-size: var(--font-text-xs-size);
+}
+
+/* 管理员定了的状态（插件卡片的「管理员已开启」）：前面一把锁，代替原来灰掉的开关 */
+.kw-cap-card-lock {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.kw-cap-card-lock svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
 }

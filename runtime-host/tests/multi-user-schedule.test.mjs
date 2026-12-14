@@ -198,3 +198,45 @@ test('到点时宿主上已经没有这段对话：属主从账本里取，业�
     await env.stop()
   }
 })
+
+test('管理接口（使用端「定时任务」页）：按业务服务给的属主列出、立即运行、暂停恢复、删除；别人的照官方「找不到」', async () => {
+  const env = await startScheduleHost([
+    { marker: 'A：建任务', steps: [{ tool: 'schedule_create', args: { title: '日报', prompt: '写日报', rrule: LATER, target: 'this_session' } }] },
+  ])
+  const alice = 'workspaceId=ws1&userId=alice'
+  const bob = { workspaceId: 'ws1', userId: 'bob' }
+  try {
+    await env.open('mu-admin', 'a', TOKENS.a)
+    await env.ask('mu-admin', 'A：建任务')
+    const taskId = JSON.parse(toolResults(env).at(-1)).id
+    const listed = await env.host.call('GET', `/v1/schedules?${alice}`)
+    assert.equal(listed.status, 200)
+    assert.deepEqual(listed.body.items.map(item => [item.id, item.title, item.status, item.target.sessionId]),
+      [[taskId, '日报', 'active', 'mu-admin']])
+    assert.equal(listed.body.items[0].scheduledAt, '2099-01-01T01:00:00.000Z', '下次几点跑：官方的 UTC 时刻')
+    assert.deepEqual((await env.host.call('GET', '/v1/schedules?workspaceId=ws1&userId=bob')).body.items, [])
+    assert.equal((await env.host.call('GET', '/v1/schedules?workspaceId=ws1')).status, 400, '属主不全的拒绝')
+
+    const stolen = await env.host.call('POST', `/v1/schedules/${taskId}/pause`, { owner: bob })
+    assert.deepEqual([stolen.status, stolen.body.error?.code], [404, 'schedule_not_found'], '别人的任务照官方找不到')
+    const paused = await env.host.call('POST', `/v1/schedules/${taskId}/pause`, { owner: OWNERS.a })
+    assert.deepEqual([paused.status, paused.body.status], [200, 'paused'])
+    const resumed = await env.host.call('POST', `/v1/schedules/${taskId}/resume`, { owner: OWNERS.a })
+    assert.deepEqual([resumed.status, resumed.body.status], [200, 'active'])
+
+    assert.equal((await env.host.call('POST', `/v1/schedules/${taskId}/run`, { owner: bob })).status, 404)
+    const ran = await env.host.call('POST', `/v1/schedules/${taskId}/run`, { owner: OWNERS.a })
+    assert.equal(ran.status, 200, JSON.stringify(ran.body))
+    await env.waitFor('mu-admin', isReminder, 20_000)
+    const after = (await env.host.call('GET', `/v1/schedules?${alice}`)).body.items[0]
+    assert.equal(after.lastDelivery?.targetSessionId, 'mu-admin', '立即运行投进了发起它的对话，记了一次投递')
+
+    assert.equal((await env.host.call('DELETE', `/v1/schedules/${taskId}?workspaceId=ws1&userId=bob`)).status, 404)
+    const deleted = await env.host.call('DELETE', `/v1/schedules/${taskId}?${alice}`)
+    assert.deepEqual([deleted.status, deleted.body.deleted], [200, true])
+    assert.deepEqual((await env.host.call('GET', `/v1/schedules?${alice}`)).body.items, [])
+    assert.equal((await env.host.call('POST', '/v1/schedules/bad%20id/pause', { owner: OWNERS.a })).status, 400)
+  } finally {
+    await env.stop()
+  }
+})

@@ -34,6 +34,7 @@ from .blobstore import BlobStore
 from .claims import DEFAULT_BASIC_TOOLS, check_claims
 from .env import EnvBox, change_hosts
 from .errors import BlobIntegrityError, PackageInvalid, SkillConflict, SkillError, SkillForbidden, SkillNotFound
+from .kinds import SkillKinds
 from .manifest import VERSION
 from .models import Skill, SkillRelease, SkillSubmission
 from .package import PackageLimits, ValidatedPackage, validate_skill_zip
@@ -147,6 +148,8 @@ def manifest_json(package: ValidatedPackage, unlocks: tuple[str, ...]) -> dict[s
     described = {**package.manifest.describe(), "contentDigest": package.content_digest, "unlocks": list(unlocks),
                  "rootPrefix": package.root_prefix,
                  "files": [{"path": f.path, "size": f.size, "sha256": f.sha256} for f in package.files]}
+    if package.kind is not None:  # 扩展登记的技能类型：定义同样随发布冻结，运行时从发布版本取
+        described = {**described, **package.kind.to_manifest()}
     if package.workflow is None:
         return described
     # 固定工作流随发布冻结进 skill_release.manifest，运行时从发布版本取，不再读包
@@ -156,8 +159,11 @@ def manifest_json(package: ValidatedPackage, unlocks: tuple[str, ...]) -> dict[s
 class SkillService:
     def __init__(self, sessionmaker: async_sessionmaker, access: AccessChecker, blobs: BlobStore, *,
                  basic_tools: frozenset[str] = DEFAULT_BASIC_TOOLS, limits: PackageLimits | None = None,
-                 max_concurrent_validations: int = 2, env_box: EnvBox | None = None) -> None:
+                 max_concurrent_validations: int = 2, env_box: EnvBox | None = None,
+                 kinds: SkillKinds | None = None) -> None:
         self._sessionmaker = sessionmaker
+        # 不能写 kinds or ...：空登记表是假值，那样会另起一张表，扩展之后登记的类型这里看不到
+        self._kinds = kinds if kinds is not None else SkillKinds()
         self._access = access
         self._blobs = blobs
         self._env = env_box
@@ -168,6 +174,11 @@ class SkillService:
     @property
     def limits(self) -> PackageLimits:
         return self._limits
+
+    @property
+    def kinds(self) -> SkillKinds:
+        """扩展登记的技能类型（企业技能管理按它给候选标类型）。"""
+        return self._kinds
 
     # ---- 事务与权限 ----
 
@@ -242,7 +253,7 @@ class SkillService:
     async def _validate(self, archive: bytes) -> ValidatedPackage:
         """解压与逐个算哈希是 CPU 活，放到线程里；同时校验的包数有上限，防止上传把服务拖死。"""
         async with self._validating:
-            return await asyncio.to_thread(validate_skill_zip, archive, self._limits)
+            return await asyncio.to_thread(validate_skill_zip, archive, self._limits, kinds=self._kinds)
 
     # ---- 安装与草稿 ----
 
@@ -346,6 +357,13 @@ class SkillService:
             releases = (await session.scalars(select(SkillRelease).where(SkillRelease.skill_id == row.id)
                                               .order_by(SkillRelease.released_at.desc()).limit(50))).all()
             return skill_view(row), tuple(release_view(r) for r in releases)
+
+    async def editable(self, actor: Actor, skill_id: str, *, scope: str | None = None) -> SkillView:
+        """读要编辑权的那份（含草稿）：扩展的编辑页、草稿试运行用。权限同改草稿。"""
+        async with self._tx(actor.workspace_id) as session:
+            row = await self._load(session, actor, skill_id, scope)
+            self._authorize(actor, row, "edit")
+            return skill_view(row)
 
     # ---- 启停、发布、删除 ----
 

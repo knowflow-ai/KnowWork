@@ -44,7 +44,14 @@ export interface MentionBase {
 export interface MentionSkill {
   readonly name: string;
   readonly description: string;
+  /** 扩展登记的技能类型给人看的名字：/ 菜单里这一种单独成组、小标签写它；普通技能没有 */
+  readonly kindLabel?: string;
+  /** 给人看的名字（那种技能的名字常是自动生成的）；没有时用 name */
+  readonly title?: string;
 }
+
+/** 技能给人看的名字 */
+export const skillTitle = (skill: MentionSkill): string => skill.title || skill.name;
 
 /** 能 @ 的 MCP 服务：工具已经在对话里的（不用连接的、已连接的）。 */
 export interface MentionService {
@@ -104,7 +111,15 @@ function parseBase(value: unknown): MentionBase | undefined {
 function parseSkill(value: unknown): MentionSkill | undefined {
   if (!isRecord(value)) return undefined;
   const name = text(value.name);
-  return name ? { name, description: str(value.description) ?? '' } : undefined;
+  if (!name) return undefined;
+  const kindLabel = text(value.kindLabel);
+  const title = text(value.title);
+  return {
+    name,
+    description: str(value.description) ?? '',
+    ...(kindLabel ? { kindLabel } : {}),
+    ...(title ? { title } : {}),
+  };
 }
 
 function parseService(value: unknown): MentionService | undefined {

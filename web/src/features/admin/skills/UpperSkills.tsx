@@ -13,6 +13,7 @@ import { useIsSystemAdmin } from '../../brand/queries';
 import { RowActions } from '../common';
 import { useGrantsList } from '../grants/users';
 import { HERE_NOTE, hereText, SOURCE_TEXT, useHereActions } from './here';
+import { KindName } from './KindName';
 import { useUpperSkills } from './queries';
 
 export function UpperSkills() {
@@ -21,7 +22,13 @@ export function UpperSkills() {
   const { actionsOf, dialog } = useHereActions();
   // 列里用到的操作每次渲染都是新的，不做 useMemo
   const columns: readonly Column<UpperSkill>[] = [
-    { key: 'name', title: '名称', width: 180, ellipsis: true, render: (skill) => skill.name },
+    {
+      key: 'name',
+      title: '名称',
+      width: 200,
+      ellipsis: true,
+      render: (skill) => <KindName name={skill.name} title={skill.title} kindLabel={skill.kindLabel} />,
+    },
     { key: 'description', title: '说明', ellipsis: true, render: (skill) => skill.description },
     { key: 'source', title: '来源', width: 80, render: (skill) => SOURCE_TEXT[skill.source] },
     {

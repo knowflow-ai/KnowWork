@@ -52,6 +52,8 @@ HostRestartHook = Callable[[], Awaitable[None]]
 
 # 观察者：每条已落库的帧同步回调一次，必须立即返回（耗时操作自己放到后台），异常只记日志。
 FrameObserver = Callable[[str, str, str, object], None]
+# 投影出的界面事件（会话、空间、这一帧投影出的事件）：例如每轮汇总据此记这一轮在不在等人（summaries.RunSummaries.projected）
+ProjectedObserver = Callable[[str, str, list[dict]], None]
 # 模型别名 → 页面上要不要显示它的思考（models.ModelCatalog.shows_thinking）
 ThinkingVisible = Callable[[str | None], Awaitable[bool]]
 
@@ -141,7 +143,7 @@ class EventPump:
     def __init__(self, kernel: AgentKernel, sessionmaker: async_sessionmaker, writer: BatchWriter,
                  broadcaster: Broadcaster, *, on_host_restart: HostRestartHook | None = None,
                  timings: PumpTimings = DEFAULT_TIMINGS, observer: FrameObserver | None = None,
-                 thinking_visible: ThinkingVisible | None = None) -> None:
+                 thinking_visible: ThinkingVisible | None = None, projected: ProjectedObserver | None = None) -> None:
         self._kernel = kernel
         self._thinking_visible = thinking_visible
         self._sessionmaker = sessionmaker
@@ -149,6 +151,7 @@ class EventPump:
         self._broadcaster = broadcaster
         self._on_host_restart = on_host_restart
         self._observer = observer
+        self._projected = projected
         self._t = timings
         self._streams: dict[str, _Stream] = {}
 
@@ -355,6 +358,15 @@ class EventPump:
         self._track_running(stream, kind, data)
         self._broadcaster.publish(stored)
         self._observe(stream, kind, data)
+        self._observe_projected(stream, stored.ui)
+
+    def _observe_projected(self, stream: _Stream, ui: tuple[dict, ...]) -> None:
+        if self._projected is None or not ui:
+            return
+        try:
+            self._projected(stream.conversation_id, stream.workspace_id, list(ui))
+        except Exception:
+            log.exception("projected event observer failed on %s", stream.conversation_id)
 
     async def _accept_live(self, stream: _Stream, frame: KernelEvent) -> None:
         """进程内的帧（宿主不带序号、不补积压）：不落库、不推进续读位置。宿主实例号变了（宿主重启过）请上层补发令牌；

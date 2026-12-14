@@ -44,6 +44,8 @@ const OwnedSchedule = ownedService(ScheduleService, {
   guard: {
     view: { id: request => request.id, notFound },
     edit: { id: request => request.id, notFound },
+    // 立即运行：使用端「定时任务」页经管理接口调（schedule-admin.mjs），只给任务的主人
+    run: { id: request => request.id, notFound },
   },
 })
 

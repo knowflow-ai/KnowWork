@@ -3,6 +3,7 @@
 限制：包不超过 100MB、解压后不超过 200MB、文件不超过 256 个、
 单条压缩比不超过 200；拒绝路径穿越、绝对路径、符号链接、加密条目、重复路径；
 `SKILL.md` 只能在根目录或唯一的一级目录下，且全包只能有一个技能。
+扩展登记了技能类型时（kinds.py），根目录下那份类型文件按类型解析，结果随包一起交回。
 声明的环境变量必须在 SKILL.md 正文或包里别的文本文件里出现过（声明了却从不读取的不予通过），
 免得管理员白填一份凭据。
 
@@ -18,6 +19,7 @@ import zipfile
 from dataclasses import dataclass
 
 from .errors import PackageInvalid
+from .kinds import KindResult, SkillKinds, parse_kind, too_large
 from .manifest import SkillManifest, parse_skill_md
 from .workflow_def import FILE as WORKFLOW_FILE
 from .workflow_def import MAX_BYTES as MAX_WORKFLOW_BYTES
@@ -51,6 +53,7 @@ class ValidatedPackage:
     root_prefix: str
     files: tuple[PackageFile, ...]
     workflow: WorkflowDefinition | None = None  # 技能根目录下可选的 workflow.yaml
+    kind: KindResult | None = None  # 扩展登记的技能类型（根目录下有它认的文件时）
 
 
 def _safe_path(raw: str) -> str:
@@ -142,7 +145,26 @@ def _read_workflow(archive: zipfile.ZipFile, entries: list[tuple[zipfile.ZipInfo
     return parse_workflow(text, manifest)
 
 
-def validate_skill_zip(content: bytes, limits: PackageLimits | None = None) -> ValidatedPackage:
+def _read_kind(archive: zipfile.ZipFile, entries: list[tuple[zipfile.ZipInfo, str]], prefix: str,
+               manifest: SkillManifest, kinds: SkillKinds | None) -> KindResult | None:
+    if not kinds:
+        return None
+    at_root = {path[len(prefix):]: info for info, path in entries
+               if path.startswith(prefix) and "/" not in path[len(prefix):]}
+    found = kinds.by_file(set(at_root))
+    if not found:
+        return None
+    if len(found) > 1:
+        raise PackageInvalid("multiple_kinds", "一个技能包只能是一种类型", file=", ".join(k.file for k in found))
+    kind = found[0]
+    info = at_root[kind.file]
+    if info.file_size > kind.max_bytes:  # 读之前先看声明的大小
+        raise too_large(kind)
+    return parse_kind(kind, archive.read(info), manifest)
+
+
+def validate_skill_zip(content: bytes, limits: PackageLimits | None = None, *,
+                       kinds: SkillKinds | None = None) -> ValidatedPackage:
     limits = limits or PackageLimits()
     with _open(content, limits) as archive:
         try:
@@ -150,6 +172,7 @@ def validate_skill_zip(content: bytes, limits: PackageLimits | None = None) -> V
             skill_info, prefix = _skill_root(entries)
             manifest = parse_skill_md(_read_skill_md(archive, skill_info))
             workflow = _read_workflow(archive, entries, prefix, manifest)
+            kind = _read_kind(archive, entries, prefix, manifest, kinds)
             files: list[PackageFile] = []
             unused = {spec.name for spec in manifest.env if not _mentions(manifest.body, spec.name)}
             for info, path in entries:
@@ -166,7 +189,7 @@ def validate_skill_zip(content: bytes, limits: PackageLimits | None = None) -> V
             raise PackageInvalid("invalid_zip", "ZIP 内容损坏") from error
     return ValidatedPackage(manifest=manifest, archive=content, archive_digest=hashlib.sha256(content).hexdigest(),
                             content_digest=hashlib.sha256(manifest.body.encode()).hexdigest(),
-                            root_prefix=prefix, files=tuple(files), workflow=workflow)
+                            root_prefix=prefix, files=tuple(files), workflow=workflow, kind=kind)
 
 
 def _text_of(data: bytes) -> str:

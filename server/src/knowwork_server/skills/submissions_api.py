@@ -3,6 +3,7 @@
 - 作者：`POST /me/skills/{skill_id}/submission` 提交（可带附言），`DELETE` 同一路径撤回待审的那份；
 - 审核：`GET /skill-submissions` 待审列表，`GET /skill-submissions/{id}` 详情（含 SKILL.md 正文与空间现有那版），
   `GET .../archive` 下载提交的技能包，`POST .../approve` 通过（可直接发布），`POST .../reject` 不通过（要写原因）。
+扩展登记的、带类型名的技能（kinds.py），提交记录里另带 kindLabel 与 title：审核页据此标出是哪一种、显示给人看的名字。
 API Key 需要范围 skills:read（读）或 skills:write（写）。
 """
 
@@ -17,7 +18,9 @@ from ..access.deps import require_permission
 from ..access.service import AccessService
 from ..auth.principal import Principal
 from .api import IdPath, actor_of, call_service
+from .kinds import SkillKinds
 from .submissions import MAX_NOTE, SubmissionService
+from .views import SubmissionView
 
 
 class SubmitBody(BaseModel):
@@ -39,8 +42,17 @@ class RejectBody(BaseModel):
 
 
 def build_submissions_router(submissions: SubmissionService, access: AccessService,
-                             current_principal: Callable[..., Awaitable[Principal]]) -> APIRouter:
+                             current_principal: Callable[..., Awaitable[Principal]], *,
+                             kinds: SkillKinds | None = None) -> APIRouter:
     router = APIRouter(prefix="/api/workspaces/{workspace_id}", tags=["skills"])
+    registry = kinds if kinds is not None else SkillKinds()
+
+    def extra(view: SubmissionView) -> dict:
+        display = registry.display(view.manifest)
+        return display.to_json() if display is not None else {}
+
+    def shown(view: SubmissionView) -> dict:
+        return {**view.to_json(), **extra(view)}
     member = require_permission(access, current_principal, lambda p: "workspace", "use")
     Who = Annotated[Principal, Depends(member)]
     base = "/skill-submissions/{submission_id}"
@@ -50,7 +62,7 @@ def build_submissions_router(submissions: SubmissionService, access: AccessServi
         """提交到空间
         提交的是这个个人技能当前的版本，空间管理员审核通过后复制成空间技能。已有待审的会被这次顶掉。"""
         actor = actor_of(who, workspace_id, write=True)
-        return (await call_service(submissions.submit(actor, skill_id, body.note if body else ""))).to_json()
+        return shown(await call_service(submissions.submit(actor, skill_id, body.note if body else "")))
 
     @router.delete("/me/skills/{skill_id}/submission", status_code=204)
     async def withdraw(workspace_id: IdPath, skill_id: IdPath, who: Who):
@@ -62,14 +74,14 @@ def build_submissions_router(submissions: SubmissionService, access: AccessServi
     async def pending(workspace_id: IdPath, who: Who):
         """待审核的技能"""
         found = await call_service(submissions.pending(actor_of(who, workspace_id, write=False)))
-        return {"submissions": [view.to_json() for view in found]}
+        return {"submissions": [shown(view) for view in found]}
 
     @router.get(base)
     async def detail(workspace_id: IdPath, submission_id: IdPath, who: Who):
         """一份提交的详情
         带提交的 SKILL.md 正文；空间里已有从同一个个人技能来的那份时，带上它当前草稿的正文与清单，用来对比。"""
         found = await call_service(submissions.detail(actor_of(who, workspace_id, write=False), submission_id))
-        return found.to_json()
+        return {**found.to_json(), **extra(found.submission)}
 
     @router.get(f"{base}/archive")
     async def archive(workspace_id: IdPath, submission_id: IdPath, who: Who):
@@ -91,6 +103,6 @@ def build_submissions_router(submissions: SubmissionService, access: AccessServi
     async def reject(workspace_id: IdPath, submission_id: IdPath, body: RejectBody, who: Who):
         """不通过提交"""
         actor = actor_of(who, workspace_id, write=True)
-        return (await call_service(submissions.reject(actor, submission_id, body.reason))).to_json()
+        return shown(await call_service(submissions.reject(actor, submission_id, body.reason)))
 
     return router

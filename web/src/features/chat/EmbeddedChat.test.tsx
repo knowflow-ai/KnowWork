@@ -39,7 +39,10 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-const own = (url: string) => !/\/(artifacts|mention-options|feedback|answer-modes|plugin-uis)$/.test(url);
+// 后台自动拉的不算：同 ChatPage 的测试，另有输入框上面「别的对话在等你」读的会话列表、看着的对话标已读
+const own = (url: string) =>
+  !/\/(artifacts|mention-options|feedback|answer-modes|plugin-uis|read)$/.test(url) &&
+  !url.includes('/conversations?');
 
 describe('EmbeddedChat', () => {
   it('第一句：建会话、先让外层绑定、再按固定的回答方式发出去；不显示回答方式下拉', async () => {

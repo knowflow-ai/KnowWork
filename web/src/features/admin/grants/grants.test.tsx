@@ -559,3 +559,95 @@ describe('授权页知识库树的图标', () => {
     ]);
   });
 });
+
+describe('权限从哪来', () => {
+  const reason = (subject: string, resource: string, action: string, extra = {}) => ({
+    subject,
+    resource,
+    action,
+    via: null,
+    default: false,
+    ...extra,
+  });
+
+  it('查权限：选人、档位、资源，答能不能和最有力的那条原因', async () => {
+    const calls = api({
+      [`GET ${B}/grants/explain`]: jsonResponse({
+        level: 'use',
+        system_admin: false,
+        reasons: [reason('user:u2', 'knowledge_base:s1.d1', 'use')],
+      }),
+    });
+    renderWithApp(<GrantsPage />);
+    const bar = await screen.findByRole('region', { name: '查权限' });
+    await pickTreeNode(bar, '查谁', '韩梅梅');
+    await pickOption(bar, '哪一档', '编辑');
+    await pickTreeNode(bar, '查哪个资源', '员工手册');
+    expect(await within(bar).findByText('不能')).toBeInTheDocument();
+    expect(within(bar).getByText('只有「使用」：直接授予')).toBeInTheDocument();
+    expect(calls.find('GET', `${B}/grants/explain`)[0]?.query.toString()).toBe(
+      'user=u2&resource=knowledge_base%3As1.d1',
+    );
+  });
+
+  it('按资源：左边选资源，右边谁能访问、从哪来；只有直接授在它上面的能在这里撤销', async () => {
+    const calls = api({
+      [`GET ${B}/grants/holders`]: jsonResponse({
+        holders: [
+          reason('role:owner', '*', 'owner', { default: true }),
+          reason('user:u2', 'knowledge_base:s1.d1', 'use'),
+          reason('group:g1', 'knowledge_base:s1.*', 'edit'),
+          reason('dept:d2', 'knowledge_folder:f1', 'edit', { via: 'knowledge_folder:f1' }),
+        ],
+      }),
+    });
+    renderWithApp(<GrantsPage />);
+    await userEvent.click(await screen.findByRole('radio', { name: '按资源' }));
+    const nav = await screen.findByRole('navigation', { name: '资源' });
+    await userEvent.click(within(nav).getByRole('button', { name: '员工手册' }));
+    const panel = await screen.findByRole('region', { name: /员工手册 · 谁能访问$/ });
+    const row = (name: string) => within(panel).getByText(name).closest('tr') as HTMLElement;
+    expect(await within(panel).findByText('空间所有者自带，所有资源都能管理')).toBeInTheDocument();
+    expect(within(row('韩梅梅')).getByText('直接授予')).toBeInTheDocument();
+    expect(within(row('客服')).getByText('授在「制度库 · 全部知识库」上')).toBeInTheDocument();
+    expect(within(row('法务部')).getByText(/^继承自/)).toBeInTheDocument();
+    expect(within(row('客服')).queryByRole('button', { name: '撤销' })).not.toBeInTheDocument();
+    await userEvent.click(within(row('韩梅梅')).getByRole('button', { name: '撤销' }));
+    const pop = await screen.findByRole('alertdialog', { name: /撤销这条授权/ });
+    await userEvent.click(within(pop).getByRole('button', { name: '撤销' }));
+    await waitFor(() =>
+      expect(calls.find('DELETE', `${B}/grants`)[0]?.query.toString()).toBe(
+        'subject=user%3Au2&resource=knowledge_base%3As1.d1',
+      ),
+    );
+    expect(calls.find('GET', `${B}/grants/holders`)[0]?.query.get('resource')).toBe('knowledge_base:s1.d1');
+  });
+
+  it('从成员页「看能访问什么」过来：直接是按人看法、选好了这个人', async () => {
+    const calls = api({ [`GET ${B}/grants/access`]: jsonResponse({ access: [] }) });
+    renderWithApp(<GrantsPage />, { route: '/admin/grants?view=person&user=u2' });
+    expect(await screen.findByRole('radio', { name: '按人' })).toBeChecked();
+    await waitFor(() => expect(calls.find('GET', `${B}/grants/access`)[0]?.query.get('user')).toBe('u2'));
+  });
+
+  it('按人：选一个成员，列出能访问的资源和经谁授的，角色自带的排在后面', async () => {
+    const calls = api({
+      [`GET ${B}/grants/access`]: jsonResponse({
+        access: [
+          reason('role:editor', 'workspace', 'use', { default: true }),
+          reason('group:g1', 'skill:sk_7f3a', 'edit'),
+          reason('user:u2', 'knowledge_base:s1.d1', 'use'),
+        ],
+      }),
+    });
+    renderWithApp(<GrantsPage />);
+    await userEvent.click(await screen.findByRole('radio', { name: '按人' }));
+    await pickTreeNode(document.body, '看谁', '韩梅梅');
+    expect(await screen.findByText('所在用户组「客服」')).toBeInTheDocument();
+    expect(screen.getByText('角色「成员」自带')).toBeInTheDocument();
+    expect(screen.getByText('这个空间（看成员和组织）')).toBeInTheDocument();
+    const rows = screen.getAllByRole('row').map((r) => r.textContent ?? '');
+    expect(rows.findIndex((t) => t.includes('角色「成员」自带'))).toBe(rows.length - 1);
+    expect(calls.find('GET', `${B}/grants/access`)[0]?.query.get('user')).toBe('u2');
+  });
+});

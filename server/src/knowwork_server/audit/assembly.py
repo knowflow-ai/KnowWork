@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from ..tools.service import ToolAuditHook
 from .agent import tool_audit_hook
 from .middleware import AuditMiddleware
+from .names import NameResolvers
 from .query import AuditQuery
 from .retention import DEFAULT_BATCH_SIZE, DEFAULT_RETENTION_DAYS, PurgeReport, purge_expired
 from .sink import AuditSink, DatabaseAuditSink, FanoutSink
@@ -24,6 +25,7 @@ class AuditModule:
     tool_hook: ToolAuditHook
     default_workspace_id: str
     sessionmaker: async_sessionmaker
+    names: NameResolvers  # 扩展登记自己资源的取名函数（ApiContext.audit_names）
 
     def start(self) -> None:
         self.writer.start()
@@ -50,5 +52,6 @@ def build_audit(sessionmaker: async_sessionmaker, *, default_workspace_id: str,
     writer = AuditWriter(sessionmaker)
     database = DatabaseAuditSink(writer)
     sink: AuditSink = FanoutSink((database, *extra_sinks)) if extra_sinks else database
-    return AuditModule(writer=writer, sink=sink, query=AuditQuery(sessionmaker), tool_hook=tool_audit_hook(sink),
-                       default_workspace_id=default_workspace_id, sessionmaker=sessionmaker)
+    names = NameResolvers()
+    return AuditModule(writer=writer, sink=sink, query=AuditQuery(sessionmaker, names), tool_hook=tool_audit_hook(sink),
+                       default_workspace_id=default_workspace_id, sessionmaker=sessionmaker, names=names)

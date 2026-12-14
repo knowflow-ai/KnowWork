@@ -33,26 +33,38 @@ describe('MembersPage', () => {
     expect(await screen.findByText('没有找到匹配的成员')).toBeInTheDocument();
   });
 
-  it('改角色、移出（需确认，不能移出自己）', async () => {
+  it('改角色、移出（需确认，不能移出自己）：都在行尾的「…」里，行内没有红字', async () => {
     const api = members({
       [`PATCH ${B}/members/*`]: jsonResponse({}),
       [`DELETE ${B}/members/*`]: new Response(null, { status: 204 }),
     });
-    renderWithApp(<MembersPage />);
+    renderWithApp(<MembersPage />, { extraRoutes: { 'admin/grants': <p>资源授权页</p> } });
     const row = (await screen.findByText('韩梅梅')).closest('tr') as HTMLElement;
-    await userEvent.click(within(row).getByRole('button', { name: '改角色' }));
+    const more = (name: string) =>
+      within(name === '韩梅梅' ? row : self()).getByRole('button', { name: `更多操作：${name}` });
+    const self = () => screen.getByText('李雷').closest('tr') as HTMLElement;
+    expect(within(row).queryByRole('button', { name: '移出空间' })).not.toBeInTheDocument();
+    await userEvent.click(more('韩梅梅'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '改角色' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(within(dialog).getByRole('group', { name: '角色' })).getByRole('button'));
     await userEvent.click(await screen.findByRole('option', { name: '管理员' }));
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
     await waitFor(() => expect(api.find('PATCH', `${B}/members/u2`)[0]?.body).toEqual({ role: 'admin' }));
 
-    const self = screen.getByText('李雷').closest('tr') as HTMLElement;
-    expect(within(self).getByRole('button', { name: '移出' })).toBeDisabled();
-    await userEvent.click(within(row).getByRole('button', { name: '移出' }));
-    const pop = await screen.findByRole('alertdialog', { name: /把「韩梅梅」移出空间/ });
-    await userEvent.click(within(pop).getByRole('button', { name: '移出' }));
+    await userEvent.click(more('李雷'));
+    expect(await screen.findByRole('menuitem', { name: '移出空间' })).toHaveAttribute('data-disabled');
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(more('韩梅梅'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '移出空间' }));
+    const confirmDialog = await screen.findByRole('dialog', { name: /把「韩梅梅」移出空间/ });
+    await userEvent.click(within(confirmDialog).getByRole('button', { name: '移出空间' }));
     await waitFor(() => expect(api.find('DELETE', `${B}/members/u2`)).toHaveLength(1));
+
+    // 看能访问什么：直达资源授权的「按人」
+    await userEvent.click(more('韩梅梅'));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '看能访问什么' }));
+    expect(await screen.findByText('资源授权页')).toBeInTheDocument();
   });
 
   it('添加成员：搜索账号，已是成员的不出现', async () => {

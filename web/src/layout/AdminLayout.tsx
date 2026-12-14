@@ -52,8 +52,8 @@ function AdminSidebar() {
       </NavLink>
       <div className="kw-sidebar-scroll">
         {groups.map((group) => (
-          <div key={group.label} className="kw-sidebar-section">
-            <div className="kw-sidebar-label">{group.label}</div>
+          <div key={group.label || 'top'} className="kw-sidebar-section">
+            {group.label ? <div className="kw-sidebar-label">{group.label}</div> : null}
             {group.items.map((item) => {
               const Count = COUNTS[item.to];
               return (

@@ -1,6 +1,7 @@
 /**
  * 对话模型：输入框右下角、发送按钮左边的小下拉（照 DSH 官方输入框的模型位：向上展开、右边对齐）。
- * 列出启用的对话模型，名字用管理员起的别名，下面一行灰字是上游模型名、能不能看图。只有一个模型时只显示、不能换。
+ * 列出启用的对话模型，写模型名（2026-12-12 起；原来写管理员起的别名，别名「default」是给宿主认的，用的人看不懂），
+ * 下面一行灰字是默认、能不能看图；两个别名指向同一个模型时再写上别名好分开。只有一个模型时只显示、不能换。
  * 选择按对话记（stores/chatModel）：默认是这段对话上次用的，新对话用这个人上次用的，都没有用默认模型；发消息时带上，
  * 服务端核对后交给宿主按官方会话级选择换模型（从下一步生效）。
  */
@@ -14,8 +15,12 @@ import { useWorkspaceStore } from '../../../stores/workspace';
 export const CHAT_MODEL_LABEL = '对话模型';
 const STALE_MS = 60_000;
 
-function describe(model: ChatModelOption) {
-  const parts = [model.name !== model.alias ? model.name : '', model.vision ? '能看图' : ''].filter(Boolean);
+function describe(model: ChatModelOption, sameName: boolean) {
+  const parts = [
+    model.isDefault ? '默认' : '',
+    model.vision ? '能看图' : '',
+    sameName ? `别名 ${model.alias}` : '',
+  ].filter(Boolean);
   return parts.length > 0 ? (
     <span className="kw-answer-mode-description">{parts.join(' · ')}</span>
   ) : undefined;
@@ -58,7 +63,11 @@ export function ModelSelect({
         align="end"
         listMinWidth={220}
         disabled={disabled || data.items.length < 2}
-        options={data.items.map((m) => ({ value: m.alias, label: m.alias, description: describe(m) }))}
+        options={data.items.map((m) => ({
+          value: m.alias,
+          label: m.name || m.alias,
+          description: describe(m, data.items.filter((other) => other.name === m.name).length > 1),
+        }))}
         value={value}
         onChange={(option) => choose(key, option.value)}
       />

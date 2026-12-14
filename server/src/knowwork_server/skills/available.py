@@ -18,7 +18,8 @@ class SkillAvailability:
     async def for_user(self, workspace_id: str, user_id: str) -> tuple[AvailableSkill, ...]:
         entries = await self._catalog.for_session(workspace_id, user_id)
         own = [AvailableSkill(name=e.name, description=e.description, source=e.scope, version=e.version,
-                              user_invocable=e.user_invocable) for e in entries]
+                              user_invocable=e.user_invocable, kind=e.kind, kind_definition=e.kind_definition)
+               for e in entries]
         hidden = {skill.name for skill in own} | set(await self._catalog.bundled_off(workspace_id, user_id))
         bundled = [skill for skill in await self._bundled.list() if skill.name not in hidden]
         return tuple(sorted((*own, *bundled), key=lambda s: (SOURCE_ORDER.get(s.source, 9), s.name)))

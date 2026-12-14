@@ -5,11 +5,21 @@ import {
   deleteConversation,
   listConversations,
   listConversationsByPreset,
+  markConversationRead,
+  markConversationUnread,
   renameConversation,
   type ConversationSummary,
 } from '../../api/conversations';
 
 export const CONVERSATIONS_KEY = ['conversations'] as const;
+
+/**
+ * 侧栏会话状态要跟着变：有对话在跑（含停下来等人的）时隔几秒再取一次列表，都停了就不再取。
+ * 只看着当前这段对话时列表也会在一轮结束时刷新（ConversationView），这里管的是切走以后还在跑的那几段。
+ */
+const ACTIVE_REFRESH_MS = 5000;
+const anyRunning = (items: readonly ConversationSummary[] | undefined) =>
+  (items ?? []).some((item) => item.running);
 
 export function useConversationList() {
   return useInfiniteQuery({
@@ -17,6 +27,8 @@ export function useConversationList() {
     queryFn: ({ pageParam }) => listConversations(pageParam),
     initialPageParam: null as string | null,
     getNextPageParam: (last) => last.next ?? undefined,
+    refetchInterval: (query) =>
+      anyRunning(query.state.data?.pages.flatMap((page) => page.items)) ? ACTIVE_REFRESH_MS : false,
   });
 }
 
@@ -25,6 +37,17 @@ export function usePinnedConversations() {
   return useQuery({
     queryKey: [...CONVERSATIONS_KEY, 'pinned'],
     queryFn: () => listConversationsByPreset(ASSISTANT_PRESET),
+    refetchInterval: (query) => (anyRunning(query.state.data) ? ACTIVE_REFRESH_MS : false),
+  });
+}
+
+/** 行菜单里标已读、标未读 */
+export function useMarkConversation() {
+  const client = useQueryClient();
+  return useMutation({
+    mutationFn: ({ id, unread }: { readonly id: string; readonly unread: boolean }) =>
+      unread ? markConversationUnread(id) : markConversationRead(id),
+    onSuccess: () => client.invalidateQueries({ queryKey: CONVERSATIONS_KEY }),
   });
 }
 

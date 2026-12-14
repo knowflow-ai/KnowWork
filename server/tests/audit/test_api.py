@@ -8,7 +8,7 @@ from fastapi import FastAPI, Request
 
 from knowwork_server.audit.api import build_router
 from knowwork_server.audit.events import AuditEvent
-from knowwork_server.audit.query import AuditQuery, decode_cursor
+from knowwork_server.audit.query import AuditFilter, AuditQuery, decode_cursor
 from knowwork_server.audit.writer import AuditWriter
 from knowwork_server.auth.principal import Principal
 
@@ -105,3 +105,97 @@ def test_cursor_round_trip_rejects_naive_or_empty():
         decode_cursor(base64.urlsafe_b64encode(b"2026-10-01T00:00:00|al_1").decode())
     with pytest.raises(ValueError):
         decode_cursor(base64.urlsafe_b64encode(b"2026-10-01T00:00:00+00:00|").decode())
+
+
+@pytest.mark.parametrize("params,expected", [
+    ({"category": "login"}, [4, 2, 1]),
+    ({"category": "permission"}, [0]),
+    ({"category": "tool"}, [3]),
+    ({"category": "config"}, []),
+])
+async def test_category_filter(client, params, expected):
+    """按类别筛：登录与凭据、权限变更、配置变更、对话与数据、工具与审批、内部调用，每条带上类别"""
+    body = (await client.get(URL, params=params, headers={"x-user": "alice"})).json()
+    assert [item["detail"]["n"] for item in body["items"]] == expected
+    assert {item["category"] for item in body["items"]} <= {params["category"]}
+
+
+async def test_internal_calls_can_be_hidden(client, app_sessionmaker):
+    """没登记的接口按路由推出的读取、同步、预热（桌面端同步会话、取令牌……）归内部调用：一天上万条，盖住了人做的改动，
+    页面默认不列（hideInternal）；别的没登记的写接口算配置变更"""
+    writer = AuditWriter(app_sessionmaker)
+    writer.start()
+    for i, action in enumerate(("live.create", "events.create", "folders.create")):
+        writer.put(AuditEvent(workspace_id="ws1", actor_type="human", actor_id="alice", action=action,
+                              result="success", occurred_at=T0 + timedelta(days=1, hours=i), detail={"n": 10 + i}))
+    await writer.flush()
+    await writer.close()
+    shown = (await client.get(URL, params={"hideInternal": "true"}, headers={"x-user": "alice"})).json()
+    assert [item["detail"]["n"] for item in shown["items"]] == [12, 4, 3, 2, 1, 0]
+    internal = (await client.get(URL, params={"category": "internal"}, headers={"x-user": "alice"})).json()
+    assert [(item["detail"]["n"], item["category"]) for item in internal["items"]] == [(11, "internal"),
+                                                                                        (10, "internal")]
+    config = (await client.get(URL, params={"category": "config"}, headers={"x-user": "alice"})).json()
+    assert [item["detail"]["n"] for item in config["items"]] == [12]
+
+
+async def test_names_of_what_was_touched(client, app_sessionmaker):
+    """对象和所在的对话写名字（对话标题、成员名、部门名），审计页拼成一句话；找不到的（删了）给空，页面退回编号"""
+    from knowwork_server.access.models import Department
+    from knowwork_server.access.rls import set_workspace
+    from knowwork_server.conversations.models import Conversation
+    from knowwork_server.identity.models import User
+    async with app_sessionmaker() as session, session.begin():
+        session.add(User(id="carol", email="carol@corp.example", name="王敏"))
+        await set_workspace(session, "ws1")
+        session.add(Department(id="d1", workspace_id="ws1", name="财务部"))
+        session.add(Conversation(id="c9", workspace_id="ws1", user_id="alice", title="查找绿毛怪相关资料"))
+    writer = AuditWriter(app_sessionmaker)
+    writer.start()
+    events = [("conversation.send", "conversation", "c9", None), ("member.update_role", "member", "carol", None),
+              ("department.update", "department", "d1", None), ("tool.execute", "tool", "knowledge_search", "c9"),
+              ("conversation.delete", "conversation", "c_gone", None)]
+    for i, (action, kind, target, session_id) in enumerate(events):
+        writer.put(AuditEvent(workspace_id="ws1", actor_type="human", actor_id="alice", action=action,
+                              resource_type=kind, resource_id=target, session_id=session_id, result="success",
+                              occurred_at=T0 + timedelta(days=2, hours=i), detail={"n": 20 + i}))
+    await writer.flush()
+    await writer.close()
+    body = (await client.get(URL, params={"since": (T0 + timedelta(days=2)).isoformat()},
+                             headers={"x-user": "alice"})).json()
+    got = {item["detail"]["n"]: (item["resourceName"], item["sessionTitle"]) for item in body["items"]}
+    assert got == {20: ("查找绿毛怪相关资料", None), 21: ("王敏", None), 22: ("财务部", None),
+                   23: (None, "查找绿毛怪相关资料"), 24: (None, None)}
+
+
+async def test_extensions_name_their_own_resources(app_sessionmaker, access):
+    """扩展登记自己资源类型的取名函数（ApiContext.audit_names）：审计页写「修改了知识库『差旅与报销』」；取名出错只这一类退回编号"""
+    from knowwork_server.audit.names import NameResolvers
+
+    names = NameResolvers()
+    calls = []
+
+    async def bases(session, ids):
+        calls.append(sorted(ids))
+        return {"kb1": "差旅与报销"}
+
+    async def broken(session, ids):
+        raise RuntimeError("库挂了")
+
+    names.add("knowledge_base", bases)
+    names.add("data_source", broken)
+    with pytest.raises(ValueError):
+        names.add("conversation", bases)  # 内置的类型不能顶替
+    with pytest.raises(ValueError):
+        names.add("knowledge_base", bases)
+    writer = AuditWriter(app_sessionmaker)
+    writer.start()
+    for i, (kind, target) in enumerate((("knowledge_base", "kb1"), ("knowledge_base", "kb2"), ("data_source", "d1"))):
+        writer.put(AuditEvent(workspace_id="ws1", actor_type="human", actor_id="alice", action="library.base_update",
+                              resource_type=kind, resource_id=target, result="success",
+                              occurred_at=T0 + timedelta(days=3, hours=i), detail={"n": 30 + i}))
+    await writer.flush()
+    await writer.close()
+    page = await AuditQuery(app_sessionmaker, names).page("ws1", AuditFilter(since=T0 + timedelta(days=3)))
+    assert page.resource_names == {("knowledge_base", "kb1"): "差旅与报销"}
+    assert calls == [["kb1", "kb2"]]

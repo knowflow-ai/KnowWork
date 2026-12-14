@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '../../../test/user';
 import { renderWithApp } from '../../../test/render';
+import { FileLinks } from './Markdown';
 import { QuestionCard } from './QuestionCard';
 import { answerText, displayLabel, submittedLabel } from './questionText';
 import { TodoList } from './TodoList';
@@ -31,6 +32,26 @@ function pending(questions: readonly QuestionItemView[], patch: Partial<Question
 const submitButton = () => screen.getByRole('button', { name: /提交回答/ });
 
 describe('QuestionCard', () => {
+  it('题目里的 [文字](路径) 指到文件的点开在右侧预览，网址照原文', async () => {
+    const open = vi.fn();
+    const review: QuestionItemView = {
+      id: 'confirm',
+      header: '确认',
+      question:
+        '请确认“风险审核”的结果，点文件名看全文：[风险审核清单.md](flow/r1/t1/风险审核清单.md)。另见 [说明](https://example.com/a)',
+      options: [{ label: '通过' }, { label: '退回修改' }],
+      multiSelect: false,
+    };
+    renderWithApp(
+      <FileLinks opener={{ open }}>
+        <QuestionCard question={pending([review])} onAnswer={vi.fn(async () => true)} />
+      </FileLinks>,
+    );
+    await userEvent.click(screen.getByRole('button', { name: '风险审核清单.md' }));
+    expect(open).toHaveBeenCalledWith({ path: 'flow/r1/t1/风险审核清单.md' });
+    expect(screen.getByText(/另见 \[说明\]\(https:\/\/example\.com\/a\)/)).toBeInTheDocument();
+  });
+
   it('单选：推荐选项显示「推荐」标记，选了才能提交，提交的是去掉推荐标记的标签', async () => {
     const onAnswer = vi.fn(async () => true);
     renderWithApp(<QuestionCard question={pending([FORMAT])} onAnswer={onAnswer} />);
@@ -73,6 +94,39 @@ describe('QuestionCard', () => {
         { id: 'cols', selected: ['金额', '客户'], custom: '备注' },
         { id: 'note', selected: [], custom: '按月汇总' },
       ]),
+    );
+  });
+
+  it('每题都能跳过（照官方网页客户端）：答了或跳过了就能提交，跳过的发 selected 为空；跳过后再填就算答了', async () => {
+    const onAnswer = vi.fn(async () => true);
+    renderWithApp(<QuestionCard question={pending([FORMAT, NOTE])} onAnswer={onAnswer} />);
+    await userEvent.click(screen.getByRole('radio', { name: 'PDF' }));
+    expect(submitButton()).toBeDisabled();
+    // 答了的题不再给跳过
+    expect(screen.getAllByRole('button', { name: '跳过' })).toHaveLength(1);
+    await userEvent.click(screen.getByRole('button', { name: '跳过' }));
+    expect(screen.getByText('这题跳过了，提交时不回答它')).toBeInTheDocument();
+    expect(submitButton()).toBeEnabled();
+    await userEvent.click(submitButton());
+    await waitFor(() =>
+      expect(onAnswer).toHaveBeenCalledWith([
+        { id: 'fmt', selected: ['PDF'] },
+        { id: 'note', selected: [] },
+      ]),
+    );
+  });
+
+  it('跳过了又改主意：点「不跳过」或直接填，都回到要回答', async () => {
+    const onAnswer = vi.fn(async () => true);
+    renderWithApp(<QuestionCard question={pending([NOTE])} onAnswer={onAnswer} />);
+    await userEvent.click(screen.getByRole('button', { name: '跳过' }));
+    await userEvent.click(screen.getByRole('button', { name: '不跳过' }));
+    expect(submitButton()).toBeDisabled();
+    await userEvent.click(screen.getByRole('button', { name: '跳过' }));
+    await userEvent.type(screen.getByRole('textbox', { name: '回答：还有什么要求？' }), '按月');
+    await userEvent.click(submitButton());
+    await waitFor(() =>
+      expect(onAnswer).toHaveBeenCalledWith([{ id: 'note', selected: [], custom: '按月' }]),
     );
   });
 
@@ -158,23 +212,36 @@ describe('TodoList', () => {
     { content: '生成台账', status: 'pending' as const },
   ];
 
-  it('执行中默认展开，列出每项与状态', () => {
-    renderWithApp(<TodoList todos={todos} running />);
-    expect(screen.getByRole('button', { name: /待办 · 已完成 1\/3/ })).toHaveAttribute(
-      'aria-expanded',
-      'true',
-    );
+  it('执行中默认展开：计划几步、做到第几步、已用多久、进度条，列出每项与状态（2026-12-11 设计稿）', () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    vi.setSystemTime(new Date(100_000));
+    renderWithApp(<TodoList todos={todos} running startedAt={52_000} />);
+    const toggle = screen.getByRole('button', { name: /计划 · 3 步/ });
+    expect(toggle).toHaveAttribute('aria-expanded', 'true');
+    expect(within(toggle).getByText('做到第 2 步 · 已用 48 秒')).toBeInTheDocument();
+    expect(screen.getByRole('progressbar', { name: '完成了几步' })).toHaveAttribute('aria-valuenow', '1');
     expect(screen.getByRole('listitem', { name: '抽取条款（进行中）' })).toBeInTheDocument();
     expect(screen.getByRole('listitem', { name: '生成台账（未开始）' })).toBeInTheDocument();
+    act(() => {
+      vi.advanceTimersByTime(2000);
+    });
+    expect(within(toggle).getByText('做到第 2 步 · 已用 50 秒')).toBeInTheDocument();
+    vi.useRealTimers();
   });
 
-  it('结束后默认收起，点开再看；空清单不显示', async () => {
-    const { rerender } = renderWithApp(<TodoList todos={todos} running={false} />);
-    const toggle = screen.getByRole('button', { name: /待办 · 已完成 1\/3/ });
-    expect(screen.queryByRole('list', { name: '待办' })).toBeNull();
+  it('结束后收成一行（做完了几步、用时），点开再看；空清单不显示', async () => {
+    const all = todos.map((todo) => ({ ...todo, status: 'completed' as const }));
+    const { rerender } = renderWithApp(
+      <TodoList todos={all} running={false} startedAt={0} endedAt={72_000} />,
+    );
+    const toggle = screen.getByRole('button', { name: /计划 · 3 步/ });
+    expect(within(toggle).getByText('已完成 3 步 · 用时 1 分 12 秒')).toBeInTheDocument();
+    expect(screen.queryByRole('list', { name: '计划' })).toBeNull();
     await userEvent.click(toggle);
-    expect(screen.getByRole('list', { name: '待办' })).toBeInTheDocument();
+    expect(screen.getByRole('list', { name: '计划' })).toBeInTheDocument();
+    rerender(<TodoList todos={todos} running={false} startedAt={0} endedAt={30_000} />);
+    expect(screen.getByText('完成 1/3 步 · 用时 30 秒')).toBeInTheDocument();
     rerender(<TodoList todos={[]} running={false} />);
-    expect(screen.queryByRole('button', { name: /待办/ })).toBeNull();
+    expect(screen.queryByRole('button', { name: /计划/ })).toBeNull();
   });
 });

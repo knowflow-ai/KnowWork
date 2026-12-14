@@ -46,6 +46,9 @@ from .contract import (
     Question,
     QuestionAnswer,
     QuestionOption,
+    ScheduleBusy,
+    ScheduleNotFound,
+    ScheduleTask,
     SessionBusy,
     SessionLogExists,
     SessionNotFound,
@@ -61,7 +64,9 @@ _ERRORS = {"session_not_found": SessionNotFound, "session_busy": SessionBusy,
            "plugin_unavailable": PluginsUnavailable, "tool_unavailable": PluginsUnavailable,
            "session_log_exists": SessionLogExists, "im_unavailable": ImUnavailable,
            "bot_not_found": ImNotFound, "provision_not_found": ImNotFound,
-           "bot_conflict": ImConflict, "bot_bound": ImConflict}
+           "bot_conflict": ImConflict, "bot_bound": ImConflict,
+           "schedule_not_found": ScheduleNotFound, "schedule_execution_pending": ScheduleBusy,
+           "schedule_conflict": ScheduleBusy}
 COMMAND_TIMEOUT = httpx.Timeout(75.0)  # 宿主那边一行命令最多跑 60 秒
 # 写回会话日志：长对话几千条事件，宿主整份读完、校验、分批落盘才回
 RESTORE_TIMEOUT = httpx.Timeout(300.0, connect=10.0)
@@ -82,6 +87,24 @@ def _raise_for(response: httpx.Response) -> None:
     error = error if isinstance(error, dict) else {}
     code = str(error.get("code", "internal"))
     raise _ERRORS.get(code, KernelError)(code, str(error.get("message", "宿主返回错误")), response.status_code)
+
+
+def _schedule_task(body: dict) -> ScheduleTask:
+    """官方任务条目（dsh-schedule 的 ScheduleCatalogEntry）→ 合同里的视图"""
+    target = body.get("target") if isinstance(body.get("target"), dict) else {}
+    last = body.get("lastDelivery") if isinstance(body.get("lastDelivery"), dict) else {}
+    weekdays = body.get("weekdays") if isinstance(body.get("weekdays"), list) else []
+    return ScheduleTask(
+        id=str(body["id"]), title=str(body.get("title") or ""), prompt=str(body.get("prompt") or ""),
+        kind=str(body.get("kind") or ""), status=body.get("status", "active"), scheduled_at=body.get("scheduledAt"),
+        every_seconds=body.get("everySeconds"), time=body.get("time"), time_zone=body.get("timeZone"),
+        weekdays=tuple(day for day in weekdays if isinstance(day, int)), expression=body.get("expression"),
+        rrule=body.get("rrule"), target_session_id=target.get("sessionId"), last_delivered_at=last.get("deliveredAt"),
+        running=body.get("executionActive") is True, run_blocked_until=body.get("deliveryFloorEndsAt"))
+
+
+def _owner_body(owner: ImOwner) -> dict:
+    return {"workspaceId": owner.workspace_id, "userId": owner.user_id}
 
 
 def _im_owner(body: dict) -> ImOwner:
@@ -303,6 +326,28 @@ class HostKernel:
                                       diagnostic=str(item.get("diagnostic") or ""))
                           for item in body.get("entries") or [] if isinstance(item, dict)),
             tools=tuple(str(name) for name in body.get("tools") or []))
+
+    # ---- 定时任务：宿主 multi-user/schedule-admin.mjs ----
+
+    async def schedules(self, owner: ImOwner) -> tuple[ScheduleTask, ...]:
+        response = await self._client.get("/v1/schedules", params=_owner_body(owner))
+        _raise_for(response)
+        return tuple(_schedule_task(item) for item in response.json().get("items") or [] if isinstance(item, dict))
+
+    async def schedule_run(self, owner: ImOwner, task_id: str) -> ScheduleTask:
+        response = await self._client.post(f"/v1/schedules/{_segment(task_id)}/run", json={"owner": _owner_body(owner)})
+        _raise_for(response)
+        return _schedule_task(response.json())
+
+    async def schedule_set_active(self, owner: ImOwner, task_id: str, active: bool) -> ScheduleTask:
+        action = "resume" if active else "pause"
+        response = await self._client.post(f"/v1/schedules/{_segment(task_id)}/{action}",
+                                           json={"owner": _owner_body(owner)})
+        _raise_for(response)
+        return _schedule_task(response.json())
+
+    async def schedule_delete(self, owner: ImOwner, task_id: str) -> None:
+        _raise_for(await self._client.delete(f"/v1/schedules/{_segment(task_id)}", params=_owner_body(owner)))
 
     # ---- 个人助理（官方 IM）的机器人：宿主 multi-user/im-admin.mjs ----
 

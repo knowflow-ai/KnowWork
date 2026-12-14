@@ -5,7 +5,9 @@
 新增接口时在这里补一行，让动作名稳定可查。
 """
 
+from collections.abc import Mapping
 from dataclasses import dataclass
+from typing import Any
 
 WRITE_METHODS: frozenset[str] = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 _VERBS = {"POST": "create", "PUT": "update", "PATCH": "update", "DELETE": "delete"}
@@ -123,6 +125,8 @@ ROUTE_ACTIONS: dict[tuple[str, str], ActionSpec] = {
     ("DELETE", C): ActionSpec("conversation.delete", "conversation", "conversation_id"),
     ("POST", C + "/messages"): ActionSpec("conversation.send", "conversation", "conversation_id"),
     ("POST", C + "/commands"): ActionSpec("conversation.command", "conversation", "conversation_id"),
+    ("POST", C + "/read"): ActionSpec("conversation.read", "conversation", "conversation_id"),
+    ("POST", C + "/unread"): ActionSpec("conversation.unread", "conversation", "conversation_id"),
     ("POST", C + "/cancel"): ActionSpec("conversation.cancel", "conversation", "conversation_id"),
     ("POST", C + "/approvals/{approval_id}"): ActionSpec("approval.decide", "approval", "approval_id"),
     ("POST", C + "/questions/{question_id}"): ActionSpec("question.answer", "question", "question_id"),
@@ -148,5 +152,23 @@ def _derived(method: str, route: str) -> ActionSpec:
     return ActionSpec(f"{noun}.{_VERBS.get(method, method.lower())}", noun, id_param)
 
 
-def action_for(method: str, route: str) -> ActionSpec:
-    return ROUTE_ACTIONS.get((method, route)) or _derived(method, route)
+# 路由自己声明动作名（扩展的接口用；2026-12-11 起）：写在路由的 openapi_extra 里，用 OpenAPI 的厂商扩展字段，
+# 中间件从匹配到的路由上读。没声明的扩展接口按路由推出（「checks.create」），审计页只能写「调用了接口 checks.create」；
+# 声明了就有稳定的名字，前端经插槽 audit.sentences 给它配一句话。登记表（ROUTE_ACTIONS）里有的仍以登记表为准
+AUDIT_EXTRA_KEY = "x-audit-action"
+
+
+def audited(action: str, resource_type: str | None = None, id_param: str | None = None) -> dict:
+    """给路由的 openapi_extra：@router.post(..., openapi_extra=audited("library.check_now", "knowledge_base", "kb_id"))"""
+    return {AUDIT_EXTRA_KEY: {"action": action, "resource_type": resource_type, "id_param": id_param}}
+
+
+def _declared(declared: Mapping[str, Any] | None) -> ActionSpec | None:
+    if not isinstance(declared, Mapping) or not isinstance(declared.get("action"), str) or not declared["action"]:
+        return None
+    return ActionSpec(declared["action"], declared.get("resource_type"), declared.get("id_param"))
+
+
+def action_for(method: str, route: str, declared: Mapping[str, Any] | None = None) -> ActionSpec:
+    """登记表里的 → 路由自己声明的 → 按路由推出的"""
+    return ROUTE_ACTIONS.get((method, route)) or _declared(declared) or _derived(method, route)

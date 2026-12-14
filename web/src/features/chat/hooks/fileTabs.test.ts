@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { act, renderHook } from '@testing-library/react';
-import { NO_FILE_TABS, parseFileTabs, useFileTabs, useFileTabsStore } from './fileTabs';
+import { NO_FILE_TABS, parseFileTabs, tabIdOf, useFileTabs, useFileTabsStore } from './fileTabs';
 
 describe('对话右边那栏的标签（照官方右侧栏：按对话记、收起不关、刷新恢复）', () => {
   it('打开就展开；收起标签留着、展开回来照旧；关光了才清空、跟着收起', () => {
@@ -91,6 +91,30 @@ describe('对话右边那栏的标签（照官方右侧栏：按对话记、收�
       }),
     ]) {
       expect(parseFileTabs(bad)).toEqual(NO_FILE_TABS);
+    }
+  });
+
+  it('扩展的视图也能记成标签：编号带视图的键，存储里形状不对的整份不认', () => {
+    const run = { pane: 'flow-run', id: 'r1', title: '合同初审 · 进度' };
+    expect(tabIdOf(run)).toBe('pane:flow-run:r1');
+    const saved = JSON.stringify({
+      items: [{ path: '/w/a.md' }, run],
+      activeId: 'pane:flow-run:r1',
+      expanded: true,
+    });
+    expect(parseFileTabs(saved)).toEqual({
+      items: [{ path: '/w/a.md' }, run],
+      activeId: 'pane:flow-run:r1',
+      expanded: true,
+    });
+    for (const bad of [
+      { pane: 'flow-run', id: 'r1' },
+      { pane: '', id: 'r1', title: 't' },
+      { pane: 'flow-run', title: 't' },
+    ]) {
+      expect(parseFileTabs(JSON.stringify({ items: [bad], activeId: 'x', expanded: true }))).toEqual(
+        NO_FILE_TABS,
+      );
     }
   });
 });

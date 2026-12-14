@@ -128,7 +128,8 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
     http = httpx.AsyncClient(timeout=httpx.Timeout(30.0, read=120.0))
     models = ModelClient(catalog_for_worker(plain, settings.master_key.get_secret_value()), http)
     # 回合结束后判断知识库答上了没有，每个空间一小时一批（入队在 api 进程的 knowledge.search_log）
-    AnswerChecker(scoped, models).register(runner)
+    checker = AnswerChecker(scoped, models)
+    checker.register(runner)
     attachments.digest_job(models).register(runner)  # 长附件的导读：要调模型，模型客户端建好以后再接
     if settings.plugin_trial != "off":
         # 开了试装：空间插件在这里试装（起一次性的宿主），api 进程上传时排任务
@@ -141,7 +142,8 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
                             access=AccessService(plain, mirror=False), accounts=DirectoryAccounts(plain),
                             identities=identity_lookup(plain),
                             turns=BackgroundTurns(settings.internal_url,
-                                                  background_signer(settings.master_key.get_secret_value()), http))
+                                                  background_signer(settings.master_key.get_secret_value()), http),
+                            on_answers_judged=checker.on_judged)
     extensions = _setup_extensions(extensions, context)
     heartbeat = Heartbeat(plain, runner, gate, version=settings.version)  # 心跳表不分空间
     return Worker(engine=engine, sessionmaker=plain, runner=runner, attachments=attachments, sandbox=sandbox, settings=jobs,

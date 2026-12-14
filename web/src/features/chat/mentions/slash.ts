@@ -1,6 +1,7 @@
 /**
  * 输入框开头的 / （照 DSH 官方：/ 必须是第一个字，后面紧跟名字）：技能和命令两组。
  * - 技能（按什么做法来做）：选中后变成开头的小标签，这一问照常发给模型（同以前 @ 技能的效果，服务端按「本轮选中技能」处理）；
+ *   扩展登记的、带类型名的那种技能（kindLabel）在普通技能后面按类型各成一组，显示给人看的名字（title）；
  * - 命令（插件登记的，例如 /goal）：选中后把 /名字 和一个空格写进输入框，接着写参数，回车直接执行，不发给模型。
  * 这里都是纯函数：认出光标前的 /、按输入的字筛、认出要执行的命令行。
  */
@@ -73,14 +74,26 @@ export type SlashRow =
 
 const has = (text: string | undefined, needle: string) => (text ?? '').toLowerCase().includes(needle);
 
-/** 菜单里的行：先技能后命令，按名字和说明筛 */
+/** 一行属于哪一组：命令一组，普通技能一组，带类型名的技能按类型名各一组 */
+export function sectionOf(row: SlashRow): string {
+  return row.kind === 'command' ? 'command' : `skill:${row.skill.kindLabel ?? ''}`;
+}
+
+/** 菜单里的行：先普通技能，再按类型分组的技能（照出现的先后），最后命令；按名字、显示名和说明筛 */
 export function slashRows(
   skills: readonly MentionSkill[],
   commands: readonly ConversationCommand[],
   query: string,
 ): readonly SlashRow[] {
   const needle = query.trim().toLowerCase();
-  const pickedSkills = skills.filter((s) => !needle || has(s.name, needle) || has(s.description, needle));
+  const matched = skills.filter(
+    (s) => !needle || has(s.name, needle) || has(s.title, needle) || has(s.description, needle),
+  );
+  const labels = [...new Set(matched.flatMap((s) => (s.kindLabel ? [s.kindLabel] : [])))];
+  const pickedSkills = [
+    ...matched.filter((s) => !s.kindLabel),
+    ...labels.flatMap((label) => matched.filter((s) => s.kindLabel === label)),
+  ];
   const pickedCommands = commands.filter((c) => {
     if (!needle) return true;
     const text = commandText(c);

@@ -3,7 +3,8 @@
 主线整合：
 - 建表：SKILL_TABLES（挂在 db.base.Base 上），行级安全：SKILL_RLS_TABLES；
 - 公开应用：`include_router(build_router(skills, access_service, current_principal))`（技能、我能用的），
-  `include_router(build_submissions_router(skills.submissions, access_service, current_principal))`（提交与审核），
+  `include_router(build_submissions_router(skills.submissions, access_service, current_principal, kinds=skills.kinds))`
+  （提交与审核），
   `include_router(build_layers_router(skills.layers, access_service, current_principal))`（本空间的企业技能与内置技能）；
 - 移出成员时清理个人技能：`access_service.on_member_removed(skills.service.forget_member)`；
 - 沙箱执行命令时带上技能的环境变量：`build_internal_router(..., skill_env=skills.environment.for_exec)`（sandbox）；
@@ -26,7 +27,9 @@ from .catalog import SkillCatalog
 from .claims import DEFAULT_BASIC_TOOLS
 from .env import EnvBox
 from .environment import SkillEnvironment
+from .for_extensions import ExtensionSkills, SessionSkill
 from .internal_api import SkillDelivery, build_internal_router
+from .kinds import KindResult, SkillKind, SkillKinds
 from .layers import UpperSkills
 from .layers_api import build_layers_router
 from .models import SKILL_RLS_TABLES, SKILL_TABLES
@@ -51,6 +54,8 @@ class Skills:
     delivery: SkillDelivery
     runs: SkillRunStore
     run_query: SkillRunQuery
+    kinds: SkillKinds  # 扩展登记的技能类型：装包校验与扩展共用这一个登记表
+    for_extensions: ExtensionSkills  # 给扩展的入口（ApiContext.skills）
 
 
 def build_skills(master_key: str, sessionmaker: async_sessionmaker, access: AccessChecker, blobs: BlobStore, *,
@@ -60,23 +65,28 @@ def build_skills(master_key: str, sessionmaker: async_sessionmaker, access: Acce
     egress_proxied：部署开了出网代理（技能凭据才能代填，见 views.catalog_entry）。"""
     catalog = SkillCatalog(sessionmaker, access, blobs, proxied=egress_proxied)
     env_box = EnvBox.from_master_key(master_key)
-    service = SkillService(sessionmaker, access, blobs, basic_tools=basic_tools, env_box=env_box)
+    kinds = SkillKinds()
+    service = SkillService(sessionmaker, access, blobs, basic_tools=basic_tools, env_box=env_box, kinds=kinds)
     bundled_skills = BundledSkills(bundled)
+    runs = SkillRunStore(sessionmaker)
+    submissions = SubmissionService(sessionmaker, access, blobs, limits=service.limits)
     return Skills(
         service=service,
-        submissions=SubmissionService(sessionmaker, access, blobs, limits=service.limits),
+        submissions=submissions,
         available=SkillAvailability(catalog, bundled_skills),
-        layers=UpperSkills(sessionmaker, access, bundled_skills),
+        layers=UpperSkills(sessionmaker, access, bundled_skills, kinds=kinds),
         platform=PlatformSkillAdmin(sessionmaker, access, service),
         environment=SkillEnvironment(sessionmaker, catalog, env_box,
                                      placeholder_key=derive_key(master_key, "skill-env-placeholder")),
         delivery=SkillDelivery(catalog, SkillTokenSigner.from_master_key(master_key),
                                token_ttl_seconds=token_ttl_seconds),
-        runs=SkillRunStore(sessionmaker),
+        runs=runs,
         run_query=SkillRunQuery(sessionmaker),
+        kinds=kinds,
+        for_extensions=ExtensionSkills(service, catalog, kinds, runs),
     )
 
 
-__all__ = ["SKILL_RLS_TABLES", "SKILL_TABLES", "BlobStore", "LocalBlobStore", "PlatformSkillAdmin", "S3BlobStore",
-           "Skills", "build_internal_router", "build_layers_router", "build_router", "build_runs_router",
+__all__ = ["SKILL_RLS_TABLES", "SKILL_TABLES", "BlobStore", "ExtensionSkills", "KindResult", "LocalBlobStore",
+           "PlatformSkillAdmin", "S3BlobStore", "SessionSkill", "SkillKind", "SkillKinds", "Skills", "build_internal_router", "build_layers_router", "build_router", "build_runs_router",
            "build_skills", "build_submissions_router", "make_s3_client"]

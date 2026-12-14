@@ -14,6 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from ..access.service import AccessService
 from ..access.vocab import WORKSPACE_RESOURCE, Action
 from ..auth.principal import Principal
+from .categories import CATEGORIES, category_of
 from .models import AuditLog
 from .query import MAX_LIMIT, AuditFilter, AuditQuery, InvalidCursor
 
@@ -25,14 +26,17 @@ ActionQuery = Annotated[str | None, Query(max_length=64, pattern=r"^[a-z0-9_]+(\
 ActorQuery = Annotated[str | None, Query(alias="actorId", max_length=64)]
 ActorTypeQuery = Annotated[Literal["human", "agent", "system"] | None, Query(alias="actorType")]
 ResultQuery = Annotated[Literal["success", "denied", "failed"] | None, Query()]
+CategoryQuery = Annotated[Literal[CATEGORIES] | None, Query()]  # type: ignore[valid-type]
+HideInternalQuery = Annotated[bool, Query(alias="hideInternal")]
 
 
-def audit_view(row: AuditLog) -> dict:
+def audit_view(row: AuditLog, *, resource_name: str | None = None, session_title: str | None = None) -> dict:
     return {"id": row.id, "occurredAt": row.occurred_at.isoformat(), "actorType": row.actor_type,
             "actorId": row.actor_id, "credentialType": row.credential_type, "credentialId": row.credential_id,
             "action": row.action, "resourceType": row.resource_type, "resourceId": row.resource_id,
             "result": row.result, "statusCode": row.status_code, "ip": row.ip, "requestId": row.request_id,
-            "sessionId": row.session_id, "detail": row.detail or {}}
+            "sessionId": row.session_id, "detail": row.detail or {}, "category": category_of(row.action),
+            "resourceName": resource_name, "sessionTitle": session_title}
 
 
 def _aware(value: datetime | None, label: str) -> datetime | None:
@@ -49,19 +53,26 @@ def build_router(query: AuditQuery, access: AccessService,
     @router.get("/audit-logs")
     async def list_logs(workspace_id: IdPath, who: Who, since: datetime | None = None, until: datetime | None = None,
                         actor_id: ActorQuery = None, actor_type: ActorTypeQuery = None, action: ActionQuery = None,
-                        result: ResultQuery = None, limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 50,
+                        result: ResultQuery = None, category: CategoryQuery = None,
+                        hide_internal: HideInternalQuery = False,
+                        limit: Annotated[int, Query(ge=1, le=MAX_LIMIT)] = 50,
                         cursor: Annotated[str | None, Query(max_length=400)] = None):
-        """查审计日志"""
+        """查审计日志
+        category 按类别筛（login、permission、config、data、tool、internal），hideInternal 不列内部调用；每条带上
+        类别、对象名字（resourceName）和所在对话的标题（sessionTitle），取不到的为空。"""
         if not access.engine.healthy:
             raise HTTPException(status_code=503, detail=UNAVAILABLE)
         if not access.check(who.user_id, workspace_id, WORKSPACE_RESOURCE, Action.EDIT):
             raise HTTPException(status_code=403, detail=FORBIDDEN)
         flt = AuditFilter(since=_aware(since, "since"), until=_aware(until, "until"), actor_id=actor_id,
-                          actor_type=actor_type, action=action, result=result)
+                          actor_type=actor_type, action=action, result=result, category=category,
+                          hide_internal=hide_internal)
         try:
             page = await query.page(workspace_id, flt, limit=limit, cursor=cursor)
         except InvalidCursor as error:
             raise HTTPException(status_code=422, detail="游标无效") from error
-        return {"items": [audit_view(row) for row in page.items], "next": page.next}
+        return {"items": [audit_view(row, resource_name=page.resource_names.get((row.resource_type, row.resource_id)),
+                                     session_title=page.session_titles.get(row.session_id or ""))
+                          for row in page.items], "next": page.next}
 
     return router

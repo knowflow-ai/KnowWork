@@ -34,6 +34,14 @@ export interface ConversationSummary {
   readonly preset: string;
   readonly createdAt: string | null;
   readonly updatedAt: string | null;
+  /** 侧栏会话状态（服务端 conversations/states.py）：最近一轮还在跑 */
+  readonly running: boolean;
+  /** 这一轮停下来在等人：approval 等审批、input 等回答提问；不在等为 null */
+  readonly waiting: 'approval' | 'input' | null;
+  /** 有没看过的回答（最近结束的一轮比看到的新，或手动标了未读） */
+  readonly unread: boolean;
+  /** 没看过，且最近结束的一轮失败了 */
+  readonly failed: boolean;
 }
 
 export interface ConversationPage {
@@ -53,6 +61,10 @@ function parseSummary(value: unknown): ConversationSummary | undefined {
     preset: str(value.preset) ?? '',
     createdAt: text(value.createdAt) ?? null,
     updatedAt: text(value.updatedAt) ?? null,
+    running: value.running === true,
+    waiting: value.waiting === 'approval' || value.waiting === 'input' ? value.waiting : null,
+    unread: value.unread === true,
+    failed: value.failed === true,
   };
 }
 
@@ -142,6 +154,19 @@ export async function createConversation(
   const id = isRecord(body) ? text(body.id) : undefined;
   if (!id) throw new Error('服务返回的数据不完整，请稍后重试');
   return { id, title: isRecord(body) ? (str(body.title) ?? '') : '' };
+}
+
+/** 看到了：turn 是页面上看到的最近结束的那一轮（结束那一行是服务端后台写的，可能还没落库），不给就读到服务端此刻的 */
+export function markConversationRead(conversationId: string, turn?: number): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/read`), {
+    method: 'POST',
+    body: turn === undefined ? {} : { turn },
+  });
+}
+
+/** 手动标未读（侧栏行菜单）：下次打开之前一直算没看过 */
+export function markConversationUnread(conversationId: string): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/unread`), { method: 'POST' });
 }
 
 export function renameConversation(conversationId: string, title: string): Promise<unknown> {

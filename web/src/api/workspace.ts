@@ -293,6 +293,56 @@ export function revokeGrant(subject: string, resource: string): Promise<void> {
   return request(base('/grants'), { method: 'DELETE', query: { subject, resource } });
 }
 
+/**
+ * 一条权限的来由（server access/explain.py）：授给了谁（本人、部门、用户组、角色）、授在什么上（这个资源、通配、
+ * 上级目录）、经哪一级目录覆盖下来（via）、是不是空间角色自带的默认权限（撤销不了，要改角色）。
+ */
+export interface AccessReason {
+  readonly subject: string;
+  readonly resource: string;
+  readonly action: string;
+  readonly via: string | null;
+  readonly isDefault: boolean;
+}
+
+export interface AccessExplanation {
+  /** 有的最高一档，没有为 null */
+  readonly level: Action | null;
+  readonly systemAdmin: boolean;
+  readonly reasons: readonly AccessReason[];
+}
+
+const isAction = (value: unknown): value is Action => ACTIONS.some((a) => a.value === value);
+
+function parseReason(value: unknown): AccessReason | undefined {
+  const grant = parseGrant(value);
+  if (!grant || !isRecord(value)) return undefined;
+  return { ...grant, via: text(value.via) ?? null, isDefault: value.default === true };
+}
+
+/** 查权限：某人对某个资源有哪一档、为什么 */
+export async function explainAccess(user: string, resource: string): Promise<AccessExplanation> {
+  const body = await request<unknown>(base('/grants/explain'), { query: { user, resource } });
+  const record = isRecord(body) ? body : {};
+  return {
+    level: isAction(record.level) ? record.level : null,
+    systemAdmin: record.system_admin === true,
+    reasons: listOf(record.reasons, parseReason),
+  };
+}
+
+/** 按资源：谁能访问这个资源 */
+export async function listHolders(resource: string): Promise<readonly AccessReason[]> {
+  const body = await request<unknown>(base('/grants/holders'), { query: { resource } });
+  return listOf(isRecord(body) ? body.holders : undefined, parseReason);
+}
+
+/** 按人：这个人能访问的全部资源 */
+export async function listAccessOf(user: string): Promise<readonly AccessReason[]> {
+  const body = await request<unknown>(base('/grants/access'), { query: { user } });
+  return listOf(isRecord(body) ? body.access : undefined, parseReason);
+}
+
 export function splitKey(key: string): { readonly kind: string; readonly id: string } {
   const index = key.indexOf(':');
   return index < 0 ? { kind: key, id: '' } : { kind: key.slice(0, index), id: key.slice(index + 1) };

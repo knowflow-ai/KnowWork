@@ -1,5 +1,6 @@
 /**
- * 插件页的一张卡片（ui/CapabilityCard）：右上角开关（不能动的悬停说原因），名字点开详情（管理页同一个详情），
+ * 插件页的一张卡片（ui/CapabilityCard）：右上角开关，只在自己能开关时放；管理员定了的（全员启用、禁用）左下角写
+ * 「管理员已开启」带一把锁，原来是一个灰掉的开关，看着像关了（2026-12-12 设计稿）。名字点开详情（管理页同一个详情），
  * 试装中、没通过的在卡片里写结果。mine 时是「我的插件」页签：自己装的，多「修改」（扩展登记在 plugins.item.actions）、
  * 「…」里的提交到空间（已提交的是撤回提交）与删除；管理员退回的在卡片里写原因。带右侧界面、能用的给「打开」：新开一段对话，进去就在右边打开这个界面。
  */
@@ -7,10 +8,9 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useNavigate } from 'react-router';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { DotsHorizontal } from '@openai/apps-sdk-ui/components/Icon';
+import { DotsHorizontal, Lock } from '@openai/apps-sdk-ui/components/Icon';
 import { Menu } from '@openai/apps-sdk-ui/components/Menu';
 import { Switch } from '@openai/apps-sdk-ui/components/Switch';
-import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
 import { createConversation } from '../../api/conversations';
 import { readableError } from '../../api/http';
 import { deleteMyPlugin, submitMyPlugin, withdrawMyPlugin } from '../../api/plugins';
@@ -118,13 +118,21 @@ export function PluginCard({
     });
     if (ok) remove.mutate();
   };
-  const switchControl = (
+  const switchControl = row.fixed ? undefined : (
     <Switch
       aria-label={`${row.enabled ? '关闭' : '开启'}「${row.title}」`}
       checked={row.enabled}
-      disabled={row.fixed !== undefined || toggle.isPending}
+      disabled={toggle.isPending}
       onCheckedChange={(enabled) => toggle.mutate(enabled)}
     />
+  );
+  const status = row.locked ? (
+    <span className="kw-cap-card-lock" title={row.fixed}>
+      <Lock aria-hidden />
+      {row.status}
+    </span>
+  ) : (
+    <span title={row.fixed}>{row.status}</span>
   );
   const extra = mine && row.source === 'personal' ? slotItems('plugins.item.actions') : [];
   return (
@@ -133,17 +141,9 @@ export function PluginCard({
         title={row.title}
         meta={row.meta}
         description={row.description}
-        corner={
-          row.fixed ? (
-            <Tooltip content={row.fixed} compact>
-              <span>{switchControl}</span>
-            </Tooltip>
-          ) : (
-            switchControl
-          )
-        }
+        corner={switchControl}
         note={row.trial ? <TrialNote plugin={row.trial} /> : (row.updateFailed ?? row.rejected)}
-        status={row.status}
+        status={status}
         onOpen={() => setViewing(true)}
         actions={
           <>
@@ -157,7 +157,18 @@ export function PluginCard({
               >
                 打开
               </Button>
-            ) : null}
+            ) : mine && row.source === 'personal' ? null : (
+              // 没有界面可打开的：底部一个「查看」打开详情（同点名字），每张卡片底部都有一个动作
+              <Button
+                color="secondary"
+                variant="ghost"
+                size="sm"
+                aria-label={`查看「${row.title}」`}
+                onClick={() => setViewing(true)}
+              >
+                查看
+              </Button>
+            )}
             {extra.map(({ Component }, index) => (
               <Component key={index} plugin={{ id: row.id, name: row.name, title: row.title }} />
             ))}

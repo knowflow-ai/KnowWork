@@ -108,7 +108,13 @@ describe('conversations api', () => {
     const api = routeFetch({
       'GET /api/workspaces/default/conversations': jsonResponse({
         items: [
-          { id: 'c1', title: '周报', updatedAt: '2026-10-19T00:00:00+00:00' },
+          {
+            id: 'c1',
+            title: '周报',
+            updatedAt: '2026-10-19T00:00:00+00:00',
+            running: true,
+            waiting: 'approval',
+          },
           { title: '没有 id' },
           'x',
         ],
@@ -124,6 +130,10 @@ describe('conversations api', () => {
         preset: '',
         createdAt: null,
         updatedAt: '2026-10-19T00:00:00+00:00',
+        running: true,
+        waiting: 'approval',
+        unread: false,
+        failed: false,
       },
     ]);
     expect(page.next).toBe('2026-10-18T00:00:00+00:00');

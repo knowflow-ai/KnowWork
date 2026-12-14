@@ -7,7 +7,9 @@
  * 直到手动去掉。开头打 / 弹出技能与命令（mentions/slash.ts）：技能同样变成小标签；带参数的命令也变成带 × 的小标签
  * （同 ChatGPT 输入框里选中的工具），输入框里打参数，不带参数的选中就执行，回车执行都不发给模型（mentions/useCommandClaim）；
  * / 开头却不是认得的命令或技能的，不当提问发出去。
- * 框外左上角是回答方式（智能体 / 快速问答，见 AnswerModeSelect）；左下角的「+」添加文件，这段对话有带右侧界面的插件时
+ * 底部一行在「+」和 @ 后面是回答方式（智能体 / 快速问答，见 AnswerModeSelect；2026-12-12 设计稿从框外左上角挪进来，
+ * 照 ChatGPT 输入框里的工具位，原来浮在框外像一块游离的标签）。框外左上角只剩扩展的提示（问数范围、额度）。
+ * 左下角的「+」添加文件，这段对话有带右侧界面的插件时
  * 「+」是个菜单（照 ChatGPT 输入框的工具菜单）：添加文件，下面列出插件的界面，点了打开。快速问答只查知识库（检索与阅读），
  * 不能加文件、@ 菜单不列技能，@ 过的技能先不显示也不发，切回智能体还在。
  * 附件一加进来就传上去、开始解析（useDraftAttachments），打字的工夫多半就好了；点发送时还没好的先等着（卡片上显示
@@ -33,7 +35,7 @@ import { listMyPlugins } from '../../../api/plugins';
 import { currentWorkspaceId } from '../../../stores/workspace';
 import { myBuiltinKey } from '../../admin/plugins/queries';
 import type { AttachmentChip, SentAttachment } from '../../../api/attachments';
-import { mentionKey, type Mention, type MentionSkill } from '../../../api/mentions';
+import { mentionKey, skillTitle, type Mention, type MentionSkill } from '../../../api/mentions';
 import { effectiveAnswerMode, useAnswerMode } from '../../../stores/answerMode';
 import { slotItems } from '../../../slots/registry';
 import { cx } from '../../../ui/cx';
@@ -394,7 +396,7 @@ export function Composer({
     (row) => {
       const rest = value.slice(caret).replace(/^\s+/, '');
       if (row.kind === 'skill') {
-        const mention: Mention = { type: 'skill', id: row.skill.name, name: row.skill.name };
+        const mention: Mention = { type: 'skill', id: row.skill.name, name: skillTitle(row.skill) };
         setMentions((current) =>
           current.some((m) => mentionKey(m) === mentionKey(mention)) ? current : [...current, mention],
         );
@@ -488,7 +490,7 @@ export function Composer({
     }
     const skill = slashSkills.find((s) => s.name === line.name);
     if (skill) {
-      const mention: Mention = { type: 'skill', id: skill.name, name: skill.name };
+      const mention: Mention = { type: 'skill', id: skill.name, name: skillTitle(skill) };
       setMentions((current) =>
         current.some((m) => mentionKey(m) === mentionKey(mention)) ? current : [...current, mention],
       );
@@ -616,17 +618,10 @@ export function Composer({
   return (
     <MentionScopeContext.Provider value={scope}>
       <div className="kw-composer">
+        {/* 扩展的提示（问数范围、额度）；都不显示时这一行是空的，样式里藏掉（:empty）。回答方式由外面定死的输入框
+            （例如网页嵌入）不放，同原来 */}
         {answerMode ? null : (
           <div className="kw-composer-top">
-            {limits?.answerMode ? (
-              <Tooltip content={limits.answerMode.reason} compact>
-                <span>
-                  <AnswerModeSelect locked={limits.answerMode.value} />
-                </span>
-              </Tooltip>
-            ) : (
-              <AnswerModeSelect disabled={disabled} {...(preset ? { preset } : {})} />
-            )}
             {tops.map(({ Component }, index) => (
               <Component
                 key={index}
@@ -785,6 +780,15 @@ export function Composer({
                   </Button>
                 </span>
               </Tooltip>
+              {answerMode ? null : limits?.answerMode ? (
+                <Tooltip content={limits.answerMode.reason} compact>
+                  <span>
+                    <AnswerModeSelect locked={limits.answerMode.value} />
+                  </span>
+                </Tooltip>
+              ) : (
+                <AnswerModeSelect disabled={disabled} {...(preset ? { preset } : {})} />
+              )}
               <span className="kw-composer-spacer" />
               {limits?.model ? (
                 <Tooltip content={limits.model} compact>

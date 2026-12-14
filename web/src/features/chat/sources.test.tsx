@@ -264,14 +264,14 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
     );
   });
 
-  it('来源说这里不能继续：照样能看，输入框不可用、写明原因', async () => {
+  it('来源说这里不能继续：照样能看，输入框换成一条说明栏（2026-12-12 设计稿）', async () => {
     server();
     here = '在另一台电脑上执行';
     renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
     expect(await screen.findByText('业务服务里的回答')).toBeInTheDocument();
-    const box = screen.getByRole('textbox', { name: '消息' });
-    await waitFor(() => expect(box).toBeDisabled());
-    expect(box).toHaveAttribute('placeholder', '在另一台电脑上执行');
+    const bar = await screen.findByRole('status', { name: '只能看' });
+    expect(within(bar).getByText('在另一台电脑上执行')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '消息' })).not.toBeInTheDocument();
     here = null;
   });
 
@@ -286,28 +286,26 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
     here = null;
   });
 
-  it('在用户设备上执行、这里没有能接手的（网页、手机）：只读，提示到那台电脑上继续', async () => {
+  it('在用户设备上执行、这里没有能接手的（网页、手机）：只读，说明栏写明在别的电脑上执行', async () => {
     server('device');
     renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
     expect(await screen.findByText('业务服务里的回答')).toBeInTheDocument();
-    const box = screen.getByRole('textbox', { name: '消息' });
-    await waitFor(() => expect(box).toBeDisabled());
-    expect(box).toHaveAttribute('placeholder', '这段对话在创建它的电脑上执行，请到那台电脑上继续');
+    const bar = await screen.findByRole('status', { name: '只能看' });
+    expect(within(bar).getByText('这段对话在创建它的电脑上执行，这里只能看')).toBeInTheDocument();
+    expect(within(bar).getByText(/回到那台电脑上的桌面端接着聊/)).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '消息' })).not.toBeInTheDocument();
+    expect(screen.queryByText('本机')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '重新生成' })).not.toBeInTheDocument();
   });
 
-  it('扩展说得出在哪台设备上（chat.place）：只读提示写出那台设备（网页、手机上回看时知道回哪台继续）', async () => {
+  it('扩展说得出在哪台设备上（chat.place）：说明栏写出那台设备（网页、手机上回看时知道回哪台继续）', async () => {
     device = '李雷的 MacBook Pro';
     try {
       server('device');
       renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
-      const box = await screen.findByRole('textbox', { name: '消息' });
-      await waitFor(() =>
-        expect(box).toHaveAttribute(
-          'placeholder',
-          '这段对话在「李雷的 MacBook Pro」上执行，请到那台电脑上继续',
-        ),
-      );
+      expect(
+        await screen.findByText('这段对话在「李雷的 MacBook Pro」上执行，这里只能看'),
+      ).toBeInTheDocument();
     } finally {
       device = null;
     }
@@ -546,7 +544,7 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       here = '在另一台电脑上执行';
       renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
       expect(await screen.findByText(/写好了/)).toBeInTheDocument();
-      await waitFor(() => expect(screen.getByRole('textbox', { name: '消息' })).toBeDisabled());
+      expect(await screen.findByRole('status', { name: '只能看' })).toBeInTheDocument();
       expect(screen.queryByRole('button', { name: '季度报告' })).not.toBeInTheDocument();
       expect(screen.queryByRole('link', { name: '季度报告' })).not.toBeInTheDocument();
       expect(screen.getByText(/写好了/)).toHaveTextContent('写好了：季度报告，参考了');

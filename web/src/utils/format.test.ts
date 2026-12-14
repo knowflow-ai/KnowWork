@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { describeArguments, formatBytes, truncate } from './format';
+import { describeArguments, formatBytes, formatCount, formatRelative, truncate } from './format';
 import { fileKindOf } from '../ui/fileKind';
 import { markCitations } from '../features/chat/components/citations';
 import { modeForKey } from '../features/chat/components/keys';
@@ -66,5 +66,36 @@ describe('modeForKey', () => {
     expect(modeForKey(key({ ctrlKey: true }), true)).toBe('steer');
     expect(modeForKey(key({ metaKey: true }), true)).toBe('steer');
     expect(modeForKey(key({ ctrlKey: true }), false)).toBe('followup');
+  });
+});
+
+describe('formatRelative', () => {
+  // 本地时间 2026-12-12 15:00（测试按本地时区构造，和格式化用的同一个时区）
+  const now = new Date(2026, 11, 12, 15, 0, 0);
+  const at = (...parts: [number, number, number, number, number]) => new Date(...parts).toISOString();
+  it('近的写相对时间，远的写日期；空值和坏值写「—」', () => {
+    expect(formatRelative(at(2026, 11, 12, 15, 0), now)).toBe('刚刚');
+    expect(formatRelative(at(2026, 11, 12, 14, 59), now)).toBe('1 分钟前');
+    expect(formatRelative(at(2026, 11, 12, 14, 20), now)).toBe('40 分钟前');
+    expect(formatRelative(at(2026, 11, 12, 8, 5), now)).toBe('今天 08:05');
+    expect(formatRelative(at(2026, 11, 11, 20, 43), now)).toBe('昨天 20:43');
+    expect(formatRelative(at(2026, 11, 9, 6, 44), now)).toBe('3 天前');
+    expect(formatRelative(at(2026, 10, 25, 15, 29), now)).toBe('11-25');
+    expect(formatRelative(at(2025, 11, 9, 6, 44), now)).toBe('2025-12-09');
+    expect(formatRelative(null, now)).toBe('—');
+    expect(formatRelative('bad', now)).toBe('—');
+    expect(formatRelative(at(2026, 11, 12, 15, 30), now)).toBe('今天 15:30');
+  });
+});
+
+describe('formatCount', () => {
+  it('一万以上写「万」', () => {
+    expect([
+      formatCount(156),
+      formatCount(9999),
+      formatCount(65544),
+      formatCount(138259),
+      formatCount(5212826),
+    ]).toEqual(['156', '9999', '6.6 万', '13.8 万', '521 万']);
   });
 });

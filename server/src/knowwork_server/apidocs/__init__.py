@@ -41,6 +41,7 @@ TAGS: tuple[tuple[str, str], ...] = (
     ("工具（MCP）", "接入的 MCP 服务与它们的工具"),
     ("渠道", "企业微信、飞书、钉钉机器人与网页嵌入"),
     ("通知", "站内通知：本人的通知列表与标已读"),
+    ("定时任务", "本人在对话里让智能体建的定时任务：列出、立即运行、暂停、恢复、删除"),
     ("成员与权限", "成员、部门、用户组、邀请、授权"),
     ("模型", "模型厂商、模型与文档解析服务（系统管理员）"),
     ("空间管理", "多个工作空间（系统管理员）"),
@@ -107,6 +108,8 @@ def tag_of(path: str) -> str | None:
                 return "渠道"
             if len(rest) > 1 and rest[1] == "notifications":
                 return "通知"
+            if len(rest) > 1 and rest[1] == "schedules":
+                return "定时任务"
             return "工具（MCP）" if len(rest) > 1 and rest[1] == "mcp-connections" else "成员与权限"
         return _SEGMENTS.get(rest[0])
     return None

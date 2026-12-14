@@ -325,7 +325,7 @@ async def test_turns_carry_the_extension_context_only_when_one_is_provided(db):
     asked = []
 
     async def memory(request):
-        asked.append((request.user_id, request.text, request.answer_mode))
+        asked.append((request.user_id, request.text, request.answer_mode, request.preset))
         return TurnContext(standing="你的记忆：回答用表格", turn="相关：A 项目 11 月 15 日截标")
 
     env = Env(db)
@@ -341,7 +341,11 @@ async def test_turns_carry_the_extension_context_only_when_one_is_provided(db):
     await env.service.send(conversation, TurnInput(text="招标还剩几天", answer_mode="quick"))
     assert env.kernel.sent[-1].context == TurnContext(standing="你的记忆：回答用表格", turn="相关：A 项目 11 月 15 日截标")
     await env.service.send(conversation, TurnInput(text="补充一句", mode="steer"))
-    assert env.kernel.sent[-1].context is None and asked == [(USER, "招标还剩几天", "quick")]
+    assert env.kernel.sent[-1].context is None and asked == [(USER, "招标还剩几天", "quick", "")]
+    # 扩展按会话预设判断只给某种对话补的（例如只在某种预设的对话里给的规矩）
+    preset = await env.service.create(workspace_id=WS, user_id=USER, preset="kw-demo")
+    await env.service.send(preset, TurnInput(text="开始"))
+    assert asked[-1] == (USER, "开始", "agent", "kw-demo")
     await env.pump.close()
 
 

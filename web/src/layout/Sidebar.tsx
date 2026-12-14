@@ -1,11 +1,11 @@
 /**
- * 使用端左侧浅灰侧栏：新对话、技能、插件、扩展注册的入口（app.nav，入口下面可以挂子项）、扩展画的分组（app.sidebar.groups，
+ * 使用端左侧浅灰侧栏：新对话、技能、插件、扩展注册的入口（app.nav，入口下面可以挂子项）、定时任务（建过任务才有）、扩展画的分组（app.sidebar.groups，
  * 例如桌面端的本机工作区）、最近会话（分页，分组里已经有的不再列）；底部是用户菜单（管理员从这里进管理后台）。
  * 顶上一行右边是「搜索对话」（放大镜，或 Ctrl/⌘ + K）和「收起侧栏」，照 ChatGPT；收起时放大镜在「新对话」下面。
  * 照 ChatGPT 可以收起：右上角的按钮（或 Ctrl/⌘ + Shift + S）收成一条只有图标的窄栏，最近会话不显示，
  * 入口的名字悬停时显示；窄栏顶上是产品图标，悬停变成「展开侧栏」。收起与否只记在本浏览器里。
  */
-import { Fragment, type ReactNode } from 'react';
+import { Fragment } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import {
   Bolt,
@@ -15,7 +15,6 @@ import {
   Sidebar as SidebarIcon,
 } from '@openai/apps-sdk-ui/components/Icon';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
-import { NavLink, useMatch } from 'react-router';
 import { DEFAULT_MARK } from '../api/system';
 import { ConversationItem } from '../features/conversations/ConversationItem';
 import { flattenPages, useConversationList, usePinnedConversations } from '../features/conversations/queries';
@@ -26,6 +25,8 @@ import { useBrand, useBrandHead } from '../features/brand/queries';
 import { slotItems } from '../slots/registry';
 import { useConversationSearch } from '../stores/conversationSearch';
 import { useSidebar } from '../stores/sidebar';
+import { SchedulesEntry } from '../features/schedules/SchedulesEntry';
+import { Entry } from './SidebarEntry';
 import { UserMenu } from './UserMenu';
 
 const MAC = navigator.platform.toLowerCase().includes('mac');
@@ -68,45 +69,6 @@ function RecentConversations() {
         </Button>
       ) : null}
     </div>
-  );
-}
-
-/**
- * 一个入口：展开时图标加名字；收起时只有图标，名字放在悬停提示里（读屏照样念名字）。
- * 选中样式自己算成字符串：提示组件经 Radix Slot 合并 className 时按字符串拼接，NavLink 的函数式 className
- * 会被拼成一段函数源码，入口的样式全丢（收起后挤成一团，2026-10-23 实测）。
- */
-function Entry({
-  to,
-  end = false,
-  icon,
-  label,
-  collapsed,
-}: {
-  readonly to: string;
-  readonly end?: boolean;
-  readonly icon: ReactNode;
-  readonly label: string;
-  readonly collapsed: boolean;
-}) {
-  const active = useMatch({ path: to, end }) !== null;
-  const link = (
-    <NavLink
-      to={to}
-      end={end}
-      className={cx('kw-sidebar-link', active && 'is-active')}
-      aria-label={collapsed ? label : undefined}
-    >
-      {icon}
-      {collapsed ? null : <span>{label}</span>}
-    </NavLink>
-  );
-  return collapsed ? (
-    <Tooltip content={label} side="right" compact>
-      {link}
-    </Tooltip>
-  ) : (
-    link
   );
 }
 
@@ -184,6 +146,8 @@ export function Sidebar() {
           {Sub ? <Sub collapsed={collapsed} /> : null}
         </Fragment>
       ))}
+      {/* 定时任务：建过任务的人才有这一项（features/schedules） */}
+      <SchedulesEntry collapsed={collapsed} />
       {collapsed ? (
         <div className="kw-sidebar-spacer" />
       ) : (

@@ -37,6 +37,7 @@ import { bundledFor } from './bundled-skills.mjs'
 import { skillClient, currentCatalog, ensureCatalog, lockedTools, watchCatalog } from './skill-catalog.mjs'
 import { filesConfigOf, placeSkillFiles } from './skill-files.mjs'
 import { gateSkillsByMode } from './answer-mode.mjs'
+import { gateSkillsByAgent } from './agent-skills.mjs'
 import { lockTools, unlockSkill } from './skill-unlock.mjs'
 import { recordFact, resolveRootSession, skillLoaded } from './state.mjs'
 
@@ -202,7 +203,7 @@ export function apply(ctx, config = {}) {
         control.signal?.addEventListener('abort', unwatch, { once: true })
       }
       // 不能用技能的回答方式下一个不给（官方 alpha.3 起目录不跟着 skill 工具被收窄而藏掉，见 answer-mode）
-      return gateSkillsByMode(root, providerFor(root, settings), control)
+      return gateSkillsByAgent(root, agent, gateSkillsByMode(root, providerFor(root, settings), control))
     })
     if (root.id === String(agent.session.id)) rootAgents.set(root.id, agent)
   })

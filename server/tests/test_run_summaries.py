@@ -194,3 +194,47 @@ async def test_runs_can_be_narrowed_by_a_module_fact_and_modules_can_mark_unansw
     assert await turns(fact=("analytics", "projects", "anprj_1")) == [1]
     assert await turns(fact=("analytics", "projects", "anprj_9")) == []
     assert await turns(signal="unanswered") == [1]
+
+
+def ui(kind: str, item: str | None = None, turn: int = 3, **data) -> dict:
+    """投影出的界面事件（events_v1._event 的形状）"""
+    return {"type": kind, "run_id": f"run-{turn}", "item_id": item, "data": data}
+
+
+async def test_waiting_on_the_person_is_recorded_on_the_turn(env):
+    """侧栏「等你」：投影出 run.waiting（审批、提问）记在这一轮上；答了、转入稍后再答、这一轮结束都清掉。
+    判断全看投影（同一份官方日志），不另定规则"""
+    sessionmaker, summaries, cid = env
+    feed(summaries, cid, frame("turn/start", {"turn": 3}))
+    summaries.projected(cid, WS, [ui("item.started", "a1"), ui("run.waiting", "a1", reason="approval")])
+    await summaries.drain()
+    assert (await summary(sessionmaker, cid, 3)).waiting == "approval"
+    summaries.projected(cid, WS, [ui("run.waiting", "q1", reason="input")])
+    summaries.projected(cid, WS, [ui("item.completed", "a1")])
+    await summaries.drain()
+    assert (await summary(sessionmaker, cid, 3)).waiting == "input", "还有一个提问没答"
+    summaries.projected(cid, WS, [ui("item.updated", "q1", state="continued")])
+    await summaries.drain()
+    assert (await summary(sessionmaker, cid, 3)).waiting is None, "转入稍后再答，这一轮接着跑了"
+    summaries.projected(cid, WS, [ui("run.waiting", "a2", reason="approval")])
+    feed(summaries, cid, frame("turn/end", {"turn": 3, "reason": {"kind": "aborted"}}, time=END))
+    summaries.projected(cid, WS, [ui("run.cancelled")])
+    await summaries.drain()
+    done = await summary(sessionmaker, cid, 3)
+    assert (done.status, done.waiting) == ("cancelled", None)
+
+
+async def test_waiting_left_over_from_before_a_restart_is_cleared(env):
+    """进程重启后内存里不知道在等什么：之后头一个相关事件（答了审批）照样把库里记着的等待清掉"""
+    sessionmaker, summaries, cid = env
+    feed(summaries, cid, frame("turn/start", {"turn": 3}))
+    summaries.projected(cid, WS, [ui("run.waiting", "a1", reason="approval")])
+    await summaries.drain()
+    async def owner_of(conversation_id):
+        return "alice"
+    restarted = RunSummaries(sessionmaker, owner_of)
+    restarted.projected(cid, WS, [ui("item.completed", "a1")])
+    await restarted.drain()
+    assert (await summary(sessionmaker, cid, 3)).waiting is None
+    restarted.projected(cid, WS, [ui("item.completed", "t9")])
+    assert not restarted._tasks, "知道了没在等，之后不再写"

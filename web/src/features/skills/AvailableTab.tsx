@@ -1,54 +1,60 @@
 /**
- * 「可以用的」：我在对话里能用的全部技能，只读。卡片按来源分组（空间、内置、我的），上面搜索和来源筛选（卡片，
- * 插件页同一套 ui/CapabilityCard）。
+ * 「可以用的」：我在对话里能用的全部技能，只读。卡片按来源分组（空间、内置、我的），上面搜索（卡片，
+ * 插件页同一套 ui/CapabilityCard）。卡片右下角「在对话里用」：进新对话，输入框里已经点名这个技能
+ * （同问数的「去问」，带着 mentions 进 /chat）。原来在右上角、鼠标移上去才出现，2026-12-12 起技能、插件、专家的卡片
+ * 统一成底部一个动作，一直显示。
  */
 import { useMemo, useState } from 'react';
-import { Bolt } from '@openai/apps-sdk-ui/components/Icon';
-import { SegmentedControl } from '@openai/apps-sdk-ui/components/SegmentedControl';
-import type { AvailableSkill, SkillSource } from '../../api/skills';
+import { useNavigate } from 'react-router';
+import { Button } from '@openai/apps-sdk-ui/components/Button';
+import { skillTitle, type AvailableSkill, type SkillSource } from '../../api/skills';
 import { readableError } from '../../api/http';
 import { CapabilityCard, CapabilityGrid, CapabilitySection } from '../../ui/CapabilityCard';
 import { Empty } from '../../ui/Empty';
 import { SearchInput } from '../../ui/SearchInput';
 import { Skeleton } from '../../ui/Skeleton';
 import { Toolbar } from '../admin/AdminPage';
-import { filterByKeyword, SOURCE_TEXT } from './model';
+import type { NewChatState } from '../chat/ChatPage';
+import { skillMark } from './marks';
+import { filterByKeyword, SOURCE_TEXT, versionText } from './model';
 import { useAvailableSkills } from './queries';
 
 /** 分组的先后：企业、空间、内置、我的 */
 const ORDER: readonly SkillSource[] = ['platform', 'workspace', 'bundled', 'personal'];
 
 const metaOf = (skill: AvailableSkill) =>
-  [SOURCE_TEXT[skill.source], skill.version].filter(Boolean).join(' · ');
+  [skill.kindLabel, SOURCE_TEXT[skill.source], versionText(skill.version)].filter(Boolean).join(' · ');
+
+/** 在对话里用：新对话，输入框里点名这个技能 */
+function UseInChat({ name }: { readonly name: string }) {
+  const navigate = useNavigate();
+  const state: NewChatState = { mentions: [{ type: 'skill', id: name, name }] };
+  return (
+    <Button
+      color="secondary"
+      variant="outline"
+      size="sm"
+      aria-label={`在对话里用「${name}」`}
+      onClick={() => navigate('/chat', { state })}
+    >
+      在对话里用
+    </Button>
+  );
+}
 
 export function AvailableTab() {
   const [keyword, setKeyword] = useState('');
-  const [source, setSource] = useState<SkillSource | 'all'>('all');
   const skills = useAvailableSkills();
   const rows = useMemo(() => filterByKeyword(skills.data ?? [], keyword), [skills.data, keyword]);
-  const present = ORDER.filter((item) => (skills.data ?? []).some((skill) => skill.source === item));
-  const groups = present
-    .filter((item) => source === 'all' || source === item)
-    .map((item) => ({ source: item, skills: rows.filter((skill) => skill.source === item) }))
-    .filter((group) => group.skills.length > 0);
+  // 按来源分组（分组标题就是来源），不另设来源筛选：「我的」原来在页签和筛选里各出现一次（2026-12-12 去掉筛选）
+  const groups = ORDER.map((item) => ({
+    source: item,
+    skills: rows.filter((skill) => skill.source === item),
+  })).filter((group) => group.skills.length > 0);
   return (
     <>
       <Toolbar
-        left={
-          <>
-            <SearchInput placeholder="搜索技能名称或说明" value={keyword} onChange={setKeyword} />
-            {present.length > 1 ? (
-              <SegmentedControl<SkillSource | 'all'> aria-label="来源" value={source} onChange={setSource}>
-                <SegmentedControl.Option value="all">全部</SegmentedControl.Option>
-                {present.map((item) => (
-                  <SegmentedControl.Option key={item} value={item}>
-                    {SOURCE_TEXT[item]}
-                  </SegmentedControl.Option>
-                ))}
-              </SegmentedControl>
-            ) : null}
-          </>
-        }
+        left={<SearchInput placeholder="搜索技能名称或说明" value={keyword} onChange={setKeyword} />}
       />
       {skills.isPending ? (
         <Skeleton rows={6} />
@@ -60,15 +66,20 @@ export function AvailableTab() {
         groups.map((group) => (
           <CapabilitySection key={group.source} title={SOURCE_TEXT[group.source]} count={group.skills.length}>
             <CapabilityGrid>
-              {group.skills.map((skill) => (
-                <CapabilityCard
-                  key={`${skill.source}:${skill.name}`}
-                  title={skill.name}
-                  mark={<Bolt />}
-                  meta={metaOf(skill)}
-                  description={skill.description}
-                />
-              ))}
+              {group.skills.map((skill) => {
+                const mark = skillMark(skill.name, skill.source === 'bundled');
+                return (
+                  <CapabilityCard
+                    key={`${skill.source}:${skill.name}`}
+                    title={skillTitle(skill)}
+                    mark={mark.icon}
+                    hue={mark.hue}
+                    meta={metaOf(skill)}
+                    description={skill.description}
+                    actions={<UseInChat name={skill.name} />}
+                  />
+                );
+              })}
             </CapabilityGrid>
           </CapabilitySection>
         ))

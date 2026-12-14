@@ -5,7 +5,13 @@
 import { Badge } from '@openai/apps-sdk-ui/components/Badge';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { useState } from 'react';
-import type { Skill, SkillEnv, SkillManifest, SkillRelease } from '../../../api/skills';
+import {
+  skillTitle,
+  type Skill,
+  type SkillEnv,
+  type SkillManifest,
+  type SkillRelease,
+} from '../../../api/skills';
 import { readableError } from '../../../api/http';
 import { formatDateTime } from '../../../utils/format';
 import { DescriptionList } from '../../../ui/DescriptionList';
@@ -16,6 +22,7 @@ import { Tabs } from '../../../ui/Tabs';
 import { useIsWorkspaceAdmin } from '../../auth/queries';
 import { useMembers } from '../queries';
 import { EnvDialog } from './EnvDialog';
+import { KindPreview } from './KindPreview';
 import { UsersDialog } from '../grants/UsersSelect';
 import { useGrantsList, usersOf, usersText, useUsersAction } from '../grants/users';
 import { useSkillActions, useSkillDetail } from './queries';
@@ -136,13 +143,14 @@ function Overview({
       />
       {editingUsers ? (
         <UsersDialog
-          title={`「${skill.name}」给谁用`}
+          title={`「${skillTitle(skill)}」给谁用`}
           initial={users}
           pending={saveUsers.pending}
           onSave={(subjects) => saveUsers.run({ resource: `skill:${skill.id}`, subjects })}
           onClose={() => setEditingUsers(false)}
         />
       ) : null}
+      <KindPreview manifest={manifest} />
       {manifest ? (
         <Manifest manifest={manifest} env={{ filled: skill.envFilled, onEdit: () => setEditingEnv(true) }} />
       ) : null}
@@ -200,7 +208,7 @@ export function SkillDetail({
   const data = detail.data;
   const overview = data ? <Overview skill={data.skill} releases={data.releases} /> : null;
   return (
-    <Sheet title={data?.skill.name ?? '技能详情'} width={960} onClose={onClose}>
+    <Sheet title={data ? skillTitle(data.skill) : '技能详情'} width={960} onClose={onClose}>
       {detail.isPending ? <Skeleton rows={6} /> : null}
       {detail.isError ? (
         <p className="kw-secondary-text" role="alert">

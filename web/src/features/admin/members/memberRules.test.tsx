@@ -58,7 +58,9 @@ describe('成员规则', () => {
     renderWithApp(<MembersPage />);
     const row = (await screen.findByText('孙七')).closest('tr') as HTMLElement;
     expect(within(row).getByText('按成员规则加入')).toBeInTheDocument();
-    expect(within(row).getByRole('button', { name: '移出' })).toBeDisabled();
+    await userEvent.click(within(row).getByRole('button', { name: '更多操作：孙七' }));
+    expect(await screen.findByRole('menuitem', { name: '移出空间' })).toHaveAttribute('data-disabled');
+    await userEvent.keyboard('{Escape}');
     expect(screen.queryByText('没有取到邮箱')).not.toBeInTheDocument();
   });
 

@@ -8,7 +8,7 @@ import { useQueries, useQuery } from '@tanstack/react-query';
 import { listKnowledgeBases } from '../../../api/knowledge';
 import { listServers } from '../../../api/mcp';
 import { listWorkspacePlugins, listWorkspaceUploads } from '../../../api/plugins';
-import { listSkills } from '../../../api/skills';
+import { listSkills, skillTitle } from '../../../api/skills';
 import { RESOURCE_TYPES } from '../../../api/workspace';
 import { slotItems, type GrantTreeNode } from '../../../slots/registry';
 import { currentWorkspaceId } from '../../../stores/workspace';
@@ -90,10 +90,14 @@ export function useDirectory(): Directory {
       resources[`knowledge_base:${s.sourceId}.*`] = `${s.sourceName} · 全部知识库`;
       for (const b of s.bases) resources[`knowledge_base:${b.id}`] = `${s.sourceName} · ${b.name}`;
     }
-    for (const s of skills.data ?? []) resources[`skill:${s.id}`] = s.name;
+    // 带类型的技能写它的名字并标类型（例如「合同初审（SOP）」），和别的技能一样授权
+    for (const s of skills.data ?? [])
+      resources[`skill:${s.id}`] = s.kindLabel ? `${skillTitle(s)}（${s.kindLabel}）` : s.name;
     for (const p of builtins.data ?? []) resources[`plugin:${p.key}`] = `${p.name}（预置）`;
     for (const p of plugins.data?.plugins ?? []) resources[`plugin:${p.id}`] = pluginTitle(p, p.ui[0]?.title);
-    for (const s of upper.data ?? []) resources[s.resource] = `${s.name}（${SOURCE_TEXT[s.source]}）`;
+    for (const s of upper.data ?? [])
+      resources[s.resource] =
+        `${s.title || s.name}（${[s.kindLabel, SOURCE_TEXT[s.source]].filter(Boolean).join('，')}）`;
     for (const s of enterpriseMcp.data ?? []) resources[s.resource] = `${s.title}（企业，全部工具）`;
     // MCP 工具：按服务授权（前缀通配，覆盖它以后新增的工具）排在前面，再列单个工具
     for (const server of mcpServers.data ?? []) {

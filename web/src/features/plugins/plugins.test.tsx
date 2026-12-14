@@ -3,6 +3,7 @@
  * 「我的插件」管理自己装的（上传、扩展的创建与修改、提交到空间；个人插件只给本机对话用，只在桌面端给上传）；带界面的
  * 「打开」先建对话、预热，再进去打开；个人设置的旧地址跳过来。
  */
+import { hueOf } from '../../ui/identity';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import { useLocation } from 'react-router';
@@ -100,7 +101,7 @@ function ChatProbe() {
 }
 
 describe('插件页「可以用的」', () => {
-  it('空间提供的、我的分两组；全员启用的不能关，可选的自己开关', async () => {
+  it('空间提供的、我的分两组；管理员开着的不放开关、写「管理员已开启」，可选的自己开关', async () => {
     const calls = api(
       { plugins: [MINE, SHARED] },
       [
@@ -116,21 +117,29 @@ describe('插件页「可以用的」', () => {
         .getAllByRole('article')
         .map((item) => item.getAttribute('aria-label')),
     ).toEqual(['长任务目标', '规划模式', '报销预审']);
+    // 和技能页一样：首字方块按名字取识别色
+    const mark = within(space).getByRole('article', { name: '报销预审' }).querySelector('.kw-cap-card-mark');
+    expect(mark).toHaveClass('kw-id-mark', `is-${hueOf('报销预审')}`);
+    expect(mark).toHaveTextContent('报');
     expect(
       within(screen.getByRole('region', { name: '我的' })).getByRole('article', { name: '报销登记' }),
     ).toHaveTextContent('我的 · 有界面 · v1.2.0');
-    const locked = within(await card('长任务目标')).getByRole('switch');
-    expect(locked).toBeChecked();
-    expect(locked).toBeDisabled();
-    expect(await card('长任务目标')).toHaveTextContent('全员启用');
-    expect(within(await card('报销预审')).getByRole('switch')).toBeDisabled();
+    // 灰掉的开关看着像关了：管理员定了的不放开关，左下角写明（2026-12-12 设计稿）
+    const locked = await card('长任务目标');
+    expect(within(locked).queryByRole('switch')).not.toBeInTheDocument();
+    expect(locked.querySelector('.kw-cap-card-lock')).toHaveTextContent('管理员已开启');
+    expect(within(await card('报销预审')).queryByRole('switch')).not.toBeInTheDocument();
+    expect(await card('报销预审')).toHaveTextContent('管理员已开启');
+    // 没有界面的，底部一个「查看」打开详情
+    await userEvent.click(within(locked).getByRole('button', { name: '查看「长任务目标」' }));
+    expect(await screen.findByRole('dialog', { name: '长任务目标' })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
     const optional = within(await card('规划模式')).getByRole('switch');
     await userEvent.click(optional);
     await waitFor(() => expect(calls.find('PUT', `${B}/me/plugins/plan`)).toHaveLength(1));
     expect(calls.find('PUT', `${B}/me/plugins/plan`)[0]?.body).toEqual({ enabled: true });
-    // 筛「我的」只剩自己装的
-    await userEvent.click(screen.getByRole('radio', { name: '我的' }));
-    expect(screen.queryByRole('region', { name: '空间提供的' })).not.toBeInTheDocument();
+    // 分组就是来源，不另设「全部 / 空间 / 我的」筛选（「我的」和页签重复）
+    expect(screen.queryByRole('radio', { name: '我的' })).not.toBeInTheDocument();
   });
 
   it('带界面的「打开」：先建一段对话、预热，再进去带上要打开的界面', async () => {
@@ -272,15 +281,15 @@ describe('插件页「我的插件」', () => {
     });
     renderWithApp(<PluginsPage />, { route: '/plugins' });
     const checking = await card('审批台');
-    expect(checking).toHaveTextContent('可用 · 新版本试装中…');
+    expect(checking).toHaveTextContent('已开启 · 新版本试装中…');
     expect(within(checking).getByRole('switch')).toBeEnabled();
     const failed = await card('合同提醒');
-    expect(failed).toHaveTextContent('可用 · 新版本没通过');
+    expect(failed).toHaveTextContent('已开启 · 新版本没通过');
     expect(failed).toHaveTextContent('新版本 v2.0.0没通过试装，还在用原来那一版：激活失败');
     expect(within(failed).getByRole('button', { name: '打开' })).toBeInTheDocument();
   });
 
-  it('空间插件还在试装的开关不能动、卡片里写明；没开试装时详情写明没在服务端试装', async () => {
+  it('空间插件还在试装的不放开关、卡片里写明；没开试装时详情写明没在服务端试装', async () => {
     api({
       plugins: [
         { ...DESK, title: '考勤', status: 'checking' },
@@ -290,7 +299,7 @@ describe('插件页「我的插件」', () => {
     });
     renderWithApp(<PluginsPage />, { route: '/plugins' });
     const checking = await card('考勤');
-    expect(within(checking).getByRole('switch')).toBeDisabled();
+    expect(within(checking).queryByRole('switch')).not.toBeInTheDocument();
     expect(checking).toHaveTextContent(/正在试装/);
     await userEvent.click(within(await card('offline')).getByRole('button', { name: 'offline' }));
     const sheet = await screen.findByRole('dialog', { name: 'offline' });

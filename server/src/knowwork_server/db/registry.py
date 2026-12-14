@@ -57,6 +57,7 @@ RLS_TABLES = (
     "run_event",
     "answer_feedback",
     "run_summary",
+    "conversation_read",
     "model_provider",
     "model",
     "usage_record",

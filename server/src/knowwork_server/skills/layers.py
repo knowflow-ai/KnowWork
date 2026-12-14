@@ -25,6 +25,7 @@ from ..access.vocab import InvalidInput
 from ..access.workspaces import PLATFORM_WORKSPACE_ID
 from .bundled import BundledSkills
 from .errors import PackageInvalid, SkillForbidden
+from .kinds import KindDisplay, SkillKinds
 from .models import Skill, SkillWorkspaceSetting
 from .service import EVERYONE, AccessChecker
 from .views import Actor
@@ -109,21 +110,25 @@ class UpperSkill:
     version: str
     off: bool
     narrowed: bool
+    display: KindDisplay | None = None  # 扩展登记的、带类型名的技能：类型名与显示名（kinds.py），列表里标出来
 
     @property
     def resource(self) -> str:
         return resource_of(self.key)
 
     def to_json(self) -> dict[str, Any]:
-        return {"key": self.key, "name": self.name, "description": self.description, "source": self.source,
-                "version": self.version, "off": self.off, "narrowed": self.narrowed, "resource": self.resource}
+        raw = {"key": self.key, "name": self.name, "description": self.description, "source": self.source,
+               "version": self.version, "off": self.off, "narrowed": self.narrowed, "resource": self.resource}
+        return {**raw, **self.display.to_json()} if self.display else raw
 
 
 class UpperSkills:
-    def __init__(self, sessionmaker: async_sessionmaker, access: AccessChecker, bundled: BundledSkills) -> None:
+    def __init__(self, sessionmaker: async_sessionmaker, access: AccessChecker, bundled: BundledSkills, *,
+                 kinds: SkillKinds | None = None) -> None:
         self._sessionmaker = sessionmaker
         self._access = access
         self._bundled = bundled
+        self._kinds = kinds if kinds is not None else SkillKinds()
 
     def _admin(self, actor: Actor) -> None:
         if not self._access.check(actor.user_id, actor.workspace_id, "workspace", "use") or \
@@ -141,13 +146,14 @@ class UpperSkills:
         self._admin(actor)
         settings = await settings_of(self._sessionmaker, actor.workspace_id)
 
-        def upper(key: str, name: str, description: str, source: str, version: str) -> UpperSkill:
+        def upper(key: str, name: str, description: str, source: str, version: str,
+                  display: KindDisplay | None = None) -> UpperSkill:
             setting = settings.get(key, DEFAULT)
             return UpperSkill(key=key, name=name, description=description, source=source, version=version,
-                              off=setting.off, narrowed=setting.narrowed)
+                              off=setting.off, narrowed=setting.narrowed, display=display)
 
         platform = [upper(f"{PLATFORM}{row.id}", row.name, published_description(row), "platform",
-                          row.published_version or "")
+                          row.published_version or "", self._kinds.display(row.published_manifest))
                     for row in await platform_rows(self._sessionmaker, actor.workspace_id)]
         taken = {skill.name for skill in platform}
         bundled = [upper(f"{BUNDLED}{skill.name}", skill.name, skill.description, "bundled", "")

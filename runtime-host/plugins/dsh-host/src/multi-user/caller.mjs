@@ -32,6 +32,15 @@ export function runAsCallerOf(agent, fn) {
   return caller === undefined ? fn() : store.run(caller, fn)
 }
 
+/**
+ * 以某个属主为调用者跑 fn：业务服务替人管理属主级资源时用（schedule-admin.mjs 的定时任务管理接口），
+ * 适配层的归属规则照常生效。没有发起它的对话，sessionId 为空串。
+ * @param {Owner} owner
+ */
+export function runAsOwner(owner, fn) {
+  return store.run({ sessionId: '', owner }, fn)
+}
+
 /** @returns {Caller | undefined} 正在执行的工具的调用者；不在工具执行里（宿主内部的定时器等）是 undefined */
 export function currentCaller() {
   return store.getStore()

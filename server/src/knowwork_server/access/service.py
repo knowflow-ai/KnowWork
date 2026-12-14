@@ -16,6 +16,7 @@ from .core import Tx, notify_policy_change
 from .enterprise import ACTIVE as ORG_ACTIVE
 from .enterprise import EnterpriseMixin
 from .errors import AccessDenied, NotFound
+from .explain import ExplainMixin
 from .models import Department, OrgDepartment, UserGroup
 from .rules import RuleChange
 from .vocab import Action, InvalidInput, Resource, Subject, grantable, parse_action
@@ -34,7 +35,7 @@ MAX_GRANTS = 2000  # 一次最多授这么多条（对象数 × 资源数）
 SHARE_ACTIONS = (Action.USE, Action.EDIT)  # 所有者分享只能给这两档：「管理」（再分享、删除）留给所有者与空间管理员
 
 
-class AccessService(EnterpriseMixin):
+class AccessService(ExplainMixin, EnterpriseMixin):
     async def grant(self, actor_id: str, workspace_id: str, subject: str, resource: str, action: str) -> GrantView:
         """授权。同一主体对同一资源只保留一档动作，再次授权即改档。"""
         return (await self.grant_many(actor_id, workspace_id, (subject,), (resource,), action))[0]

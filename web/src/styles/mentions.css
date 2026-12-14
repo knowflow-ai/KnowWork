@@ -226,9 +226,18 @@
 
 .kw-goal-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 8px;
+  gap: 4px 8px;
   font-size: var(--font-text-sm-size);
+}
+
+/* 窄的地方（工作台的试运行面板）宁可换行也不把字挤成竖排 */
+.kw-goal-title,
+.kw-goal-status,
+.kw-goal-progress {
+  flex: none;
+  white-space: nowrap;
 }
 
 .kw-goal-title {
@@ -262,6 +271,18 @@
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
   font-size: var(--font-text-sm-size);
+}
+
+/* 原地编辑目标：多行文字框，下面右对齐「取消」「保存」 */
+.kw-goal-edit {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.kw-goal-edit > .kw-goal-actions {
+  justify-content: flex-end;
 }
 
 .kw-goal-reason {

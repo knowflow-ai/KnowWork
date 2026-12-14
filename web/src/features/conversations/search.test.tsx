@@ -29,6 +29,10 @@ const item = (id: string, title: string, daysAgo: number) => ({
   preset: '',
   createdAt: null,
   updatedAt: at(daysAgo),
+  running: false,
+  waiting: null,
+  unread: false,
+  failed: false,
 });
 
 function api() {

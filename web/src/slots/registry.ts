@@ -12,7 +12,7 @@
  * 加载失败的菜单。扩展的页面（路由）在建路由表时还不知道启用了哪些，照样挂着，打开时没启用就跳回首页。
  * 还不知道启用了哪些（单独渲染组件的测试、服务端没给）时全部显示。
  */
-import { createElement, type ComponentType, type ReactNode } from 'react';
+import { createElement, type ComponentType, type ReactNode, type SVGProps } from 'react';
 import { Navigate, type RouteObject } from 'react-router';
 import { install } from '@knowwork/extensions';
 import type { PreviewFile } from '../features/preview/FilePreview';
@@ -22,7 +22,7 @@ import type { Mention } from '../api/mentions';
 import type { ConversationSource, ServerFileEditing } from '../features/chat/sources';
 
 export interface AdminNavEntry {
-  /** 插进哪个分组（管理后台侧栏的分组名，如「能力接入」）；没有这个分组就新起一组，排在系统设置之前 */
+  /** 插进哪个分组（管理后台侧栏的分组名，如「智能体与能力」）；没有这个分组就新起一组，排在系统设置之前 */
   readonly group: string;
   readonly item: NavItem;
   /** 组内位置：插在第几项之前，不给就放在组尾 */
@@ -104,7 +104,7 @@ export interface CardDrillItem {
   }>;
 }
 
-/** 输入框左上角回答方式后面的一小段（例如问数的范围条「问数范围：销售库 · 第 3 版」）。conversationId 没有时是新对话；
+/** 输入框外左上角的一小段（例如问数的范围条「问数范围：销售库 · 第 3 版」）。conversationId 没有时是新对话；
  * running 是这一轮在不在跑（一轮开始、结束时组件可以重取自己的状态，例如 @ 改了范围）。组件自己按回答方式决定显示不显示，
  * 自己调扩展的接口。嵌在别的页面里、固定了回答方式的输入框不显示这一行。 */
 /**
@@ -150,6 +150,15 @@ export interface ChatScopeItem {
  * 新对话页能选（选了按智能体答、建对话时带上），已有的预设对话固定显示它。预设由宿主的环境层登记，扩展在这里给它起名；
  * 没登记的预设不出现在下拉里
  */
+/**
+ * 扩展登记的回答方式在输入框下拉里用的图标（按回答方式的 id，服务端经扩展合同登记的那一种）。不登记就用一个通用的对话图标；
+ * 原来一律用插件图标，和插件撞（问数看着像插件）
+ */
+export interface AnswerModeIconItem {
+  readonly id: string;
+  readonly Icon: ComponentType<SVGProps<SVGSVGElement>>;
+}
+
 export interface ChatPresetItem {
   readonly key: string;
   readonly label: string;
@@ -164,10 +173,29 @@ export interface ChatPresetItem {
   readonly available?: (server: boolean) => Promise<boolean>;
 }
 
-/** 技能页「我的技能」卡片上扩展加的操作 */
+/**
+ * 扩展登记的技能类型的预览（例如照它的结构化定义画出来），按清单里的类型（kind）认：审核抽屉里放在正文对比上面，
+ * 技能详情里放在清单上面。没登记的类型照普通技能显示。
+ */
+export interface KindPreview {
+  readonly kind: string;
+  readonly Component: ComponentType<{
+    /** 这份清单（提交的、技能当前的）冻结的类型定义 */
+    readonly definition: Readonly<Record<string, unknown>>;
+    /** 审核更新时空间里已有那份的类型定义（用来对比）；别的地方是 null */
+    readonly before: Readonly<Record<string, unknown>> | null;
+  }>;
+}
+
+/** 「我的技能」下面扩展加的一块 */
+export interface MySkillsExtra {
+  readonly Component: ComponentType<{ readonly keyword: string }>;
+}
+
+/** 技能卡片、技能行上扩展加的操作：kind 是扩展登记的技能类型（普通技能没有），扩展按它决定给不给 */
 export interface SkillItemAction {
   readonly Component: ComponentType<{
-    readonly skill: { readonly id: string; readonly name: string };
+    readonly skill: { readonly id: string; readonly name: string; readonly kind?: string };
   }>;
 }
 
@@ -176,6 +204,37 @@ export interface PluginItemAction {
   readonly Component: ComponentType<{
     readonly plugin: { readonly id: string; readonly name: string; readonly title: string };
   }>;
+}
+
+/**
+ * 任何对话顶上由扩展画的一条（例如扩展的运行状态，点开看进度）：组件自己判断这段对话归不归它管（调扩展自己的接口），
+ * 不管就什么都不画。running 是这一轮在不在跑：跑着时扩展可以勤一点刷新，空闲时不必轮询。新对话页不画。
+ * 画在这段对话的文件链接范围里：组件里用 useFileOpener()（features/chat/components/fileLinkContext）点开这段对话的文件，
+ * 和回答里的文件链接在同一个预览里打开。
+ */
+/**
+ * 对话右边那栏里扩展画的一种视图（例如一次运行的进度面板）：和文件、插件界面排在同一条标签上，窗口窄了改在抽屉里。
+ * 扩展的组件里用 useFileOpener()?.openPane?.({ pane: key, id, title }) 打开；Component 画内容（铺满、自己滚），
+ * Actions 画标签条右端的操作。记着的标签对不上已登记的视图（扩展卸了）就不显示。
+ */
+export interface ChatPaneItem {
+  readonly key: string;
+  readonly Icon: ComponentType<SVGProps<SVGSVGElement>>;
+  readonly Component: ComponentType<{ readonly conversationId: string; readonly id: string }>;
+  readonly Actions?: ComponentType<{ readonly conversationId: string; readonly id: string }>;
+}
+
+export interface ChatTopItem {
+  readonly Component: ComponentType<{ readonly conversationId: string; readonly running: boolean }>;
+}
+
+/**
+ * 扩展在这段对话里自己管进度（例如它用长任务目标在后台防半路停下、进度在 chat.top 里写）时，不显示长任务目标的面板，
+ * 目标照常在后台续跑。是个钩子（照 OverviewTodoSource.useTodos，登记表启动时就定了，每次渲染调的个数和顺序都一样），
+ * 扩展在里面自己判断这段对话归不归它管；有一个说 true 就不显示。
+ */
+export interface GoalPanelOwner {
+  readonly useOwns: (conversationId: string) => boolean;
 }
 
 export interface ComposerTopItem {
@@ -227,6 +286,31 @@ export interface ToolNotice {
   readonly changedSkills?: boolean;
 }
 
+/** 管理后台总览「需要处理」里的一项（数量为 0 的不显示）：几条什么事、一句细分、去哪处理 */
+export interface OverviewTodo {
+  readonly key: string;
+  readonly count: number;
+  /** 接在数字后面，例如「条知识缺口待处理」 */
+  readonly label: string;
+  readonly sub?: string;
+  readonly to: string;
+  /** 链接上的字，例如「去处理」 */
+  readonly go: string;
+}
+
+/** 总览的待办来源：页面每次渲染都调 useTodos（照 SidebarGroupsItem.useGrouped，是个钩子，扩展在里面自己取数） */
+export interface OverviewTodoSource {
+  readonly useTodos: () => readonly OverviewTodo[];
+}
+
+/**
+ * 审计页给扩展的动作配一句话：键是服务端路由用 audited() 声明的动作名（例如 library.check_now），值是句子模板，
+ * {o} 换成对象（有名字写名字，没有写编号），{c} 换成所在的对话；模板里没写 {o} 的，对象接在句末
+ */
+export interface AuditSentences {
+  readonly sentences: Readonly<Record<string, string>>;
+}
+
 export interface ExtensionSlots {
   /** 使用端侧栏「新对话」下面的入口（例如知识库），按注册顺序排 */
   'app.nav': NavItem;
@@ -234,6 +318,10 @@ export interface ExtensionSlots {
   'app.sidebar.groups': SidebarGroupsItem;
   /** 管理后台侧栏的菜单项 */
   'admin.nav': AdminNavEntry;
+  /** 审计页里扩展动作的句子（见 AuditSentences） */
+  'audit.sentences': AuditSentences;
+  /** 管理后台总览「需要处理」里扩展自己的待办（例如知识缺口），排在内置的后面 */
+  'admin.overview.todo': OverviewTodoSource;
   /** 管理后台「系统」分组的菜单项（只有系统管理员看得到，例如空间管理），排在「模型」后面 */
   'system.nav': NavItem;
   /** 管理后台的页面，path 相对 /admin */
@@ -253,6 +341,12 @@ export interface ExtensionSlots {
   'skills.actions': PanelItem;
   /** 技能页「我的技能」每张卡片上的操作（例如扩展的「修改」） */
   'skills.item.actions': SkillItemAction;
+  /** 管理后台「技能」表每一行上的操作（例如扩展登记的那种技能的编辑页入口），排在「详情」前面 */
+  'admin.skills.item.actions': SkillItemAction;
+  /** 审核抽屉、技能详情里，扩展登记的技能类型的预览（按类型认） */
+  'skills.kind.preview': KindPreview;
+  /** 「我的技能」下面扩展加的一块（例如扩展那种技能还没发布的草稿）；keyword 是搜索框里的字 */
+  'skills.mine.extra': MySkillsExtra;
   /** 管理后台「模型」页的标签页（例如扩展自己的服务配置），排在内置标签页之后 */
   'admin.models.tabs': TabItem;
   /** 管理后台「用量」页的标签页（例如额度），排在「统计」之后；没注册时用量页没有标签栏 */
@@ -271,7 +365,7 @@ export interface ExtensionSlots {
   'chat.card.drill': CardDrillItem;
   /** 扩展提供的工具在执行过程里的显示名；没注册的照原名显示 */
   'chat.tools': ToolPresentation;
-  /** 输入框左上角回答方式后面的一小段；没注册时只有回答方式 */
+  /** 输入框外左上角的一小段；没注册时这一行不显示（回答方式在输入框底行） */
   'chat.composer.top': ComposerTopItem;
   /** 对话的数据来源（features/chat/sources.ts）：同一个对话页按来源换数据，例如在用户自己电脑上跑的会话 */
   'chat.sources': ConversationSource;
@@ -283,6 +377,14 @@ export interface ExtensionSlots {
   'chat.scope': ChatScopeItem;
   /** 会话预设的名字（按预设键，例如造插件的创造模式）；没登记的预设不标 */
   'chat.presets': ChatPresetItem;
+  /** 扩展登记的回答方式的图标（按回答方式 id）；没登记的用通用的对话图标 */
+  'chat.answerModes': AnswerModeIconItem;
+  /** 任何对话顶上的一条（例如扩展的运行状态）；没注册时没有 */
+  'chat.top': ChatTopItem;
+  /** 扩展接管这段对话的进度显示时，输入框上方不显示长任务目标的面板；没注册时照常显示 */
+  'chat.goal': GoalPanelOwner;
+  /** 对话右边那栏里扩展的视图（例如运行进度）；没注册时没有 */
+  'chat.pane': ChatPaneItem;
   /** 在用户设备上执行的对话在哪台设备上（别处只读时的提示用）；没注册时提示写「创建它的电脑」 */
   'chat.place': ChatPlaceItem;
   /** 技能页「企业」页签里系统管理员看到的内容（管理企业技能本身，连同本空间的设置）；没注册时只有本空间的设置 */

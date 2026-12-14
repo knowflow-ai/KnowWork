@@ -95,6 +95,8 @@ class CatalogEntry:
     resources: bool = False
     # 带脚本：宿主加载时在正文末尾追加「脚本的环境」一段（同上 §4.3）
     scripts: bool = False
+    kind: str | None = None  # 扩展登记的技能类型（kinds.py），不给宿主
+    kind_definition: dict[str, Any] | None = None  # 发布版本冻结的类型定义，不给宿主
 
     def to_host(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "version": self.version,
@@ -115,6 +117,8 @@ class AvailableSkill:
     source: str  # platform | workspace | personal | bundled
     version: str
     user_invocable: bool
+    kind: str | None = None  # 扩展登记的技能类型；不进 to_json，接口按它另带类型名与显示名（kinds.py）
+    kind_definition: dict[str, Any] | None = None
 
     def to_json(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "source": self.source,
@@ -191,7 +195,8 @@ def catalog_entry(row: Skill, *, proxied: bool = False) -> CatalogEntry:
         env=tuple(name for name, _, _ in rules), env_rules=rules,
         env_fallback=any((inject == INJECT_ENV or not proxied) and name in filled for name, inject, _ in rules),
         env_proxied=proxied and any(inject != INJECT_ENV and name in filled for name, inject, _ in rules),
-        resources=resources, scripts=scripts)
+        resources=resources, scripts=scripts,
+        kind=manifest.get("kind"), kind_definition=manifest.get("kindDefinition"))
 
 
 @dataclass(frozen=True)

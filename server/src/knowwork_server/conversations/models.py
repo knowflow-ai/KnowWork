@@ -77,6 +77,24 @@ class RunSummary(Base):
     ended_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     tools: Mapped[list] = mapped_column(JSONB, default=list)  # 这一轮调过的工具名，按第一次调用的先后
     facts: Mapped[dict] = mapped_column(JSONB, default=dict)
+    # 这一轮停下来在等人：approval（审批）| input（提问）；不在等为空。侧栏「等你」读它（summaries.RunSummaries.projected 写）
+    waiting: Mapped[str | None] = mapped_column(String(16), nullable=True)
+
+
+class ConversationRead(Base):
+    """一段对话看到了哪一轮（侧栏的「没看过」，2026-12-11 起）：最近结束的一轮比 read_turn 新，或手动标了未读，就是没看过。
+    照官方会话状态（dsh-client-ui-session-status）的已读记录：一轮结束（答完、失败、取消）就算有新的，打开对话看到了算已读，
+    行菜单里能手动标未读。官方存在宿主内存里、重启就丢；这里存库，网页、桌面端、手机看到的是同一份。
+    对话只归一个人，按对话一行；没有这一行按什么都没看过算（迁移给已有的对话补了一行，当时的都算看过）。"""
+
+    __tablename__ = "conversation_read"
+
+    conversation_id: Mapped[str] = mapped_column(ForeignKey("conversation.id", ondelete="CASCADE"), primary_key=True)
+    workspace_id: Mapped[str] = mapped_column(String(64), index=True)
+    read_turn: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    marked_unread: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
 
 
 class AnswerFeedback(Base):

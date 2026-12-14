@@ -1,7 +1,11 @@
-/** 侧栏里的一条会话：点击进入；悬停出现「更多」，可改名、删除（删除需确认）。照 ChatGPT 只写标题、不带图标。 */
+/**
+ * 侧栏里的一条会话：点击进入；悬停出现「更多」，可标已读或未读、改名、删除（删除需确认）。照 ChatGPT 只写标题、不带图标。
+ * 标题后面是会话状态（2026-12-11 设计稿，数据见服务端 conversations/states.py）：在跑转圈，停下来等人写「待确认」「待回答」，
+ * 有没看过的回答标题加粗、后面一个点，最近一轮失败了是红点。
+ */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { DotsHorizontal, EditPencil, Trash } from '@openai/apps-sdk-ui/components/Icon';
+import { CheckCircle, DotsHorizontal, EditPencil, Mail, Trash } from '@openai/apps-sdk-ui/components/Icon';
 import { Input } from '@openai/apps-sdk-ui/components/Input';
 import { Menu } from '@openai/apps-sdk-ui/components/Menu';
 import { NavLink, useMatch, useNavigate } from 'react-router';
@@ -17,9 +21,30 @@ import { confirm } from '../../ui/confirmStore';
 import { Dialog, DialogActions } from '../../ui/Dialog';
 import { Field } from '../../ui/Field';
 import { toast } from '../../ui/toastStore';
-import { useDeleteConversation, useRenameConversation } from './queries';
+import { useDeleteConversation, useMarkConversation, useRenameConversation } from './queries';
 
-const linkClass = ({ isActive }: { isActive: boolean }) => `kw-sidebar-link${isActive ? ' is-active' : ''}`;
+const linkClass =
+  (unread: boolean) =>
+  ({ isActive }: { isActive: boolean }) =>
+    `kw-sidebar-link${isActive ? ' is-active' : ''}${unread ? ' is-unread' : ''}`;
+
+const WAITING_TEXT = { approval: '待确认', input: '待回答' } as const;
+
+/** 标题后面的状态：等人优先于在跑，失败优先于没看过 */
+function StatusMark({ item }: { readonly item: ConversationSummary }) {
+  if (item.waiting) return <span className="kw-conversation-waiting">{WAITING_TEXT[item.waiting]}</span>;
+  if (item.running) {
+    return (
+      <svg className="kw-conversation-spinner" viewBox="0 0 24 24" role="img" aria-label="正在运行">
+        <circle cx="12" cy="12" r="9" />
+        <path d="M12 3a9 9 0 0 1 9 9" />
+      </svg>
+    );
+  }
+  if (item.failed) return <span className="kw-conversation-dot is-failed" role="img" aria-label="执行出错" />;
+  if (item.unread) return <span className="kw-conversation-dot" role="img" aria-label="有新结果" />;
+  return null;
+}
 
 function RenameDialog({
   item,
@@ -86,6 +111,7 @@ export function ConversationItem({
 }) {
   const navigate = useNavigate();
   const remove = useDeleteConversation();
+  const mark = useMarkConversation();
   const [renaming, setRenaming] = useState(false);
   const to = `/chat/${encodeURIComponent(item.id)}`;
   const isCurrent = useMatch(to) !== null;
@@ -107,14 +133,15 @@ export function ConversationItem({
     }
   };
 
-  const mark =
+  const sourceMark =
     SOURCES[item.source] ??
     (item.preset ? slotItems('chat.presets').find((preset) => preset.key === item.preset)?.label : undefined);
   return (
     <div className="kw-conversation-item">
-      <NavLink to={to} className={linkClass} title={title}>
+      <NavLink to={to} className={linkClass(item.unread)} title={title}>
         <span className="kw-ellipsis">{title}</span>
-        {showSource && mark ? <span className="kw-conversation-source">{mark}</span> : null}
+        {showSource && sourceMark ? <span className="kw-conversation-source">{sourceMark}</span> : null}
+        <StatusMark item={item} />
       </NavLink>
       <Menu>
         <Menu.Trigger>
@@ -130,6 +157,10 @@ export function ConversationItem({
           </Button>
         </Menu.Trigger>
         <Menu.Content align="start" minWidth={160}>
+          <Menu.Item onSelect={() => mark.mutate({ id: item.id, unread: !item.unread })}>
+            {item.unread ? <CheckCircle /> : <Mail />}
+            {item.unread ? '标为已读' : '标为未读'}
+          </Menu.Item>
           <Menu.Item onSelect={() => setRenaming(true)}>
             <EditPencil />
             重命名

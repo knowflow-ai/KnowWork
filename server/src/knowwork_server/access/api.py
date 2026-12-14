@@ -296,6 +296,35 @@ def _grants(router: APIRouter, service: AccessService, Who) -> None:
         grants = await _call(service.list_grants(who.user_id, workspace_id, subject=subject, resource=resource))
         return [asdict(g) for g in grants]
 
+    @router.get("/grants/explain")
+    async def explain(workspace_id: IdPath, who: Who, user: Annotated[str, Query(max_length=64)],
+                      resource: Annotated[str, Query(max_length=120)]):
+        """查某人对某个资源的权限
+
+        给资源授权页的「查权限」：这个人有的最高一档（use、edit、owner，没有为空）和全部原因：授给了谁（本人、部门、
+        用户组、角色）、授在什么上（这个资源、通配、上级目录 via）、是不是空间角色自带的默认权限（default）。
+        系统管理员什么都能做（system_admin）。只给空间所有者和管理员；问的人要是本空间成员。"""
+        result = await _call(service.explain(who.user_id, workspace_id, user, resource))
+        return {"level": result.level, "system_admin": result.system_admin,
+                "reasons": [asdict(reason) for reason in result.reasons]}
+
+    @router.get("/grants/holders")
+    async def holders(workspace_id: IdPath, who: Who, resource: Annotated[str, Query(max_length=120)]):
+        """列出谁能访问某个资源
+
+        给资源授权页的「按资源」：覆盖这个资源的全部授权（含通配、上级目录上的和空间角色的默认权限），原因的写法同查权限。"""
+        reasons = await _call(service.holders(who.user_id, workspace_id, resource))
+        return {"holders": [asdict(reason) for reason in reasons]}
+
+    @router.get("/grants/access")
+    async def access_of(workspace_id: IdPath, who: Who, user: Annotated[str, Query(max_length=64)]):
+        """列出某人能访问的资源
+
+        给资源授权页的「按人」：他所属的主体（本人、部门、用户组、角色）上的全部授权，含空间角色的默认权限
+        （资源 workspace 是管理这个空间）；授在目录上的不展开成里面的库。"""
+        reasons = await _call(service.access_of(who.user_id, workspace_id, user))
+        return {"access": [asdict(reason) for reason in reasons]}
+
     @router.post("/grants", status_code=201)
     async def grant(workspace_id: IdPath, body: GrantBody, who: Who):
         """授权"""

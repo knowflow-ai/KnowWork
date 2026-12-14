@@ -303,14 +303,14 @@ export const SERVER_SOURCE: ConversationSource = {
   },
 };
 
-export const ELSEWHERE = '这段对话在创建它的电脑上执行，请到那台电脑上继续';
+export const ELSEWHERE = '这段对话在创建它的电脑上执行，这里只能看';
 const refuse = async (): Promise<never> => {
   throw new Error(ELSEWHERE);
 };
 
 /** 别处只读时的提示：说得出在哪台设备上（扩展登记的 chat.place）就写出来，说不出来照旧 */
 export function elsewhere(device: string | null): string {
-  return device ? `这段对话在「${device}」上执行，请到那台电脑上继续` : ELSEWHERE;
+  return device ? `这段对话在「${device}」上执行，这里只能看` : ELSEWHERE;
 }
 
 /** 这段在用户设备上执行的对话在哪台设备上；没有扩展说得出、查失败都是 null（提示照旧，不因为它打不开对话） */

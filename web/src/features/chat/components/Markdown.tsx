@@ -56,7 +56,13 @@ export function FileLinks({
 }
 
 /** 文件链接：是按钮不是链接（不离开页面，在右侧预览），照 DSH 官方悬停时虚线下划线；悬停提示写完整路径 */
-function FileLink({ target, children }: { readonly target: FileTarget; readonly children?: ReactNode }) {
+export function FileLink({
+  target,
+  children,
+}: {
+  readonly target: FileTarget;
+  readonly children?: ReactNode;
+}) {
   const opener = useFileOpener();
   if (!opener) return <>{children}</>;
   return (

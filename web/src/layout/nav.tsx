@@ -8,6 +8,7 @@ import {
   EnterLogin,
   Groups,
   History,
+  Home,
   Members,
   Plugin,
   Pulse,
@@ -36,7 +37,15 @@ export interface NavGroup {
   readonly items: readonly NavItem[];
 }
 
+/**
+ * 后台菜单的分组（2026-12-11 起）：总览单独放最上面（没有组名），其余按管理员要做的事分。
+ * 扩展的菜单项按组名插进来（知识与数据、智能体与能力、发布……），组名改了扩展那边要一起改。
+ */
 export const ADMIN_NAV: readonly NavGroup[] = [
+  {
+    label: '',
+    items: [{ to: '/admin/overview', label: '总览', icon: <Home /> }],
+  },
   {
     label: '组织与权限',
     items: [
@@ -46,17 +55,23 @@ export const ADMIN_NAV: readonly NavGroup[] = [
     ],
   },
   {
-    label: '能力接入',
+    label: '知识与数据',
+    items: [{ to: '/admin/knowledge', label: '知识源', icon: <BookOpen /> }],
+  },
+  {
+    label: '智能体与能力',
     items: [
-      { to: '/admin/knowledge', label: '知识源', icon: <BookOpen /> },
       { to: '/admin/skills', label: '技能', icon: <Bolt /> },
       { to: '/admin/tools', label: '工具与 MCP', icon: <Tools /> },
       { to: '/admin/plugins', label: '插件', icon: <Plugin /> },
-      { to: '/admin/channels', label: '渠道', icon: <Chats /> },
     ],
   },
   {
-    label: '运营',
+    label: '发布',
+    items: [{ to: '/admin/channels', label: '渠道', icon: <Chats /> }],
+  },
+  {
+    label: '运营与合规',
     items: [
       // 问答大盘是总览，运行记录是它点进去的明细，两个挨着
       { to: '/admin/insights', label: '问答大盘', icon: <Analytics /> },
@@ -103,7 +118,7 @@ export function adminNav(): readonly NavGroup[] {
   return groups;
 }
 
-export const ADMIN_HOME = '/admin/members';
+export const ADMIN_HOME = '/admin/overview';
 
 export const linkClass = ({ isActive }: { isActive: boolean }) =>
   `kw-sidebar-link${isActive ? ' is-active' : ''}`;

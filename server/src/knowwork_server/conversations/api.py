@@ -52,6 +52,7 @@ from .service import (
     RunsOnDevice,
     UnknownModel,
 )
+from .states import IDLE, ConversationState
 from .tool_credentials import ToolAccessRevoked, ToolCredentialUnavailable
 
 log = logging.getLogger(__name__)
@@ -106,14 +107,20 @@ class RenameConversation(BaseModel):
     title: str = Field(max_length=200)
 
 
-def conversation_view(conversation: Conversation) -> dict:
+def conversation_view(conversation: Conversation, state: ConversationState = IDLE) -> dict:
     return {"id": conversation.id, "title": conversation.title,
+            # 侧栏会话状态（states.py）：在跑、在等什么（approval | input）、有没看过的回答、最近一轮失败了
+            "running": state.running, "waiting": state.waiting, "unread": state.unread, "failed": state.failed,
             # 从哪来：IM 机器人认人时私聊的会话为平台名（wecom 等），前端打来源标记；网页上开的为空
             "source": getattr(conversation, "source", "") or "",
             # 会话预设（例如造插件的创造模式）：对话头上标出来；普通对话为空
             "preset": getattr(conversation, "preset", "") or "",
             "createdAt": conversation.created_at.isoformat() if conversation.created_at else None,
             "updatedAt": conversation.updated_at.isoformat() if conversation.updated_at else None}
+
+
+class ReadBody(BaseModel):
+    turn: int | None = Field(default=None, ge=0, le=1_000_000)
 
 
 SelectionName = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.:-]{1,128}$")]
@@ -337,6 +344,10 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
     router = APIRouter(prefix="/api/workspaces/{workspace_id}/conversations")
     Who = Annotated[Actor, Depends(current_actor)]
 
+    async def views(items) -> list[dict]:
+        states = await service.states.of([c.id for c in items])
+        return [conversation_view(c, states.get(c.id, IDLE)) for c in items]
+
     async def owned(conversation_id: str, who: Actor) -> Conversation:
         try:
             return await service.get(conversation_id=conversation_id, workspace_id=who.workspace_id, user_id=who.user_id)
@@ -403,16 +414,15 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             return {"items": [conversation_view(c) for c in await embedded_mine(who)], "next": None}
         if preset is not None:
             found = await service.list_by_preset(workspace_id=who.workspace_id, user_id=who.user_id, preset=preset)
-            return {"items": [conversation_view(c) for c in found], "next": None}
+            return {"items": await views(found), "next": None}
         if ids is not None:
             wanted = tuple(dict.fromkeys(item for item in ids.split(",") if item))
             if len(wanted) > MAX_LOOKUP:
                 raise HTTPException(status_code=422, detail=f"一次最多取 {MAX_LOOKUP} 段对话")
             found = await service.list_by_ids(workspace_id=who.workspace_id, user_id=who.user_id, ids=wanted)
-            return {"items": [conversation_view(c) for c in found], "next": None}
+            return {"items": await views(found), "next": None}
         page = await service.list_page(workspace_id=who.workspace_id, user_id=who.user_id, limit=limit, before=before)
-        return {"items": [conversation_view(c) for c in page.items],
-                "next": page.next.isoformat() if page.next else None}
+        return {"items": await views(page.items), "next": page.next.isoformat() if page.next else None}
 
     @router.get("/search")
     async def search(who: Who, q: Annotated[str, Query(min_length=1, max_length=100)]):
@@ -420,7 +430,8 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
         if who.channel_id is not None:
             return {"items": []}  # 嵌入页没有侧栏，也不让从这里搜到别的会话
         hits = await service.search(workspace_id=who.workspace_id, user_id=who.user_id, query=q)
-        return {"items": [{**conversation_view(h.conversation), "snippet": h.snippet} for h in hits]}
+        views_ = await views([h.conversation for h in hits])
+        return {"items": [{**view, "snippet": h.snippet} for view, h in zip(views_, hits, strict=True)]}
 
     @router.patch("/{conversation_id}")
     async def rename(conversation_id: str, body: RenameConversation, who: Who):
@@ -498,6 +509,23 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             """撤回评价"""
             await feedback.delete(await owned(conversation_id, who), run_id)
             return Response(status_code=204)
+
+    @router.post("/{conversation_id}/read", status_code=204)
+    async def mark_read(conversation_id: str, who: Who, body: ReadBody | None = None) -> None:
+        """标为已读
+
+        打开对话、看着一轮回答结束时调：turn 是页面上看到的最近结束的那一轮（结束那一行是后台写的，可能还没落库），不给就
+        读到此刻最近结束的一轮。已读只往前走，顺带清掉手动标的未读。侧栏的「没看过」据此消掉。
+        """
+        await service.states.mark_read(await owned(conversation_id, who), body.turn if body else None)
+
+    @router.post("/{conversation_id}/unread", status_code=204)
+    async def mark_unread(conversation_id: str, who: Who) -> None:
+        """标为未读
+
+        侧栏行菜单里手动标：下次打开之前一直算没看过。
+        """
+        await service.states.mark_unread(await owned(conversation_id, who))
 
     @router.post("/{conversation_id}/warm", status_code=204)
     async def warm(conversation_id: str, who: Who) -> None:

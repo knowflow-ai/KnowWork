@@ -1,6 +1,7 @@
 /**
  * 技能管理（空间技能）：上传 ZIP 技能包成为草稿，发布后成员在对话里就能用；可停用、上传新版本、删除。
  * 「待审核」是成员从「我的技能」提交上来的，通过后复制成空间技能。网址里的 tab 指定打开哪一页。
+ * 扩展登记的、带类型名的技能（例如带结构化定义的那种）照常列在这里，名字后面标类型；行上的扩展操作见 SkillActions。
  */
 import { useMemo, useRef, useState } from 'react';
 import { useSearchParams } from 'react-router';
@@ -15,6 +16,7 @@ import { StatusDot } from '../../../ui/StatusDot';
 import { Table, type Column } from '../../../ui/Table';
 import { Tabs } from '../../../ui/Tabs';
 import { AdminPage, Toolbar } from '../AdminPage';
+import { KindName } from './KindName';
 import { PendingSubmissions } from './PendingSubmissions';
 import { EnterpriseSkills } from './UpperSkills';
 import type { Grant } from '../../../api/workspace';
@@ -30,7 +32,13 @@ function columns(
   grants: readonly Grant[] | undefined,
 ): readonly Column<Skill>[] {
   return [
-    { key: 'name', title: '名称', width: 180, ellipsis: true, render: (skill) => skill.name },
+    {
+      key: 'name',
+      title: '名称',
+      width: 200,
+      ellipsis: true,
+      render: (skill) => <KindName name={skill.name} title={skill.title} kindLabel={skill.kindLabel} />,
+    },
     { key: 'description', title: '说明', ellipsis: true, render: (skill) => skill.description },
     {
       key: 'state',

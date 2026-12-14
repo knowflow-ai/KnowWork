@@ -13,7 +13,8 @@ import { X } from '@openai/apps-sdk-ui/components/Icon';
 import { useInfiniteQuery } from '@tanstack/react-query';
 import { listRuns, RUN_SIGNALS, workspaceRun, type RunFilter, type RunRow } from '../../../api/debug';
 import { memberLabel } from '../../../api/workspace';
-import { formatDateTime } from '../../../utils/format';
+import { formatCount } from '../../../utils/format';
+import { RelativeTime } from '../../../ui/RelativeTime';
 import { AdminPage, Toolbar } from '../AdminPage';
 import { useMembers } from '../queries';
 import { FilterSelect } from '../../../ui/FilterSelect';
@@ -109,14 +110,11 @@ export default function RunsPage() {
     return member ? memberLabel(member) : (row.userName ?? row.userId);
   };
 
+  // 列宽照 2026-12-12 设计稿：提问占大头（带对话名和第几轮）；时间写相对的、悬停看完整；检索写一行；Token 写短。
+  // 模型调用次数、费用在点开的详情里（RunInspector 的汇总行），表格里不再占两列
   const columns: readonly Column<RunRow>[] = [
-    {
-      key: 'started',
-      title: '开始时间',
-      width: 150,
-      render: (row) => <span className="kw-num">{formatDateTime(row.startedAt)}</span>,
-    },
-    { key: 'user', title: '成员', width: 160, ellipsis: true, render: (row) => memberName(row) },
+    { key: 'started', title: '开始时间', width: 120, render: (row) => <RelativeTime iso={row.startedAt} /> },
+    { key: 'user', title: '成员', width: 110, ellipsis: true, render: (row) => memberName(row) },
     {
       key: 'question',
       title: '提问',
@@ -125,7 +123,7 @@ export default function RunsPage() {
         <span className="kw-cell-stack">
           <span>{row.question || row.title || '未命名会话'}</span>
           <span className="kw-secondary">
-            {row.title || '未命名会话'} · 第 {row.turn} 轮
+            对话「{row.title || '未命名会话'}」 · 第 {row.turn} 轮
           </span>
         </span>
       ),
@@ -133,41 +131,39 @@ export default function RunsPage() {
     {
       key: 'status',
       title: '状态',
-      width: 100,
+      width: 96,
       render: (row) => <StatusDot tone={statusTone(row.status)}>{statusLabel(row.status)}</StatusDot>,
     },
-    { key: 'duration', title: '耗时', width: 110, render: (row) => duration(row.durationMs) },
+    { key: 'duration', title: '耗时', width: 80, render: (row) => duration(row.durationMs) },
     {
       key: 'knowledge',
       title: '知识库',
-      width: 150,
+      width: 120,
       render: (row) =>
         row.searches === null ? (
           '—'
         ) : (
-          <span className="kw-num">
-            检索 {row.searches} 次 · 引用 {row.cited ?? 0} 条
+          <span className="kw-num" title={`检索 ${row.searches} 次 · 引用 ${row.cited ?? 0} 条`}>
+            检 {row.searches} · 引 {row.cited ?? 0}
           </span>
         ),
     },
     {
       key: 'rating',
       title: '反馈',
-      width: 70,
+      width: 56,
       render: (row) => (row.rating === 'like' ? '赞' : row.rating === 'dislike' ? '踩' : '—'),
     },
-    { key: 'calls', title: '模型调用', width: 90, align: 'right', render: (row) => row.modelCalls },
     {
       key: 'tokens',
-      title: 'Token',
-      width: 150,
+      title: 'Token 入 / 出',
+      width: 130,
       render: (row) => (
-        <span className="kw-num">
-          {row.inputTokens} / {row.outputTokens}
+        <span className="kw-num" title={`输入 ${row.inputTokens} · 输出 ${row.outputTokens}`}>
+          {formatCount(row.inputTokens)} / {formatCount(row.outputTokens)}
         </span>
       ),
     },
-    { key: 'cost', title: '费用', width: 90, render: (row) => row.cost ?? '—' },
   ];
 
   return (
@@ -235,7 +231,8 @@ export default function RunsPage() {
             rowKey={(row) => `${row.conversationId}:${row.turn}`}
             columns={columns}
             rows={rows}
-            minWidth={1180}
+            // 固定宽度的几列加起来约 710，提问那列至少留 270：1440 宽的屏幕上不出横向滚动
+            minWidth={980}
             pageSize={false}
             onRowClick={setOpened}
             empty={runs.isError ? '没能加载运行记录，请刷新重试' : '这段时间没有运行记录'}

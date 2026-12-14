@@ -138,7 +138,9 @@ export function AssistantTurn({
                 {...(last ? { preparing: liveTools, thinking: liveReasoning || undefined } : {})}
               />
             ) : null}
-            {index === 0 && run.todos ? <TodoList todos={run.todos} running={!ended} /> : null}
+            {index === 0 && run.todos ? (
+              <TodoList todos={run.todos} running={!ended} startedAt={run.startedAt} endedAt={run.endedAt} />
+            ) : null}
             {segment.question ? answer(segment.question) : null}
           </Fragment>
         );

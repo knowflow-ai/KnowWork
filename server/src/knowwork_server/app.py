@@ -7,7 +7,7 @@ import asyncio
 import logging
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 
 import httpx
@@ -43,6 +43,7 @@ from .content_safety import ContentSafety, WordSources, build_content_safety
 from .content_safety import build_router as content_safety_router
 from .content_safety import internal_router as content_safety_internal_router
 from .conversations.activation import build_activation_router
+from .conversations.agent_scopes import AgentScopes, AgentScopeUnavailable
 from .conversations.answer_modes import AnswerModes
 from .conversations.api import build_answer_modes_router
 from .conversations.api import build_router as conversation_router
@@ -114,6 +115,7 @@ from .knowledge.mentionables import mentionable_bases, mentionable_documents
 from .knowledge.reader import KnowledgeReader
 from .knowledge.reader_api import build_router as reader_router
 from .knowledge.service import KnowledgeService
+from .knowledge.tools import for_agent
 from .models import ModelClient, ModelsService, build_models_service
 from .models.api import build_chat_models_router as chat_models_router
 from .models.api import build_router as models_router
@@ -162,6 +164,7 @@ from .sandbox.egress import EGRESS_SECRET_PURPOSE, EGRESS_TOKEN_PURPOSE
 from .sandbox.egress.rules_api import build_egress_router
 from .sandbox.internal_api import build_internal_router as sandbox_internal_router
 from .sandbox.unavailable import UnavailableSandbox
+from .schedules import Schedules, build_schedules_router
 from .setup import build_setup_service
 from .setup.api import build_router as setup_router
 from .setup.service import current_system_admin
@@ -255,6 +258,7 @@ class Runtime:
     content_safety: ContentSafety  # 敏感词：策略、检查（宿主插件回调）、命中审计
     plugins: Plugins  # 预置插件的档位与个人开关（编运行配置时算出这个人生效的插件）
     assistant: AssistantService  # 个人助理（官方 IM）：员工接飞书、管理员开关与管控
+    schedules: Schedules  # 定时任务：本人在对话里建的任务（宿主上的官方定时任务，按人管）
     notifications: NotificationService  # 站内通知：本人看、标已读；发通知的是各模块（notify）
     plugin_data: PluginData  # 插件留下来的数据（宿主里插件的 ctx.pluginData 来存取）
     plugin_records: Records  # 插件清单里声明的数据表（ctx.pluginData.table）：按档位与规则读写
@@ -522,12 +526,19 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     # 会话配置用同一份绑定
     bindings = ProfileBindings(global_sessionmaker)
 
+    # 扩展按子会话定的范围（例如每个子智能体只用节点勾选的知识库）：子会话发起的检索再和它取交集；查不到时什么库都不查
+    agent_scopes = AgentScopes()
+
     async def turn_scope(ctx: ToolContext) -> TurnScope:
         profile = await bindings.for_tool(ctx)
-        if profile is None:
-            return TurnScope()
-        return TurnScope(bases=profile.bound_knowledge, dropped=frozenset(profile.dropped_conditions),
-                         pins=tuple(Pinned(base=p.base, documents=p.documents, tags=p.tags) for p in profile.pins))
+        scope = TurnScope() if profile is None else TurnScope(
+            bases=profile.bound_knowledge, dropped=frozenset(profile.dropped_conditions),
+            pins=tuple(Pinned(base=p.base, documents=p.documents, tags=p.tags) for p in profile.pins))
+        try:
+            agent = await agent_scopes.of(ctx)
+        except AgentScopeUnavailable:
+            return replace(scope, bases=())
+        return for_agent(scope, agent)
 
     # 每轮汇总：回合开始、结束时各写一次；检索记录从它知道这一轮是第几轮，回合结束时把知识这一项事实交回给它
     summaries = RunSummaries(scoped, _owner_lookup(scoped))
@@ -566,7 +577,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     # 没开就只回预览，宿主没地方放全文
     tools = build_tool_service(master_key, scoped, registry=registry, token_ttl_seconds=settings.tool_token_ttl_seconds,
                                audit=audit.tool_hook, notes=mcp.me.note,  # 告诉模型哪些服务用户还没连接
-                               result_limit=sandbox.sandbox.max_write_bytes if sandbox else None)
+                               result_limit=sandbox.sandbox.max_write_bytes if sandbox else None,
+                               gate=agent_scopes.denies_tool)
     blobs = blob_store(settings)
     skills = build_skills(master_key, global_sessionmaker, access, blobs,
                           basic_tools=DEFAULT_BASIC_TOOLS | {tool.spec.name for tool in knowledge.tools},
@@ -610,7 +622,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     pump = EventPump(kernel, scoped, writer, broadcaster, on_host_restart=host_restarted,
                      observer=fan_out(usage, artifact_observer, citation_observer, skill_runs,
                                       knowledge.turns, summaries, titles),
-                     thinking_visible=models.catalog.shows_thinking)
+                     thinking_visible=models.catalog.shows_thinking, projected=summaries.projected)
     feed = EventFeed(scoped, writer, broadcaster, pump.produced_upto, live_snapshot=pump.live_snapshot)
     async def erase_knowledge(conversation: Conversation) -> None:
         await knowledge.citations.discard(conversation.workspace_id, conversation.id)
@@ -641,7 +653,13 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     grants = SessionGrants(global_sessionmaker, profiles.bound_host_version)
     async def mention_skills(workspace_id: str, user_id: str) -> list[dict]:
         found = await skills.available.for_user(workspace_id, user_id)  # 含宿主内置的技能
-        return [{"name": s.name, "description": s.description} for s in found if s.user_invocable]
+
+        def item(s) -> dict:
+            # 扩展登记的、带类型名的技能另带 kindLabel 与 title：/ 菜单里单独成组、显示给人看的名字（kinds.py）
+            display = skills.kinds.describe(s.kind, s.kind_definition, s.name)
+            return {"name": s.name, "description": s.description, **(display.to_json() if display else {})}
+
+        return [item(s) for s in found if s.user_invocable]
 
     # 扩展登记的 @ 类型（例如数据源）：扩展装配时登记，没登记时菜单里没有这几组
     mention_kinds = MentionKinds()
@@ -699,10 +717,11 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                          knowledge_sources=knowledge.provided, tools=provided_tools, turn_context=turn_context,
                          turn_state=turn_state,
                          answer_modes=answer_modes, results=results, mentions=mention_kinds, conversation_scopes=scopes,
-                         content_safety_sources=word_sources, parser_kinds=parsers.kinds,
+                         content_safety_sources=word_sources, parser_kinds=parsers.kinds, audit_names=audit.names,
                          links=links, profiles=identity.users.get_many, identities=identity_lookup(global_sessionmaker),
                          on_turn_ended=summaries.contribute,
-                         platform_skills=skills.platform, enterprise_mcp=mcp.enterprise, accounts=identity.accounts,
+                         platform_skills=skills.platform, skills=skills.for_extensions, mentionables=mention_sources,
+                         enterprise_mcp=mcp.enterprise, accounts=identity.accounts,
                          login_methods=identity.methods, password_logins=identity.password_logins,
                          redirect_logins=identity.redirect_logins, verify_files=identity.verify_files,
                          oauth_clients=identity.oauth_clients, oauth_exchangers=identity.oauth_exchangers,
@@ -717,7 +736,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                          background=LocalBackground(service, member=lambda user_id, workspace_id:
                                                     access.check(user_id, workspace_id, WORKSPACE_RESOURCE, Action.USE)),
                          embed_guard=embed_guard.check, channel_targets=channel_targets,
-                         quota=quota, usage=models.recorder,
+                         quota=quota, agent_scopes=agent_scopes, usage=models.recorder,
                          file_editing=ConversationFileEditing(service, conversation_files, artifacts.collector,
                                                               session_sandbox, settle=artifact_observer.settle,
                                                               claim_draft=attachments.service.claim_draft),
@@ -771,7 +790,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                    channels=channels,
                    jobs=JobsAdmin(global_sessionmaker), parsers=parsers,
                    content_safety=build_content_safety(scoped, access, audit.sink, sources=word_sources),
-                   plugins=plugins, assistant=assistant, notifications=notifications, plugin_data=PluginData(scoped, effective_names(plugins.uploads)),
+                   plugins=plugins, assistant=assistant, schedules=Schedules(scoped, access, shared_kernel),
+                   notifications=notifications, plugin_data=PluginData(scoped, effective_names(plugins.uploads)),
                    plugin_records=Records(scoped, plugins.uploads.data_target),
                    plugin_uis=PluginUis(plugins.uploads,
                                         UiNetwork.parse(settings.plugin_ui_network, settings.plugin_ui_domains)),
@@ -892,7 +912,8 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(docparse_router(runtime.parsers, access, scoped_principal(identity, MODELS_SCOPE)))
     app.include_router(workflows_router(runtime.workflows.service, access, bound_principal(identity)))
     app.include_router(skills_router(runtime.skills, access, bound_principal(identity)))
-    app.include_router(skill_submissions_router(runtime.skills.submissions, access, bound_principal(identity)))
+    app.include_router(skill_submissions_router(runtime.skills.submissions, access, bound_principal(identity),
+                                                kinds=runtime.skills.kinds))
     app.include_router(skill_layers_router(runtime.skills.layers, access, bound_principal(identity)))
     app.include_router(skill_runs_router(runtime.skills.run_query, access, bound_principal(identity)))
     app.include_router(knowledge_router(runtime.knowledge.admin, scoped_principal(identity, KNOWLEDGE_SCOPE)))
@@ -942,6 +963,8 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     # 个人助理：/me/assistant 给员工自己，/assistant 给管理员（渠道页）
     app.include_router(build_my_assistant_router(runtime.assistant, bound_principal(identity)))
     app.include_router(build_assistant_admin_router(runtime.assistant, scoped_principal(identity, WORKSPACE_SCOPE)))
+    # 定时任务：使用端「定时任务」页，只给本人
+    app.include_router(build_schedules_router(runtime.schedules, bound_principal(identity)))
     # 站内通知（本人）：侧栏账号按钮旁的通知列表
     app.include_router(build_notifications_router(runtime.notifications, bound_principal(identity)))
     app.include_router(health_router((database_check(runtime.engine), host_check(runtime.host_http))))

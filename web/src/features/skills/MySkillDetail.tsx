@@ -8,6 +8,7 @@ import { Skeleton } from '../../ui/Skeleton';
 import { Table } from '../../ui/Table';
 import { useState } from 'react';
 import { EnvDialog } from '../admin/skills/EnvDialog';
+import { KindPreview } from '../admin/skills/KindPreview';
 import { Manifest } from '../admin/skills/SkillDetail';
 import { mySkillState, submissionState, type StateText } from './model';
 import { useMySkillActions, useMySkillDetail } from './queries';
@@ -37,6 +38,7 @@ function Overview({
           { label: '提交到空间', value: line(submissionState(listed)) },
         ]}
       />
+      <KindPreview manifest={manifest} />
       {manifest ? (
         <Manifest manifest={manifest} env={{ filled: listed.envFilled, onEdit: () => setEditingEnv(true) }} />
       ) : null}

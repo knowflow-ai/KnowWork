@@ -16,20 +16,29 @@ afterEach(() => {
   useSidebar.setState({ collapsed: false, folded: false });
 });
 
+const IDLE = { running: false, waiting: null, unread: false, failed: false } as const;
 const page1 = {
   items: [
-    { id: 'c1', title: '季度总结', source: '', preset: '', createdAt: null, updatedAt: null },
-    { id: 'c2', title: '', source: '', preset: '', createdAt: null, updatedAt: null },
+    { id: 'c1', title: '季度总结', source: '', preset: '', createdAt: null, updatedAt: null, ...IDLE },
+    { id: 'c2', title: '', source: '', preset: '', createdAt: null, updatedAt: null, ...IDLE },
   ],
   next: '2026-10-18T00:00:00+00:00',
 };
 const LAYOUT_PRESET = { key: 'kw-layout-mode', label: '测试预设' };
 const page2 = {
   items: [
-    { id: 'c2', title: '', source: '', preset: '', createdAt: null, updatedAt: null },
-    { id: 'c3', title: '旧会话', source: '', preset: '', createdAt: null, updatedAt: null },
+    { id: 'c2', title: '', source: '', preset: '', createdAt: null, updatedAt: null, ...IDLE },
+    { id: 'c3', title: '旧会话', source: '', preset: '', createdAt: null, updatedAt: null, ...IDLE },
     // 企业微信机器人私聊来的（认人，会话记在本人名下）：标题后面标平台
-    { id: 'c4', title: '我的报销额度', source: 'wecom', preset: '', createdAt: null, updatedAt: null },
+    {
+      id: 'c4',
+      title: '我的报销额度',
+      source: 'wecom',
+      preset: '',
+      createdAt: null,
+      updatedAt: null,
+      ...IDLE,
+    },
     // 带会话预设的（扩展登记了名字的，例如创造模式）：标题后面标预设的名字
     {
       id: 'c5',
@@ -38,6 +47,7 @@ const page2 = {
       preset: 'kw-layout-mode',
       createdAt: null,
       updatedAt: null,
+      ...IDLE,
     },
   ],
   next: null,
@@ -244,7 +254,10 @@ describe('AppLayout 与侧栏', () => {
     api(true);
     renderWithApp(<AdminLayout />, { route: '/admin/members', path: '*' });
     expect(await screen.findByRole('navigation', { name: '管理导航' })).toBeInTheDocument();
-    for (const name of ['组织与权限', '能力接入', '运营']) expect(screen.getByText(name)).toBeInTheDocument();
+    for (const name of ['组织与权限', '知识与数据', '智能体与能力', '发布', '运营与合规']) {
+      expect(screen.getByText(name)).toBeInTheDocument();
+    }
+    expect(screen.getByRole('link', { name: '总览' })).toHaveAttribute('href', '/admin/overview');
     for (const name of ['成员', '部门与用户组', '资源授权', '知识源', '技能', '工具与 MCP', '用量', '审计']) {
       expect(screen.getByRole('link', { name })).toBeInTheDocument();
     }

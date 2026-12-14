@@ -59,6 +59,7 @@ from .quota import QuotaPolicies, Trigger, TurnStart
 from .replay import Cursor, EventFeed, Outgoing
 from .scopes import ConversationScopes, ScopeClaim
 from .search import SearchHit, search_conversations
+from .states import ConversationStates
 from .tool_credentials import ToolCredentials
 from .turn_context import TurnContextHook, TurnContextRequest
 from .turn_state import TurnStateHook, TurnStateRequest
@@ -173,6 +174,8 @@ class ConversationService:
                  resume_retry_delays: tuple[float, ...] = RESUME_RETRY_DELAYS) -> None:
         self._kernel = kernel
         self._sessionmaker = sessionmaker
+        # 侧栏会话状态与已读（states.py）
+        self.states = ConversationStates(sessionmaker)
         self._host_log = HostSessionLog(kernel, sessionmaker, settle=pump.settle)
         self._pump = pump
         self._feed = feed
@@ -575,7 +578,7 @@ class ConversationService:
             return turn
         context = await self._turn_context.collect(TurnContextRequest(
             workspace_id=conversation.workspace_id, user_id=conversation.user_id, conversation_id=conversation.id,
-            text=turn.text, answer_mode=turn.answer_mode))
+            text=turn.text, answer_mode=turn.answer_mode, preset=conversation.preset or ""))
         return turn if context is None else turn.model_copy(update={"context": context})
 
     async def _with_state(self, conversation: Conversation, turn: TurnInput) -> TurnInput:

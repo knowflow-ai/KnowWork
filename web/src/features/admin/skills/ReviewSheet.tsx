@@ -1,11 +1,17 @@
 /**
  * 审核一份技能提交的抽屉：谁提交的、附言、进空间是新建还是更新；SKILL.md 正文（空间里已有那份时逐行对比）、
  * 解锁的工具、技能包里文件的增删改，可以下载整个包看脚本。标题右侧是下载、不通过、通过。
+ * 扩展登记的、带类型名的技能：标出类型、标题用给人看的名字，正文上面放扩展登记的预览（KindPreview）。
  */
 import { useState } from 'react';
 import { Button, ButtonLink } from '@openai/apps-sdk-ui/components/Button';
 import { Download } from '@openai/apps-sdk-ui/components/Icon';
-import { submissionArchiveUrl, type SkillFile, type SubmissionDetail } from '../../../api/skills';
+import {
+  submissionArchiveUrl,
+  submissionTitle,
+  type SkillFile,
+  type SubmissionDetail,
+} from '../../../api/skills';
 import { readableError } from '../../../api/http';
 import { formatBytes, formatDateTime } from '../../../utils/format';
 import { DescriptionList } from '../../../ui/DescriptionList';
@@ -16,6 +22,7 @@ import { cx } from '../../../ui/cx';
 import { useMembers } from '../queries';
 import { fileChanges, lineDiff, type DiffLine, type FileChange } from './diff';
 import { useSubmission } from './queries';
+import { KindPreview } from './KindPreview';
 import { ApproveDialog, RejectDialog } from './ReviewDialogs';
 import { Manifest } from './SkillDetail';
 
@@ -87,11 +94,13 @@ function Review({ detail }: { readonly detail: SubmissionDetail }) {
   const who = members.data?.find((m) => m.userId === detail.submission.submittedBy);
   const manifest = detail.submission.manifest;
   const target = detail.target;
+  const kind = detail.submission.kindLabel;
   return (
     <>
       <DescriptionList
         className="kw-detail-summary"
         items={[
+          ...(kind ? [{ label: '类型', value: kind }] : []),
           { label: '提交人', value: who?.name || who?.email || detail.submission.submittedBy },
           { label: '版本', value: detail.submission.version },
           { label: '提交时间', value: formatDateTime(detail.submission.createdAt) },
@@ -102,6 +111,7 @@ function Review({ detail }: { readonly detail: SubmissionDetail }) {
       {target?.hasUnpublishedChanges ? (
         <p className="kw-detail-note">空间里这份技能有还没发布的修改，通过会覆盖掉。</p>
       ) : null}
+      <KindPreview manifest={manifest} before={target?.manifest?.kindDefinition ?? null} />
       {manifest ? <Manifest manifest={manifest} /> : null}
       <section className="kw-detail-section">
         <h3>{target ? 'SKILL.md 正文（和空间里那份比，+ 是加上的，- 是删掉的）' : 'SKILL.md 正文'}</h3>
@@ -153,7 +163,7 @@ export function ReviewSheet({
   ) : null;
   return (
     <Sheet
-      title={data ? `审核「${data.submission.name}」` : '审核技能'}
+      title={data ? `审核「${submissionTitle(data.submission)}」` : '审核技能'}
       width={960}
       extra={actions}
       onClose={onClose}

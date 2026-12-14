@@ -2,9 +2,33 @@
 import type { Tone } from '../../../ui/StatusDot';
 
 export const ACTOR_OPTIONS = [
-  { value: 'human', label: '人员' },
-  { value: 'agent', label: 'Agent' },
+  { value: 'human', label: '人' },
+  { value: 'agent', label: '智能体' },
   { value: 'system', label: '系统' },
+] as const;
+
+/** 按类别筛（服务端 audit/categories.py）：「全部」不含内部调用 */
+export const CATEGORY_OPTIONS = [
+  { value: 'all', label: '全部' },
+  { value: 'login', label: '登录与凭据' },
+  { value: 'permission', label: '权限变更' },
+  { value: 'config', label: '配置变更' },
+  { value: 'data', label: '对话与数据' },
+  { value: 'tool', label: '工具与审批' },
+  { value: 'internal', label: '内部调用' },
+] as const;
+
+export type CategoryChoice = (typeof CATEGORY_OPTIONS)[number]['value'];
+
+export function categoryLabel(value: string): string {
+  return CATEGORY_OPTIONS.find((o) => o.value === value)?.label ?? value;
+}
+
+export const RANGE_OPTIONS = [
+  { value: '1', label: '最近 24 小时' },
+  { value: '7', label: '最近 7 天' },
+  { value: '30', label: '最近 30 天' },
+  { value: 'all', label: '保留期内全部' },
 ] as const;
 
 export const RESULT_OPTIONS = [
@@ -21,28 +45,6 @@ export const RESULT_BADGE: Readonly<Record<string, { readonly status: Tone; read
 
 export function actorTypeLabel(value: string): string {
   return ACTOR_OPTIONS.find((o) => o.value === value)?.label ?? value;
-}
-
-/** 动作的中文名：认得的写中文，别的照原名（新接口的动作名由服务端推出，见 audit/actions.py） */
-const ACTION_LABELS: Readonly<Record<string, string>> = {
-  'content_safety.blocked': '敏感词拦截',
-  'content_safety.policy_update': '修改内容安全策略',
-  'conversation.command': '执行对话命令',
-  'plugin.set_mode': '设置预置插件',
-  'plugin.switch': '开关插件',
-  'plugin.upload': '上传空间插件',
-  'plugin.update': '修改空间插件',
-  'plugin.delete': '删除空间插件',
-  'plugin.adopt': '个人插件转为空间插件',
-  'plugin.settings_update': '修改插件管控',
-  'plugin.upload_personal': '上传个人插件',
-  'plugin.delete_personal': '删除个人插件',
-  'plugin.submit': '提交个人插件给管理员',
-  'skill.install_personal': '上传个人技能',
-};
-
-export function actionLabel(action: string): string {
-  return ACTION_LABELS[action] ?? action;
 }
 
 const DIRECTION_LABELS: Readonly<Record<string, string>> = {
@@ -74,11 +76,26 @@ function blockedLines(detail: Readonly<Record<string, unknown>>): readonly Detai
   ];
 }
 
-/** 一条审计的详情：认得的动作按中文排好，别的照原样列出键和值 */
+/** 详情里常见的键（中间件记的请求方法与接口、智能体调工具记的工具名与风险等级……）写中文，别的照原名 */
+const DETAIL_KEYS: Readonly<Record<string, string>> = {
+  method: '请求方法',
+  route: '接口',
+  toolName: '工具',
+  risk: '风险等级',
+  actionId: '动作回执',
+  agentSessionId: '智能体会话',
+  argsDigest: '参数摘要',
+  code: '错误码',
+};
+
+/** 一条审计的详情：认得的动作按中文排好，别的列出键（常见的写中文）和值 */
 export function detailLines(
   action: string,
   detail: Readonly<Record<string, unknown>>,
 ): readonly DetailLine[] {
   if (action === 'content_safety.blocked') return blockedLines(detail);
-  return Object.entries(detail).map(([label, value]) => ({ label, value: plain(value) }));
+  return Object.entries(detail).map(([key, value]) => ({
+    label: DETAIL_KEYS[key] ?? key,
+    value: plain(value),
+  }));
 }

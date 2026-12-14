@@ -131,12 +131,14 @@ describe('ChatPage', () => {
       calls
         .map((c) => c.url)
         // 后台自动拉的（产物、@ 候选、每轮的赞踩、可选的回答方式、对话的范围、插件界面、新对话页「+」要列的我的插件、
-        // 可选的模型）不算
+        // 可选的模型、输入框上面「别的对话在等你」读的会话列表、看着的对话标已读）不算
         .filter(
           (url) =>
-            !/\/(artifacts|mention-options|feedback|answer-modes|scope|plugin-uis|me\/plugins\/uploads)$/.test(
+            !/\/(artifacts|mention-options|feedback|answer-modes|scope|plugin-uis|me\/plugins\/uploads|read)$/.test(
               url,
-            ) && !url.includes('/chat-models'),
+            ) &&
+            !url.includes('/chat-models') &&
+            !url.includes('/conversations?'),
         ),
     ).toEqual([
       '/api/workspaces/default/conversations',
@@ -653,7 +655,7 @@ describe('ChatPage', () => {
     // 这一轮停在提问那里（同 ChatGPT），不再转一行「等待你回答」，卡片上写回答后接着执行
     expect(screen.queryByText('等待你回答')).toBeNull();
     expect(screen.getByText('回答后智能体接着执行')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /待办 · 已完成 1\/2/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /计划 · 2 步/ })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('radio', { name: 'PDF' }));
     await userEvent.click(screen.getByRole('button', { name: '提交回答' }));
     await waitFor(() =>
@@ -779,6 +781,57 @@ describe('挂了范围的对话（扩展给它定了名字与固定的回答方�
         'quick',
       ),
     );
+  });
+
+  it('扩展登记了 chat.top 就在任何对话顶上画它（拿得到对话 id 与这一轮在不在跑），不管有没有范围', async () => {
+    const { register } = await import('../../slots/registry');
+    const { useFileOpener } = await import('./components/fileLinkContext');
+    register('chat.top', {
+      Component: ({ conversationId, running }) => (
+        <div>
+          顶上：{conversationId} {running ? '在跑' : '空闲'}
+          {/* 在文件链接的范围里：拿得到这段对话的文件打开器 */}
+          {useFileOpener() ? ' 能开文件' : ''}
+        </div>
+      ),
+    });
+    renderWithApp(<ChatPage />, { route: '/chat/c1', path: '/chat/:conversationId' });
+    act(() => streams[0]?.onStatus?.('connected'));
+    expect(await screen.findByText('顶上：c1 空闲 能开文件')).toBeInTheDocument();
+  });
+
+  it('扩展登记了 chat.pane，扩展组件里经文件打开器打开它：内容和标签上的字照扩展给的', async () => {
+    const { register } = await import('../../slots/registry');
+    const { useFileOpener } = await import('./components/fileLinkContext');
+    register('chat.pane', {
+      key: 'test-run',
+      Icon: () => <svg aria-hidden="true" />,
+      Component: ({ conversationId, id }) => (
+        <div>
+          进度面板：{conversationId} {id}
+        </div>
+      ),
+    });
+    function OpenRun() {
+      const opener = useFileOpener();
+      // 对话信息到了才有打开器：没有时不画按钮（扩展的组件也该这样）
+      if (!opener?.openPane) return null;
+      const { openPane } = opener;
+      return (
+        <button
+          type="button"
+          onClick={() => openPane({ pane: 'test-run', id: 'r1', title: '合同初审 · 进度' })}
+        >
+          看进度
+        </button>
+      );
+    }
+    register('chat.top', { Component: OpenRun });
+    renderWithApp(<ChatPage />, { route: '/chat/c1', path: '/chat/:conversationId' });
+    act(() => streams[0]?.onStatus?.('connected'));
+    await userEvent.click(await screen.findByRole('button', { name: '看进度' }));
+    expect(await screen.findByText('进度面板：c1 r1')).toBeInTheDocument();
+    expect(screen.getAllByText('合同初审 · 进度').length).toBeGreaterThan(0);
   });
 
   it('扩展登记了 chat.scope 就画它的顶部、开场和输入框下那行字：开场里点快捷提问就发出去', async () => {

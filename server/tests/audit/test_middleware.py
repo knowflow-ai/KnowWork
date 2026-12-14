@@ -6,7 +6,7 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI, HTTPException, Request
 
-from knowwork_server.audit.actions import action_for
+from knowwork_server.audit.actions import action_for, audited
 from knowwork_server.audit.context import annotate, current, note_principal
 from knowwork_server.audit.middleware import AuditMiddleware, result_of
 from knowwork_server.auth.principal import Principal
@@ -54,6 +54,11 @@ def make_app(sink) -> FastAPI:
 
     @app.post("/api/widgets/{widget_id}")
     async def unregistered(widget_id: str):
+        return {}
+
+    @app.post("/api/workspaces/{workspace_id}/library/bases/{kb_id}/checks",
+              openapi_extra=audited("library.check_now", "knowledge_base", "kb_id"))
+    async def declared(workspace_id: str, kb_id: str):
         return {}
 
     @app.post("/api/extensions/content-safety/check")
@@ -174,3 +179,13 @@ async def test_annotate_without_middleware_is_a_no_op():
     annotate(role="x")
     note_principal(Principal(user_id="u", auth_method="session"))
     assert current() is None
+
+
+async def test_routes_declare_their_own_action(client, memory_sink):
+    """扩展的接口在路由上声明动作名（openapi_extra 里的 x-audit-action），审计页才能写成一句话；没声明的照旧按路由推出"""
+    await client.post("/api/workspaces/ws1/library/bases/kb9/checks")
+    [event] = memory_sink.events
+    assert (event.action, event.resource_type, event.resource_id) == ("library.check_now", "knowledge_base", "kb9")
+    assert action_for("POST", "/api/auth/login", {"action": "x.y"}).action == "auth.login", "登记表优先"
+    assert action_for("POST", "/api/x/things", {"action": "x.made"}).action == "x.made"
+    assert action_for("POST", "/api/x/things", {"bad": 1}).action == "things.create", "声明写错了退回推出的"

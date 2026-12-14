@@ -4,6 +4,10 @@
  * - 单选题填了文字就以文字为准（官方约定：单选的 custom 替代选项），选了选项就清掉文字；
  * - 模型按官方约定在推荐选项的标签末尾加「(Recommended)」，显示时换成「推荐」标记，提交时照官方去掉标记（questionText）；
  *   官方页面还会默认勾上推荐项，那是界面交互，我们照 ChatGPT 规范不默认勾选。
+ * - 每题都能跳过（照官方网页客户端 dsh-client-ui-user-questions：答了或跳过了才能提交，跳过的发 selected 为空、
+ *   不带文字）。题目自己说「可以不填」的，不用硬填一句才能提交；跳过以后再选、再填就算答了。
+ * - 题目里的 [文字](路径) 指到文件的，和回答里的文件链接一样点开在右侧预览（要人看着文件做决定的提问，例如确认结果）；
+ *   别的照原文显示，不当 Markdown 排版（题目在 legend 里，只放得下行内的东西）。
  */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -13,7 +17,37 @@ import { RadioGroup } from '@openai/apps-sdk-ui/components/RadioGroup';
 import { Textarea } from '@openai/apps-sdk-ui/components/Textarea';
 import { MAX_ANSWER_LENGTH, type QuestionAnswer } from '../../../api/conversations';
 import type { QuestionAnswerView, QuestionItemView, QuestionOptionView, QuestionView } from '../events/types';
+import { fileTarget } from './fileLinks';
+import { FileLink } from './Markdown';
 import { answerText, displayLabel, SKIPPED, submittedLabel } from './questionText';
+
+const LINK = /\[([^\]\n]+)\]\(([^)\s]+)\)/g;
+
+/** 题目文字：[文字](路径) 指到文件的变成文件链接，别的照原文 */
+function QuestionText({ text }: { readonly text: string }) {
+  const parts: (string | { label: string; path: string; line?: number })[] = [];
+  let at = 0;
+  for (const match of text.matchAll(LINK)) {
+    const target = fileTarget(match[2] ?? '');
+    if (!target) continue;
+    parts.push(text.slice(at, match.index), { label: match[1] ?? '', ...target });
+    at = (match.index ?? 0) + match[0].length;
+  }
+  parts.push(text.slice(at));
+  return (
+    <>
+      {parts.map((part, i) =>
+        typeof part === 'string' ? (
+          part
+        ) : (
+          <FileLink key={i} target={{ path: part.path, line: part.line }}>
+            {part.label}
+          </FileLink>
+        ),
+      )}
+    </>
+  );
+}
 
 interface Props {
   readonly question: QuestionView;
@@ -24,6 +58,7 @@ interface Props {
 interface Draft {
   readonly selected: readonly string[];
   readonly custom: string;
+  readonly skipped?: boolean;
 }
 
 const EMPTY: Draft = { selected: [], custom: '' };
@@ -52,7 +87,13 @@ function filled(draft: Draft): boolean {
   return draft.selected.length > 0 || draft.custom.trim().length > 0;
 }
 
+/** 答了或跳过了（官方的 completed） */
+function settled(draft: Draft): boolean {
+  return filled(draft) || draft.skipped === true;
+}
+
 function toAnswer(item: QuestionItemView, draft: Draft): QuestionAnswer {
+  if (draft.skipped && !filled(draft)) return { id: item.id, selected: [] };
   const custom = draft.custom.trim();
   // 单选题填了文字时 selected 必须为空（官方约定），选项与文字在界面上本就互斥，这里再兜一次
   const selected =
@@ -69,10 +110,13 @@ interface FieldProps {
 
 function QuestionField({ item, draft, disabled, onChange }: FieldProps) {
   const onCustom = (custom: string) =>
-    onChange(item.multiSelect || !custom.trim() ? { ...draft, custom } : { selected: [], custom });
+    onChange(
+      item.multiSelect || !custom.trim() ? { ...draft, custom, skipped: false } : { selected: [], custom },
+    );
   const toggle = (label: string, checked: boolean) =>
     onChange({
       ...draft,
+      skipped: false,
       selected: checked ? [...draft.selected, label] : draft.selected.filter((value) => value !== label),
     });
   const hasOptions = item.options.length > 0;
@@ -80,8 +124,23 @@ function QuestionField({ item, draft, disabled, onChange }: FieldProps) {
     <fieldset className="kw-question-item" disabled={disabled}>
       <legend className="kw-question-title">
         {item.header ? <span className="kw-question-header">{item.header}</span> : null}
-        {item.question}
+        <QuestionText text={item.question} />
       </legend>
+      {/* 跳过放在题目下面一行的右边；跳过了写一句，再选、再填就取消跳过（onChange 里的 skipped 都不带） */}
+      {!filled(draft) ? (
+        <div className="kw-question-skip">
+          {draft.skipped ? <span className="kw-question-desc">这题跳过了，提交时不回答它</span> : null}
+          <Button
+            color="secondary"
+            variant="ghost"
+            size="sm"
+            disabled={disabled}
+            onClick={() => onChange({ ...EMPTY, skipped: !draft.skipped })}
+          >
+            {draft.skipped ? '不跳过' : '跳过'}
+          </Button>
+        </div>
+      ) : null}
       {item.detail ? <div className="kw-question-desc">{item.detail}</div> : null}
       {hasOptions && item.multiSelect ? (
         <div className="kw-question-options">
@@ -143,7 +202,7 @@ function ReadOnlyItem({
     <div className="kw-question-item">
       <div className="kw-question-title">
         {item.header ? <span className="kw-question-header">{item.header}</span> : null}
-        {item.question}
+        <QuestionText text={item.question} />
       </div>
       {reply ? <div className="kw-question-reply">你的回答：{reply}</div> : null}
     </div>
@@ -164,7 +223,7 @@ export function QuestionCard({ question, onAnswer }: Props) {
   const [sent, setSent] = useState(false);
   const pending = question.status === 'pending';
   const draftOf = (id: string) => drafts[id] ?? EMPTY;
-  const complete = question.questions.every((item) => filled(draftOf(item.id)));
+  const complete = question.questions.every((item) => settled(draftOf(item.id)));
   const submit = async () => {
     setBusy(true);
     try {

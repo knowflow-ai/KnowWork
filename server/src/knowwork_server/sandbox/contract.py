@@ -61,6 +61,10 @@ class SessionSandbox(Protocol):
     async def read_delivered(self, workspace_id: str, session_id: str, path: "WorkPath", *,
                              max_bytes: int) -> bytes: ...
 
+    # 往会话的工作区（附件目录以外）写一个文件，沙箱没起就起一个；返回写了多少字节。给扩展把它管的文件放进对话用
+    # （例如把上一次运行的产出拷进新对话接着用），模型下一步就读得到
+    async def write_file(self, workspace_id: str, session_id: str, path: "WorkPath", data: bytes) -> int: ...
+
     # 人在编辑器里改过、存了盘的文件写回会话的工作区（附件目录以外），下一轮模型读到的是改过的。
     # 只在沙箱还在时写（返回 True），不为此新建：沙箱回收后，读文件本来就先读存下来的最新一版
     async def write_back(self, workspace_id: str, session_id: str, path: "WorkPath", data: bytes) -> bool: ...

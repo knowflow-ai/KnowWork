@@ -1,4 +1,7 @@
-/** 「待审核」：成员提交上来的个人技能，先提交的在前。点「审核」打开抽屉看正文与改动，再通过或退回。 */
+/**
+ * 「待审核」：成员提交上来的个人技能，先提交的在前。点「审核」打开抽屉看正文与改动，再通过或退回。
+ * 扩展登记的、带类型名的技能（例如在扩展自己的页面上提交的）写给人看的名字，名字后面标类型。
+ */
 import { useMemo, useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import type { SkillSubmission } from '../../../api/skills';
@@ -7,6 +10,7 @@ import { formatDateTime } from '../../../utils/format';
 import { Skeleton } from '../../../ui/Skeleton';
 import { Table, type Column } from '../../../ui/Table';
 import { useMembers } from '../queries';
+import { KindName } from './KindName';
 import { usePendingSubmissions } from './queries';
 import { ReviewSheet } from './ReviewSheet';
 
@@ -20,7 +24,13 @@ export function PendingSubmissions() {
       return member?.name || member?.email || userId;
     };
     return [
-      { key: 'name', title: '名称', width: 180, ellipsis: true, render: (row) => row.name },
+      {
+        key: 'name',
+        title: '名称',
+        width: 200,
+        ellipsis: true,
+        render: (row) => <KindName name={row.name} title={row.title} kindLabel={row.kindLabel} />,
+      },
       {
         key: 'description',
         title: '说明',

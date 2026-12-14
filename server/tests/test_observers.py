@@ -86,6 +86,9 @@ async def test_unavailable_sandbox_refuses_inputs_and_outputs():
         await sandbox.put_input("ws", "c1", "a.txt", b"x")
     with pytest.raises(SandboxError, match="没有启用会话沙箱"):
         await sandbox.read_delivered("ws", "c1", "/workspace/a.txt", max_bytes=10)
+    with pytest.raises(SandboxError, match="没有启用会话沙箱"):
+        await sandbox.write_file("ws", "c1", "/workspace/a.txt", b"x")
+    assert await sandbox.write_back("ws", "c1", "/workspace/a.txt", b"x") is False
     await sandbox.destroy("ws", "c1")
 
 

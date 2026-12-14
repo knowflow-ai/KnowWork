@@ -961,6 +961,14 @@ a.kw-source-item:hover {
   gap: 14px;
 }
 
+/* 题目下面一行的右边：跳过（照官方网页客户端每题都能跳过），跳过了左边写一句 */
+.kw-question-skip {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
 .kw-question-item {
   margin: 0;
   padding: 0;
@@ -1028,14 +1036,82 @@ a.kw-source-item:hover {
   flex-wrap: wrap;
 }
 
+/* 计划卡片（components/TodoList，官方 todo_write）：细边框圆角卡片，头一行标题与进度，下面进度条和每一步 */
+.kw-plan {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 4px 0;
+  padding: 12px 16px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+}
+
+.kw-plan-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: var(--color-text);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.kw-plan-title {
+  font-size: var(--font-text-sm-size);
+  font-weight: var(--font-weight-semibold);
+}
+
+.kw-plan-progress {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--color-text-secondary);
+  font-size: var(--font-text-xs-size);
+  text-align: right;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kw-plan-head svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text-secondary);
+}
+
+.kw-plan-bar {
+  height: 4px;
+  overflow: hidden;
+  border-radius: var(--radius-full);
+  background: var(--gray-100);
+}
+
+.kw-plan-bar > div {
+  height: 100%;
+  border-radius: var(--radius-full);
+  background: var(--color-text);
+  transition: width 0.3s ease;
+}
+
 .kw-todo-list {
-  margin: 4px 0 0;
-  padding: 0 0 0 12px;
-  border-left: 1px solid var(--color-border-subtle);
+  margin: 0;
+  padding: 0;
   list-style: none;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: 8px;
+}
+
+.kw-todo-done {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  color: var(--color-text);
 }
 
 .kw-todo-item {
@@ -1048,6 +1124,7 @@ a.kw-source-item:hover {
 
 .kw-todo-item.is-in_progress {
   color: var(--color-text);
+  font-weight: var(--font-weight-semibold);
 }
 
 .kw-todo-item.is-completed {
@@ -1324,13 +1401,22 @@ a.kw-source-item:hover {
   text-align: center;
 }
 
-/* 输入框外左上角的一行：回答方式（AnswerModeSelect）。下拉按钮去掉了左边的留白（opticallyAlign），
-   图标和框里的文字左边对齐 */
+/* 输入框外左上角的一行：扩展的提示（问数范围、额度）。回答方式 2026-12-12 起挪进了框里的底行；
+   扩展都不显示时这一行没有内容，藏掉，不留一道空白 */
 .kw-composer-top {
   display: flex;
   align-items: center;
   gap: 4px;
   padding: 0 20px 6px;
+}
+
+.kw-composer-top:empty {
+  display: none;
+}
+
+/* 底行里的回答方式：和「+」、@ 隔开一点 */
+.kw-composer-bar .kw-answer-mode {
+  margin-left: 4px;
 }
 
 /* @ 了在别的回答方式里效果更好的东西（例如数据源）时的提示：和回答方式那一行对齐，灰字一行，后面一个「切换」 */
@@ -1362,6 +1448,35 @@ a.kw-source-item:hover {
 
 .kw-model-select button {
   max-width: 100%;
+}
+
+/* 回答方式下拉里的一项：名字前面带图标，选中的在最右边打勾；说明缩进图标的宽度，和名字对齐（不在图标下面）。
+   组件库在每行左边固定留一格放勾（类名带 OptionIndicatorSlot，构建后仍保留这个词），这里换成右边的勾，把那一格藏掉 */
+.kw-answer-mode-option {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kw-answer-mode-option svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.kw-answer-mode-option .kw-answer-mode-check {
+  margin-left: auto;
+}
+
+.kw-answer-mode-description.is-indented {
+  padding-left: 24px;
+}
+
+[class*='OptionInner']:has(> .kw-answer-mode-option, > .kw-answer-mode-description.is-indented)
+  > [class*='OptionIndicatorSlot'] {
+  display: none;
 }
 
 .kw-answer-mode-description {
@@ -1863,6 +1978,40 @@ a.kw-source-item:hover {
   box-shadow: var(--kw-shadow-floating);
 }
 
+/* 输入框上面「另一段对话在等你确认」（features/conversations/WaitingElsewhere）：浅灰胶囊，居中，点了过去 */
+.kw-waiting-elsewhere {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  height: 34px;
+  margin: 0 auto 8px;
+  padding: 0 14px;
+  border-radius: var(--radius-full);
+  background: var(--gray-100);
+  color: var(--color-text);
+  font-size: var(--font-text-sm-size);
+  text-decoration: none;
+}
+
+.kw-waiting-elsewhere:hover {
+  background: var(--gray-200);
+}
+
+.kw-waiting-elsewhere-dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-full);
+  background: var(--color-text);
+}
+
+.kw-waiting-elsewhere-go {
+  flex: none;
+  font-weight: var(--font-weight-semibold);
+}
+
 /* 插件界面（features/plugin-ui）：沙箱 iframe 本身不画边，铺满右侧标签那一栏，全屏时铺满整个窗口 */
 .kw-plugin-frame {
   display: block;
@@ -1920,4 +2069,53 @@ a.kw-source-item:hover {
 .kw-plugin-menu-hint {
   color: var(--color-text-tertiary);
   font-size: var(--font-text-xs-size);
+}
+
+/* 只能看的对话（components/ReadOnlyBar）：输入框的位置换成一条说明栏，宽度同输入框 */
+.kw-readonly {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  box-sizing: border-box;
+  width: 100%;
+  max-width: var(--kw-chat-max-width);
+  margin: 0 auto;
+}
+
+.kw-readonly-bar {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border-subtle);
+  border-radius: var(--radius-xl);
+  background: var(--color-surface);
+}
+
+.kw-readonly-icon {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-lg);
+  background: var(--gray-100);
+}
+
+.kw-readonly-icon svg {
+  width: 20px;
+  height: 20px;
+}
+
+.kw-readonly-text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  font-size: var(--font-text-sm-size);
+}
+
+.kw-readonly-title {
+  font-weight: var(--font-weight-semibold);
 }

@@ -48,3 +48,35 @@ export function formatDateTime(iso: string | null | undefined): string {
   if (Number.isNaN(date.getTime())) return '—';
   return `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())} ${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
 }
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+const startOfDay = (date: Date) => new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+
+/**
+ * 列表里的时间写成相对的（2026-12-12 设计稿）：刚刚、N 分钟前、今天 08:05、昨天 20:43、N 天前（一周内），
+ * 再早的今年写「11-25」，往年写「2025-12-09」。完整时间放悬停（ui/RelativeTime）。将来的时间（时钟差）按今天写。
+ * now 由调用方给（渲染时不读时钟）。
+ */
+export function formatRelative(iso: string | null | undefined, now: Date): string {
+  if (!iso) return '—';
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return '—';
+  const ago = now.getTime() - date.getTime();
+  if (ago >= 0 && ago < 60_000) return '刚刚';
+  if (ago >= 0 && ago < 60 * 60_000) return `${Math.floor(ago / 60_000)} 分钟前`;
+  const days = Math.round((startOfDay(now) - startOfDay(date)) / DAY_MS);
+  const clock = `${pad2(date.getHours())}:${pad2(date.getMinutes())}`;
+  if (days <= 0) return `今天 ${clock}`;
+  if (days === 1) return `昨天 ${clock}`;
+  if (days < 7) return `${days} 天前`;
+  const day = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`;
+  return date.getFullYear() === now.getFullYear() ? day : `${date.getFullYear()}-${day}`;
+}
+
+/** 大数写短（表格里的 Token 数）：一万以上写「6.6 万」「138 万」，以下照写 */
+export function formatCount(value: number): string {
+  if (!Number.isFinite(value)) return '—';
+  if (Math.abs(value) < 10_000) return String(value);
+  const wan = value / 10_000;
+  return `${wan >= 100 ? Math.round(wan) : Number(wan.toFixed(1))} 万`;
+}

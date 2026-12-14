@@ -43,6 +43,9 @@ export interface SkillManifest {
   readonly unlocks: readonly string[];
   readonly env: readonly SkillEnv[];
   readonly files: readonly SkillFile[];
+  /** 扩展登记的技能类型与它冻结的定义（审核页按它找扩展的预览）；普通技能没有 */
+  readonly kind?: string;
+  readonly kindDefinition?: Readonly<Record<string, unknown>>;
 }
 
 export type SubmissionStatus = 'pending' | 'approved' | 'rejected' | 'withdrawn';
@@ -61,7 +64,13 @@ export interface SkillSubmission {
   readonly reviewedAt: string | null;
   readonly targetSkillId: string | null;
   readonly createdAt: string | null;
+  /** 扩展登记的、带类型名的技能：类型名和给人看的名字（审核页标出是哪一种、显示这个名字）；普通技能没有 */
+  readonly kindLabel?: string;
+  readonly title?: string;
 }
+
+/** 提交的技能给人看的名字 */
+export const submissionTitle = (submission: SkillSubmission): string => submission.title || submission.name;
 
 /** 我的技能在对话里没生效的原因。 */
 export type InactiveReason = 'name_taken' | 'tool_claimed' | 'limit' | 'invalid';
@@ -86,7 +95,18 @@ export interface Skill {
   /** 只有「我的技能」列表带：最近一次提交与没生效的原因 */
   readonly submission?: SkillSubmission | null;
   readonly inactive?: InactiveReason | null;
+  /** 扩展登记的、带类型名的技能：类型名（列表里标出来）和给人看的名字；普通技能没有 */
+  readonly kindLabel?: string;
+  readonly title?: string;
 }
+
+/** 技能给人看的名字 */
+export const skillTitle = (skill: { readonly name: string; readonly title?: string }): string =>
+  skill.title || skill.name;
+
+/** 技能是哪种（扩展登记的类型）；普通技能是 undefined */
+export const skillKind = (skill: Pick<Skill, 'draft' | 'published'>): string | undefined =>
+  (skill.draft ?? skill.published)?.kind;
 
 export interface SkillRelease {
   readonly id: string;
@@ -120,6 +140,8 @@ function parseManifest(value: unknown): SkillManifest | null {
         ? { path: text(item.path)!, size: num(item.size) ?? 0, sha256: str(item.sha256) ?? '' }
         : undefined,
     ),
+    ...(text(value.kind) ? { kind: text(value.kind) } : {}),
+    ...(isRecord(value.kindDefinition) ? { kindDefinition: value.kindDefinition } : {}),
   };
 }
 
@@ -144,6 +166,8 @@ export function parseSubmission(value: unknown): SkillSubmission | undefined {
     reviewedAt: text(value.reviewedAt) ?? null,
     targetSkillId: text(value.targetSkillId) ?? null,
     createdAt: text(value.createdAt) ?? null,
+    ...(text(value.kindLabel) ? { kindLabel: text(value.kindLabel) } : {}),
+    ...(text(value.title) ? { title: text(value.title) } : {}),
   };
 }
 
@@ -168,6 +192,8 @@ export function parseSkill(value: unknown): Skill | undefined {
     envHosts: hostsMap(value.envHosts),
     submission: parseSubmission(value.submission) ?? null,
     inactive: INACTIVE.find((r) => r === value.inactive) ?? null,
+    ...(text(value.kindLabel) ? { kindLabel: text(value.kindLabel) } : {}),
+    ...(text(value.title) ? { title: text(value.title) } : {}),
   };
 }
 
@@ -268,6 +294,8 @@ export interface AvailableSkill {
   readonly description: string;
   readonly source: SkillSource;
   readonly version: string;
+  readonly kindLabel?: string;
+  readonly title?: string;
 }
 
 function parseAvailable(value: unknown): AvailableSkill | undefined {
@@ -276,7 +304,14 @@ function parseAvailable(value: unknown): AvailableSkill | undefined {
   if (!name) return undefined;
   const source =
     (['workspace', 'personal', 'bundled'] as const).find((s) => s === value.source) ?? 'workspace';
-  return { name, description: str(value.description) ?? '', source, version: str(value.version) ?? '' };
+  return {
+    name,
+    description: str(value.description) ?? '',
+    source,
+    version: str(value.version) ?? '',
+    ...(text(value.kindLabel) ? { kindLabel: text(value.kindLabel) } : {}),
+    ...(text(value.title) ? { title: text(value.title) } : {}),
+  };
 }
 
 export async function listAvailableSkills(): Promise<readonly AvailableSkill[]> {
@@ -376,6 +411,9 @@ export interface UpperSkill {
   readonly narrowed: boolean;
   /** 收窄时授权挂的资源（skill:<id> 或 skill:bundled.<名字>），从授权列表里按它找给了谁 */
   readonly resource: string;
+  /** 扩展登记的、带类型名的技能：类型名和给人看的名字；普通技能没有 */
+  readonly kindLabel?: string;
+  readonly title?: string;
 }
 
 function parseUpper(value: unknown): UpperSkill | undefined {
@@ -392,6 +430,8 @@ function parseUpper(value: unknown): UpperSkill | undefined {
     off: bool(value.off),
     narrowed: bool(value.narrowed),
     resource: str(value.resource) ?? '',
+    ...(text(value.kindLabel) ? { kindLabel: text(value.kindLabel) } : {}),
+    ...(text(value.title) ? { title: text(value.title) } : {}),
   };
 }
 

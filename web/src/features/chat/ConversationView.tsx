@@ -20,12 +20,15 @@ import { readableError } from '../../api/http';
 import { useEmbedMode } from '../embed/embedMode';
 import { toast } from '../../ui/toastStore';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
+import { useMarkRead } from '../conversations/reading';
+import { WaitingElsewhere } from '../conversations/WaitingElsewhere';
 import { GoalPanel } from './components/GoalPanel';
 import { Composer, type ComposerDraft } from './components/Composer';
+import { ReadOnlyBar } from './components/ReadOnlyBar';
 import { FileLinks } from './components/Markdown';
 import { JumpToLatest } from './components/JumpToLatest';
 import { MessageList } from './components/MessageList';
-import { selectFileNames, selectLastUserMessage, selectRunState } from './events/selectors';
+import { selectEndedTurn, selectFileNames, selectLastUserMessage, selectRunState } from './events/selectors';
 import { useConversation, type FirstMessage, type TurnExtras } from './hooks/useConversation';
 import { useDiscardedBack } from './hooks/useDiscardedBack';
 import { useFileLinks, type PaneViews } from './hooks/useFileLinks';
@@ -37,9 +40,11 @@ import { PlaceLabel } from './components/PlaceSelect';
 import { useFeedback } from './hooks/useFeedback';
 import { resolveMentions } from './mentions/resolve';
 import { SERVER_SOURCE, type ConversationSource } from './sources';
+import { useGoalOwned } from './goalOwner';
 import { useGoalArmed } from './useGoalArmed';
 import { turnEnded } from './turnEnds';
 import { cx } from '../../ui/cx';
+import { slotItems } from '../../slots/registry';
 
 // 运行详情（运行调试视图）不常用，点开时才加载
 const RunInspector = lazy(() => import('../debug/RunInspector'));
@@ -164,6 +169,8 @@ export function ConversationView({
     : (continuing.data ?? null);
   // 回答里的文件链接：在业务服务上执行的直接读服务端；别处执行的，确认了这里能继续（别的电脑上看本机会话不行）才能点开
   const here = server || (continuing.isSuccess && continuing.data === null);
+  // 来源明说这里不能继续（在别的电脑上执行）：只能看，输入框换成说明栏；问不到（执行环境没起来）是一时的，照旧灰掉输入框
+  const readOnly = continuing.isSuccess && continuing.data !== null ? continuing.data : null;
   // 消息区跟着最新的；往上翻了就不自动滚、给「回到最新」
   const { ref: scrollRef, atLatest, onScroll: onMessagesScroll, toLatest } = useFollowLatest();
   // 带会话预设的对话（例如创造模式）按智能体答，不看全局选的回答方式
@@ -186,6 +193,7 @@ export function ConversationView({
   useDiscardedBack(conversationId, state);
   const running = selectRunState(state) !== 'idle';
   const goalArmed = useGoalArmed(source.id, conversationId, state.goal, actions.goalArmed, running);
+  const goalOwned = useGoalOwned(conversationId);
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) {
@@ -224,6 +232,8 @@ export function ConversationView({
   // 网页嵌入页不看运行详情（embedMode.ts）
   const embedMode = useEmbedMode();
   const embedInspect = embedMode.inspect;
+  // 侧栏的「没看过」：看着的对话标已读（网页嵌入页没有侧栏，不标）
+  useMarkRead(conversationId, selectEndedTurn(state), embedInspect);
   const canInspect = embedInspect;
 
   const deliver = useCallback(
@@ -359,6 +369,12 @@ export function ConversationView({
       <div className={opening ? 'kw-chat kw-chat-intro' : 'kw-chat'}>
         {fileLinks.tools ? <div className="kw-chat-tools">{fileLinks.tools}</div> : null}
         {top}
+        {/* 放在文件链接的范围里：扩展画的东西里提到这段对话的文件（例如扩展的运行里每一步的产出）也能点开预览 */}
+        <FileLinks opener={fileLinks.opener}>
+          {slotItems('chat.top').map(({ Component }, index) => (
+            <Component key={index} conversationId={conversationId} running={running} />
+          ))}
+        </FileLinks>
         <div className="kw-chat-scroll" ref={scrollRef} onScroll={onMessagesScroll}>
           <ConnectionNotice state={connection} message={connectionMessage} />
           {opening ? intro(ask) : null}
@@ -392,47 +408,53 @@ export function ConversationView({
         ) : null}
         <div className="kw-composer-dock">
           {atLatest ? null : <JumpToLatest onClick={toLatest} />}
+          {embedInspect ? <WaitingElsewhere currentId={conversationId} /> : null}
           {above}
-          {/* 长任务目标的进度：按钮执行的是 /goal 命令，能在这里继续这段对话时才给 */}
-          {state.goal ? (
+          {/* 长任务目标的进度（照官方：进行中、已暂停、受阻才显示，做完收起）：按钮执行的是 /goal 命令，能在这里继续这段对话时才给；
+              扩展接管了这段对话的进度显示（插槽 chat.goal）的不显示 */}
+          {state.goal && state.goal.phase !== 'complete' && !goalOwned ? (
             <GoalPanel
               goal={goalArmed === undefined ? state.goal : { ...state.goal, armed: goalArmed }}
               run={commands?.run}
             />
           ) : null}
-          <Composer
-            running={running}
-            onSend={onSend}
-            onStop={cancel}
-            initialMentions={initialDraft?.mentions ?? firstMessage?.mentions}
-            initialDraft={initialDraft}
-            onOpenDraft={blocked === null ? onOpenDraft : undefined}
-            disabled={connection === 'failed' || blocked !== null}
-            answerMode={answerMode}
-            limits={source.limits}
-            {...(preset ? { preset: { items: [preset], value: preset.key } } : {})}
-            {...(surface ? { plugins: surface } : {})}
-            below={
-              server ? undefined : (
-                <div className="kw-place-row">
-                  <PlaceLabel source={source} />
-                  {source.Controls && blocked === null ? (
-                    <source.Controls conversationId={conversationId} />
-                  ) : null}
-                </div>
-              )
-            }
-            placeholder={blocked ?? (running ? undefined : placeholder)}
-            footnote={footnote ?? source.footnote}
-            conversationId={conversationId}
-            mentionScope={scoped ? { conversationId } : undefined}
-            fileReferences={references}
-            dropFiles={blocked === null ? dropFiles : undefined}
-            pickFiles={blocked === null ? pickFiles : undefined}
-            commands={commands}
-            onAttach={onAttach}
-            chooseModel={chooseModel}
-          />
+          {readOnly !== null ? (
+            <ReadOnlyBar reason={readOnly} footnote={footnote ?? source.footnote} />
+          ) : (
+            <Composer
+              running={running}
+              onSend={onSend}
+              onStop={cancel}
+              initialMentions={initialDraft?.mentions ?? firstMessage?.mentions}
+              initialDraft={initialDraft}
+              onOpenDraft={blocked === null ? onOpenDraft : undefined}
+              disabled={connection === 'failed' || blocked !== null}
+              answerMode={answerMode}
+              limits={source.limits}
+              {...(preset ? { preset: { items: [preset], value: preset.key } } : {})}
+              {...(surface ? { plugins: surface } : {})}
+              below={
+                server ? undefined : (
+                  <div className="kw-place-row">
+                    <PlaceLabel source={source} />
+                    {source.Controls && blocked === null ? (
+                      <source.Controls conversationId={conversationId} />
+                    ) : null}
+                  </div>
+                )
+              }
+              placeholder={blocked ?? (running ? undefined : placeholder)}
+              footnote={footnote ?? source.footnote}
+              conversationId={conversationId}
+              mentionScope={scoped ? { conversationId } : undefined}
+              fileReferences={references}
+              dropFiles={blocked === null ? dropFiles : undefined}
+              pickFiles={blocked === null ? pickFiles : undefined}
+              commands={commands}
+              onAttach={onAttach}
+              chooseModel={chooseModel}
+            />
+          )}
         </div>
       </div>
       {fileLinks.pane}

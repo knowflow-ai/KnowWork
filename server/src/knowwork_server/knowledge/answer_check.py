@@ -13,15 +13,19 @@
 - 分级加预设原因，不打分（不用定阈值）：answered 答上了、partial 只答了一部分、unanswered 没答上；
   没答全时写一句缺什么，原因五选一（REASONS：不该知识库答、片段里没有、含糊矛盾或过时、没用上、模型自己的知识）。
   不看回答引用了几条：智能体答不上来时常常还会引用沾边的背景，引用条数说明不了答没答上。
+  「在知识库里检索 X」「查一下 X」这类说法就是问 X 的内容：2026-12-11 判官把它当成「去查一遍」，回答如实说库里没有
+  就判成答上，库里缺的东西出不了缺口（同一个回答，问法换成「X 是谁」就判没答上），提示词里写明了。
 - 还给判官看前几轮问了什么（追问只看这一句判不了）和用户紧接着发的下一条（纠正、换说法都在里面），判出用户的反应
   （follow：纠正了摘原话、换说法记新说法）和相关片段出自哪个库（about）。这几样是扩展据此给配置建议（同义词、
-  版本过期……）的信号。刚答完、下一条还没来的等 wait_seconds 再判，等着的稍后再排一次。
+  版本过期……）的信号。不另等下一条：自动那批排在答完一小时后（BATCH_DELAY），到时下一条一般已经有了；「立即检查」
+  就是现在判，刚答完的那几轮看不到下一条。2026-12-11 起自动、手动只是触发时机不同，判的流程只有一份；原来判的
+  时候还按轮再等十分钟（答完不到十分钟、用户没接着说的跳过），刚问完点「立即检查」看起来像没反应。
 - 结论并进每轮汇总的知识事实（VERDICT_KEYS），判完删掉待判断那一行。用默认模型。
 - 一批的返回看不懂、或者缺了某几轮，这几轮留着下次再判，判 MAX_CHECK_TRIES 次都没结论就放弃（这一轮不算没答上）；
   模型调不通按服务问题重试（不算这一轮的次数）。
 - 管理端可以「立即检查」（check_now）：排队中的任务提到现在，不等整点。
 - 点踩（2026-11-26）：用户给这一轮点了踩的，判断时一起给模型看（选的分类、写的说明），点了踩就是用户的反应，不再等
-  下一条消息；结论里记下点了踩和说明（disliked、dislike_note，数据照抄、不经模型），配置建议拿它当证据。点赞不给：
+  判；结论里记下点了踩和说明（disliked、dislike_note，数据照抄、不经模型），配置建议拿它当证据。点赞不给：
   建议都是先试过才出的，用不上。已经判过的轮次后来被点踩、改了说明、撤回或改成赞（requeue_rated，评分存下时调），
   检索过知识库、在 RERATE_DAYS 天内的，从会话记录里取回最后一条助手回答，重新排进待判断。原来点踩只进运行记录和
   问答大盘，用户点了踩、下一条又没说哪里不对，这个信号就丢了。
@@ -30,7 +34,7 @@
 import json
 import logging
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -53,6 +57,10 @@ from .fetch_tool import FETCH_NAME
 from .tables import Citation, KnowledgeAnswerCheck, KnowledgeSearchHit, KnowledgeSearchLog
 
 log = logging.getLogger(__name__)
+
+# 一批判完后要做的事（扩展经 WorkerContext.on_answers_judged 登记，例如知识库接着排一次找建议）：在任务收尾的事务里拿到
+# （会话, 空间）；出错只记日志，不影响判断本身
+AnswerJudged = Callable[[AsyncSession, str], Awaitable[None]]
 
 # 放离线分析池：一次判 50 轮要调十次模型，原来放富化池，和新上传文档的图片描述、自动打标签抢槽；单独一池，
 # 不影响文档解析与富化
@@ -84,7 +92,6 @@ RERATE_DAYS = 30  # 判过以后才点的踩，这么多天内的轮次重新判
 CATEGORY_LABELS = {"task-result": "任务结果", "instruction-following": "指令理解与遵循",
                    "product-interaction": "产品功能与交互", "service-stability": "稳定性和速度",
                    "resource-cost": "资源使用与费用", "security-privacy-permission": "隐私与权限", "other": "其他"}
-NEXT_WAIT = 600.0  # 答完不到这么久、用户还没发下一条的先不判（纠正、换说法都在下一条里）
 MAX_MISSING = 200
 MAX_QUOTE = 200  # 纠正、换说法摘的原话
 
@@ -104,6 +111,8 @@ feedback 是用户给这一轮回答点了踩：category 是他选的问题类�
 怎么判：
 - 只按用户实际问的判断，不要替用户把问题扩大。问「有哪些」，回答列出了知识库里有的那些、并说明库里只有这些，算答上；
   用户没问的细节（主创、评分、日期之类）回答没写，不算缺。
+- 让你在知识库里查、找、检索、搜某样东西（「在知识库里检索 X」「查一下 X」），就是问 X 的内容，不是只要你去查一遍：
+  回答说库里没有 X，算 unanswered（content_missing），不因为「查过了、如实说了没有」算答上。
 - 回答里顺带的背景、建议、提示缺依据，不影响结论；只看回答问题的那部分。
 - 片段结尾是「…」的截短了，回答依据的内容可能在截掉的部分，回答引用了这个片段、内容又和片段前文对得上的，不算没依据。
 - images 是片段里图的描述，按图的顺序。图本身你看不到。用户只是要找这张图，回答把图放出来了，算答上；用户问图里画了
@@ -237,20 +246,23 @@ def _messages(batch: Sequence[Pending]) -> list[dict[str, str]]:
 
 
 class AnswerChecker:
-    def __init__(self, sessionmaker: async_sessionmaker, models: ModelClient, *,
-                 wait_seconds: float = NEXT_WAIT) -> None:
+    def __init__(self, sessionmaker: async_sessionmaker, models: ModelClient) -> None:
         self._sessionmaker = sessionmaker
         self._models = models
-        self._wait = wait_seconds
+        self._judged: dict[str, AnswerJudged] = {}
 
     def register(self, runner: JobRunner) -> None:
         runner.register(KIND, self.handle)
 
+    def on_judged(self, name: str, hook: AnswerJudged) -> None:
+        """登记一批判完后要做的事（同名的后登记的为准）。只在这次确实判出了结果时叫：只有等着下一条消息的不叫。"""
+        self._judged = {**self._judged, name: hook}
+
     async def handle(self, ctx: JobContext) -> Done | None:
         workspace_id = ctx.workspace_id
         async with ctx.stage("load") as stage:
-            pending, waiting = await self._pending(workspace_id)
-            stage.record(turns=len(pending), **({"waiting": waiting} if waiting else {}))
+            pending = await self._pending(workspace_id)
+            stage.record(turns=len(pending))
         judged = 0
         for start in range(0, len(pending), PER_CALL):
             batch = pending[start:start + PER_CALL]
@@ -260,38 +272,45 @@ class AnswerChecker:
                 stage.record(judged=len(verdicts))
                 judged += len(verdicts)
         full = len(pending) >= PER_RUN and judged > 0
-        if not full and not waiting:
+        heard = judged > 0 and bool(self._judged)
+        if not full and not heard:
             return None
 
-        # 一次没判完：马上接着排下一批（判不出来的那几轮不在这里打转，等下一小时）；只剩等下一条消息的：等够了再排，
-        # 不靠这个空间下一轮对话来触发（对话可能就到这为止了）
-        async def more(session: AsyncSession) -> None:
-            await enqueue(session, KIND, workspace_id=workspace_id, subject_id=workspace_id,
-                          **({} if full else {"delay": self._wait}))
+        # 一次没判完：马上接着排下一批（判不出来的那几轮不在这里打转，等下一小时）。判出了结果的告诉登记了的扩展
+        # （2026-12-11：知识库的找建议原来只在答完两小时后排一次，「立即检查」会把它提前用掉，判完就没人去找建议了）
+        async def after(session: AsyncSession) -> None:
+            if full:
+                await enqueue(session, KIND, workspace_id=workspace_id, subject_id=workspace_id)
+            if heard:
+                await self._tell(session, workspace_id)
 
-        return Done(apply=more)
+        return Done(apply=after)
 
-    async def _pending(self, workspace_id: str) -> tuple[list[Pending], int]:
-        """这一批要判的，和还在等下一条消息的有几轮（答完不到 wait_seconds、用户还没接着说）。"""
-        cutoff = datetime.now(UTC) - timedelta(seconds=self._wait)
+    async def _tell(self, session: AsyncSession, workspace_id: str) -> None:
+        for name, hook in self._judged.items():
+            try:
+                async with session.begin_nested():  # 保存点：一个扩展出错不连累别的扩展和排下一批
+                    await hook(session, workspace_id)
+            except Exception:
+                log.exception("telling %s that answers in %s were judged failed", name, workspace_id)
+
+    async def _pending(self, workspace_id: str) -> list[Pending]:
+        """这一批要判的（先答完的先判）"""
         async with self._sessionmaker() as session, session.begin():
             await set_workspace(session, workspace_id)
             checks = (await session.scalars(select(KnowledgeAnswerCheck).where(
                 KnowledgeAnswerCheck.workspace_id == workspace_id)
                 .order_by(KnowledgeAnswerCheck.created_at).limit(PER_RUN))).all()
-            pending, waiting = [], 0
+            pending = []
             for check in checks:
                 before, after = await _around(session, check.conversation_id, check.turn)
                 disliked = await _disliked(session, check.conversation_id, check.turn)
-                if after is None and disliked is None and check.created_at > cutoff:
-                    waiting += 1
-                    continue
                 snippets = await _snippets(session, check.conversation_id, check.turn, check.answer)
                 pending.append(Pending(
                     check.id, check.conversation_id, check.turn, check.question, check.answer, snippets,
                     await _looked_at_images(session, check.conversation_id, check.turn), before, after,
                     await _kb_of(session, check.conversation_id, [snippet["ref"] for snippet in snippets]), disliked))
-            return pending, waiting
+            return pending
 
     async def _judge(self, workspace_id: str, batch: Sequence[Pending]) -> dict[str, Verdict]:
         try:

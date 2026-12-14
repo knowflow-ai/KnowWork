@@ -1,10 +1,14 @@
-/** 技能行操作：详情 · 发布 · 启用/停用，更多里是上传新版本与删除。操作列一律文字按钮，最多露三个。 */
+/**
+ * 技能行操作：详情 · 发布 · 启用/停用，更多里是上传新版本与删除。操作列一律文字按钮，最多露三个。
+ * 扩展经插槽 admin.skills.item.actions 在最前面加操作（例如它登记的那种技能的编辑页入口），按技能类型决定给不给。
+ */
 import { useRef, useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { ChevronDown } from '@openai/apps-sdk-ui/components/Icon';
 import { Input } from '@openai/apps-sdk-ui/components/Input';
 import { Menu } from '@openai/apps-sdk-ui/components/Menu';
-import type { Skill } from '../../../api/skills';
+import { skillKind, type Skill } from '../../../api/skills';
+import { slotItems } from '../../../slots/registry';
 import { confirm } from '../../../ui/confirmStore';
 import { Dialog, DialogActions } from '../../../ui/Dialog';
 import { Field } from '../../../ui/Field';
@@ -73,6 +77,9 @@ export function SkillActions({ skill, onDetail }: Props) {
   const toggle = () => void actions.toggle.run({ skill, enabled: !skill.enabled });
   return (
     <span className="kw-row-actions">
+      {slotItems('admin.skills.item.actions').map(({ Component }, index) => (
+        <Component key={index} skill={{ id: skill.id, name: skill.name, kind: skillKind(skill) }} />
+      ))}
       <Button color="secondary" variant="ghost" size="sm" onClick={onDetail}>
         详情
       </Button>

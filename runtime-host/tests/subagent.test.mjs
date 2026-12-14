@@ -124,3 +124,41 @@ test('父会话释放时，子会话的待决审批随之取消，写入不执�
     await env.stop()
   }
 })
+
+test('子 Agent 做完后按名字 send_message 能接着用：宿主挂了官方会话查询服务（照 dsh-base，不开全文搜索）', async () => {
+  // 主智能体：派出 worker → 等它做完的通知 → 按名字发话 → 收尾；子智能体：先答一次，收到消息后再答一次
+  const counts = { parent: 0, child: 0 }
+  const parent = [
+    { tool: 'subagent', args: { description: '读材料', name: 'worker', prompt: '读一下材料' } },
+    { text: '等它做完' },
+    { tool: 'send_message', args: { agent: 'worker', message: '用户补充了回答，接着做' } },
+    { text: '已转告' },
+    { text: '完成' },
+  ]
+  const child = [{ text: '材料读完了' }, { text: '收到补充，做完了' }]
+  const gateway = await startOpenAiStub({
+    pick: body => (isChildRequest(body)
+      ? child[Math.min(counts.child++, child.length - 1)]
+      : parent[Math.min(counts.parent++, parent.length - 1)]),
+  })
+  const host = await startHost({ sequence: ['success'] }, {
+    KNOWWORK_MODEL_PROVIDER: 'knowwork-gateway',
+    KNOWWORK_MODEL: 'kw-chat',
+    KNOWWORK_MODEL_BASE_URL: gateway.baseURL,
+    KNOWWORK_MODEL_TOKEN: 'gw-token-sub-0003-cccccccc',
+  })
+  try {
+    await host.call('POST', '/v1/sessions', { sessionId: 'sub-msg' })
+    await host.call('POST', '/v1/sessions/sub-msg/messages', { text: '派个子 Agent' })
+    // 子 Agent 第二次回合结束：说明 send_message 把它叫醒了
+    const turnEnds = (frames) => frames.filter(subagentEvent('turn/end')).length
+    await collectEvents(host, 'sub-msg', (_frame, all) => turnEnds(all) >= 2, { timeoutMs: 60_000 })
+    const parentBodies = gateway.requests.filter(r => r.path.endsWith('/chat/completions') && !isChildRequest(r.body))
+    const sendResult = JSON.stringify(parentBodies.map(r => r.body.messages))
+    assert.ok(!sendResult.includes('requires the sessionQuery service'), 'send_message 报了缺会话查询服务')
+    assert.equal(counts.child, 2, '子 Agent 没有因为 send_message 再起一轮')
+  } finally {
+    await host.stop()
+    await gateway.close()
+  }
+})

@@ -7,6 +7,7 @@
  * 开在哪、关掉以后切到哪照 ui/docTabList.ts。
  * 标签除了文件还可以是插件界面（features/plugin-ui，照官方右侧栏插件的视图和文件标签排在同一条上）：记插件编号与界面编号，
  * 标题、内容按这段对话现在能用的插件界面现取，插件停用了的这个标签就不显示。
+ * 也可以是扩展登记的视图（插槽 chat.pane，例如一次运行的进度）：记视图的键、扩展自己的那一项和标签上的字，扩展卸了的不显示。
  */
 import { useCallback, useMemo } from 'react';
 import { create } from 'zustand';
@@ -19,16 +20,32 @@ export interface PluginTarget {
   readonly ui: string;
 }
 
-/** 右边那栏的一个标签：文件或插件界面 */
-export type PaneTarget = FileTarget | PluginTarget;
+/** 扩展登记的视图的标签（插槽 chat.pane）：哪种视图（key）、扩展自己的那一项（例如一次运行）、标签上写什么 */
+export interface ExtensionTarget {
+  readonly pane: string;
+  readonly id: string;
+  readonly title: string;
+}
+
+/** 右边那栏的一个标签：文件、插件界面或扩展的视图 */
+export type PaneTarget = FileTarget | PluginTarget | ExtensionTarget;
 
 export const isPluginTarget = (target: PaneTarget): target is PluginTarget => 'plugin' in target;
+export const isExtensionTarget = (target: PaneTarget): target is ExtensionTarget => 'pane' in target;
+export const isFileTarget = (target: PaneTarget): target is FileTarget => 'path' in target;
 
 /** 插件界面标签的编号；文件的就是路径（路径以 / 或盘符开头，不会撞上） */
 export const pluginTabId = (plugin: string, ui: string) => `plugin:${plugin}:${ui}`;
 
+/** 扩展视图标签的编号 */
+export const extensionTabId = (pane: string, id: string) => `pane:${pane}:${id}`;
+
 export const tabIdOf = (target: PaneTarget) =>
-  isPluginTarget(target) ? pluginTabId(target.plugin, target.ui) : target.path;
+  isPluginTarget(target)
+    ? pluginTabId(target.plugin, target.ui)
+    : isExtensionTarget(target)
+      ? extensionTabId(target.pane, target.id)
+      : target.path;
 
 export interface FileTabs {
   readonly items: readonly PaneTarget[];
@@ -51,13 +68,18 @@ const isId = (value: unknown): value is string =>
 
 function targetOf(value: unknown): PaneTarget | undefined {
   if (typeof value !== 'object' || value === null) return undefined;
-  const { path, line, plugin, ui } = value as {
+  const { path, line, plugin, ui, pane, id, title } = value as {
     path?: unknown;
     line?: unknown;
     plugin?: unknown;
     ui?: unknown;
+    pane?: unknown;
+    id?: unknown;
+    title?: unknown;
   };
   if (plugin !== undefined || ui !== undefined) return isId(plugin) && isId(ui) ? { plugin, ui } : undefined;
+  if (pane !== undefined || id !== undefined)
+    return isId(pane) && isId(id) && isId(title) ? { pane, id, title } : undefined;
   if (typeof path !== 'string' || path.length === 0 || path.length > MAX_PATH) return undefined;
   if (line === undefined) return { path };
   return Number.isSafeInteger(line) && (line as number) > 0 ? { path, line: line as number } : undefined;

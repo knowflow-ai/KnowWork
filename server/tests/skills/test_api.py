@@ -136,6 +136,51 @@ async def test_withdraw_and_available_over_http(client):
     assert (await client.post(f"{me}/{skill_id}/submission", headers=read_only)).status_code == 403
 
 
+def _flow_zip(name: str) -> bytes:
+    import io
+    import json
+    import zipfile
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("SKILL.md", f"---\nname: {name}\ndescription: 合同初审\n---\n\n照任务板做。\n")
+        archive.writestr("flow.json", json.dumps({"title": "合同初审", "steps": ["read"]}))
+    return buffer.getvalue()
+
+
+async def test_labelled_kinds_are_ordinary_skills_with_a_label(env, client):
+    """扩展登记的、带类型名的技能就是技能：各个列表、详情照常列出，另带类型名和显示名；提交记录也带。"""
+    from knowwork_server.skills.kinds import SkillKind
+    env.skills.kinds.add(SkillKind(id="flow", file="flow.json", max_bytes=1024, label="流程",
+                                   parse=lambda text, manifest: __import__("json").loads(text),
+                                   title=lambda definition: definition.get("title", "")))
+    app = FastAPI()
+    app.include_router(build_router(env.skills, env.access, principal))
+    app.include_router(build_submissions_router(env.skills.submissions, env.access, principal,
+                                                kinds=env.skills.kinds))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t") as http:
+        me = "/api/workspaces/ws1/me/skills"
+        plain = (await install(http, "dave", skill_zip("my-notes"), base=me)).json()["id"]
+        flow = (await install(http, "dave", _flow_zip("contract-flow"), base=me)).json()["id"]
+        space = (await install(http, "bob", _flow_zip("space-flow"))).json()["id"]
+        mine = {s["id"]: s for s in (await http.get(me, headers=who("dave"))).json()["skills"]}
+        assert set(mine) == {plain, flow}
+        assert (mine[flow]["kindLabel"], mine[flow]["title"]) == ("流程", "合同初审")
+        assert "kindLabel" not in mine[plain]
+        available = {s["name"]: s for s in (await http.get(f"{me}/available", headers=who("dave"))).json()["skills"]}
+        assert available["contract-flow"]["kindLabel"] == "流程" and "kindLabel" not in available["my-notes"]
+        [listed] = (await http.get("/api/workspaces/ws1/skills", headers=who("bob"))).json()["skills"]
+        assert (listed["id"], listed["kindLabel"], listed["title"]) == (space, "流程", "合同初审")
+        detail = (await http.get(f"/api/workspaces/ws1/skills/{space}", headers=who("bob"))).json()
+        assert (detail["kindLabel"], detail["title"]) == ("流程", "合同初审")
+
+        submitted = (await http.post(f"{me}/{flow}/submission", headers=who("dave"))).json()
+        assert (submitted["kindLabel"], submitted["title"]) == ("流程", "合同初审")
+        [pending] = (await http.get("/api/workspaces/ws1/skill-submissions", headers=who("bob"))).json()["submissions"]
+        assert (pending["kindLabel"], pending["title"]) == ("流程", "合同初审")
+        plain_sub = (await http.post(f"{me}/{plain}/submission", headers=who("dave"))).json()
+        assert "kindLabel" not in plain_sub and "title" not in plain_sub
+
+
 async def test_request_body_checks(client):
     bad_type = await client.post("/api/workspaces/ws1/skills", content=b"x",
                                  headers={**who("bob"), "content-type": "text/plain"})

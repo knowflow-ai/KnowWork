@@ -35,13 +35,15 @@ export function mySkillState(skill: Skill): StateText {
 export function submissionState(skill: Skill): StateText | undefined {
   const submission = skill.submission;
   if (!submission) return undefined;
+  // 版本号照 versionText 的规矩写：按包摘要编号的（没写版本号的技能）不显示
+  const version = versionText(submission.version);
   switch (submission.status) {
     case 'pending':
-      return { text: '待审核', note: `提交的是 ${submission.version}` };
+      return { text: '待审核', note: version ? `提交的是 ${version}` : undefined };
     case 'approved':
       return skill.publishedVersion && skill.publishedVersion !== submission.version
-        ? { text: '已进空间', note: `空间里是 ${submission.version}，可以提交新版本` }
-        : { text: '已进空间', note: submission.version };
+        ? { text: '已进空间', note: `空间里是${version ? ` ${version}` : '旧的一版'}，可以提交新版本` }
+        : { text: '已进空间', note: version };
     case 'rejected':
       return { text: '未通过', note: submission.reviewNote };
     default:
@@ -67,6 +69,16 @@ export const SOURCE_TEXT: Record<SkillSource, string> = {
   personal: '我的',
   bundled: '内置',
 };
+
+/**
+ * 卡片上写的版本：数字开头的加「v」（「v1.0」）；SKILL.md 没写版本时发布用内容摘要的前 12 位当版本号（skills/service.py
+ * 的 _release_version，分得开每次发布），这串给人看没有意义，卡片上不写（2026-12-12 设计稿）。
+ */
+export function versionText(version: string | null | undefined): string | undefined {
+  const value = (version ?? '').trim();
+  if (!value || /^[0-9a-f]{12}$/.test(value)) return undefined;
+  return /^\d/.test(value) ? `v${value}` : value;
+}
 
 /** 按名称或说明搜索。 */
 export function filterByKeyword<T extends Pick<AvailableSkill, 'name' | 'description'>>(

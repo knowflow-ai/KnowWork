@@ -162,6 +162,7 @@ export function createSession(sessionId, policy) {
     answerModes: new Map(),
     owner: undefined,
     agent: undefined,
+    agentSkills: new Map(),
   }
   sessions.set(sessionId, state)
   return state
@@ -169,6 +170,24 @@ export function createSession(sessionId, policy) {
 
 export function getSession(sessionId) {
   return sessions.get(sessionId)
+}
+
+/**
+ * 子会话能用哪些技能（扩展按子智能体收窄技能用，例如每个节点的成员只开勾选的那几个）：记在根会话的状态上，跟根会话一起释放。
+ * 技能提供方给这个子智能体列目录、加载正文时按它过滤（agent-skills.mjs）；没设就是不收窄，names 给 undefined 撤掉。
+ * 要在建子智能体之前设（建的时候技能提供方就会列目录）。
+ * @param {SessionState} root
+ * @param {string} childSessionId
+ * @param {Iterable<string> | undefined} names
+ */
+export function setAgentSkills(root, childSessionId, names) {
+  if (names === undefined) root.agentSkills.delete(childSessionId)
+  else root.agentSkills.set(childSessionId, new Set(names))
+}
+
+/** @returns {Set<string> | undefined} */
+export function agentSkillsOf(root, childSessionId) {
+  return root?.agentSkills?.get(childSessionId)
 }
 
 const MAX_LINEAGE = 10_000

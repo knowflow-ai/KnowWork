@@ -43,6 +43,9 @@ class QuotaExceeded(Exception):
 
 
 QuotaCheck = Callable[[TurnStart], Awaitable[None]]  # 能开始就返回；不能抛 QuotaExceeded
+# (workspace_id, user_id) → 这个人此刻还能用多少 token（个人和空间两项里更紧的那个）；不限额返回 None。
+# 给要先估用量再开跑的功能用（例如批准一份要跑很多轮的计划前，看额度够不够）；只是估，真正拦的仍是每一轮开始前的判定
+QuotaRemaining = Callable[[str, str], Awaitable[int | None]]
 
 
 class QuotaPolicies:
@@ -50,14 +53,24 @@ class QuotaPolicies:
 
     def __init__(self) -> None:
         self._check: QuotaCheck | None = None
+        self._remaining: QuotaRemaining | None = None
 
-    def set(self, check: QuotaCheck) -> None:
+    def set(self, check: QuotaCheck, *, remaining: QuotaRemaining | None = None) -> None:
+        """登记判定，可以一并登记余额查询（不登记时 remaining 一律是 None）。"""
         if self._check is not None:
             raise ValueError("已经登记过配额判定")
         self._check = check
+        self._remaining = remaining
 
     def __bool__(self) -> bool:
         return self._check is not None
+
+    async def remaining(self, workspace_id: str, user_id: str) -> int | None:
+        """这个人此刻还能用多少 token；没登记余额查询、或不限额时是 None（调用方当作「不知道」，不拦）。
+        查询自己出错照样抛出去，由调用方决定怎么说。"""
+        if self._remaining is None:
+            return None
+        return await self._remaining(workspace_id, user_id)
 
     async def before_turn(self, start: TurnStart) -> None:
         """开始一轮之前调；超了抛 QuotaExceeded。判定自己出错（例如数据库一时连不上）也照样抛出去：这一轮不发，

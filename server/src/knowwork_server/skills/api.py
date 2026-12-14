@@ -6,6 +6,7 @@
 - 个人技能 `/api/workspaces/{workspace_id}/me/skills`：要求空间成员，服务层只认本人的技能。上传即发布，没有发布接口；
   列表里每个技能带最近一次提交（submission）与没生效的原因（inactive）；`/me/skills/available` 是我在对话里
   能用的全部技能（企业、空间、个人、内置）；提交到空间与审核的路由在 submissions_api。
+扩展登记的、带类型名的技能（kinds.py）在列表和详情里另带 kindLabel 与 title，界面据此标出是哪一种、显示它的名字。
 
 安装与更新草稿的请求体是 ZIP 原始字节（Content-Type: application/zip），边读边计数，超过上限立即 413。
 更新草稿与发布可以带 `If-Match: <draft_revision>` 做乐观并发。
@@ -24,7 +25,7 @@ from ..audit.context import annotate
 from ..auth.principal import Principal
 from .errors import SkillError
 from .service import SkillService
-from .views import Actor
+from .views import Actor, SkillView
 
 if TYPE_CHECKING:
     from . import Skills
@@ -122,6 +123,12 @@ def _install_route(router: APIRouter, service: SkillService, base: str, scope: s
         return (await call_service(service.install(actor, scope, archive))).to_json()
 
 
+def _shown(skills: "Skills", view: SkillView) -> dict:
+    """技能的 JSON，带类型的另加类型名与显示名（按草稿，没有草稿清单时按发布版本）。"""
+    display = skills.kinds.display(view.draft or view.published)
+    return {**view.to_json(), **(display.to_json() if display else {})}
+
+
 def _workspace_collection(router: APIRouter, skills: "Skills", member) -> None:
     Who = Annotated[Principal, Depends(member)]
     _install_route(router, skills.service, "/skills", "workspace", Who)
@@ -132,7 +139,7 @@ def _workspace_collection(router: APIRouter, skills: "Skills", member) -> None:
         每个技能带在对话里没生效的原因（inactive：被同名的企业技能顶掉、认领的工具已被企业技能占用）。"""
         views = await call_service(skills.service.list(actor_of(who, workspace_id, write=False), "workspace"))
         inactive = await skills.delivery.catalog.inactive_workspace(workspace_id)
-        return {"skills": [{**view.to_json(), "inactive": inactive.get(view.id)} for view in views]}
+        return {"skills": [{**_shown(skills, view), "inactive": inactive.get(view.id)} for view in views]}
 
 
 def _personal_collection(router: APIRouter, skills: "Skills", member) -> None:
@@ -147,7 +154,8 @@ def _personal_collection(router: APIRouter, skills: "Skills", member) -> None:
         views = await call_service(skills.service.list(actor, "personal"))
         latest = await call_service(skills.submissions.latest(actor))
         inactive = await skills.delivery.catalog.inactive_personal(workspace_id, actor.user_id)
-        return {"skills": [{**view.to_json(), "submission": latest[view.id].to_json() if view.id in latest else None,
+        return {"skills": [{**_shown(skills, view),
+                            "submission": latest[view.id].to_json() if view.id in latest else None,
                             "inactive": inactive.get(view.id)} for view in views]}
 
     @router.get("/me/skills/available")
@@ -156,7 +164,11 @@ def _personal_collection(router: APIRouter, skills: "Skills", member) -> None:
         对话里能 @ 或会被自动用上的全部技能：授权给我的空间技能、我的个人技能、内置技能。"""
         actor = actor_of(who, workspace_id, write=False)
         found = await skills.available.for_user(workspace_id, actor.user_id)
-        return {"skills": [skill.to_json() for skill in found]}
+        def shown(skill) -> dict:
+            display = skills.kinds.describe(skill.kind, skill.kind_definition, skill.name)
+            return {**skill.to_json(), **(display.to_json() if display else {})}
+
+        return {"skills": [shown(skill) for skill in found]}
 
 
 def _items(router: APIRouter, service: SkillService, base: str, scope: str, permission) -> None:
@@ -169,7 +181,9 @@ def _items(router: APIRouter, service: SkillService, base: str, scope: str, perm
     async def detail(workspace_id: IdPath, skill_id: IdPath, who: Reader):
         """一个技能的详情"""
         view, releases = await call_service(service.get(actor_of(who, workspace_id, write=False), skill_id, scope=scope))
-        return {**view.to_json(), "releases": [release.to_json() for release in releases]}
+        display = service.kinds.display(view.draft or view.published)  # 带类型的标出类型名与显示名
+        return {**view.to_json(), **(display.to_json() if display else {}),
+                "releases": [release.to_json() for release in releases]}
 
     @router.put(f"{item}/draft")
     async def replace_draft(workspace_id: IdPath, skill_id: IdPath, request: Request, who: Editor,

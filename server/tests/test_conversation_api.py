@@ -335,3 +335,83 @@ async def test_commands_list_and_run_on_the_host(sessionmaker, conversation_id):
         assert (await client.get(f"{CONV}/c-missing/commands", headers=AUTH)).status_code == 404
     assert kernel.sent == [] if hasattr(kernel, "sent") else True
     await pump.close()
+
+
+async def test_list_shows_running_waiting_unread_and_failed(sessionmaker, conversation_id):
+    """侧栏会话状态（2026-12-11 起）：在跑、等你（这一轮停下来等审批或提问）、没看过（最近结束的一轮比看到的新，或手动标了
+    未读）、失败（没看过且最近结束的一轮失败）。打开对话报已读时带上页面上看到的轮次：结束那一行是后台写的，可能还没落库"""
+    from datetime import UTC, datetime
+
+    from sqlalchemy import update
+
+    from knowwork_server.conversations.models import RunSummary
+
+    async def turn(number, status, waiting=None):
+        async with sessionmaker() as session, session.begin():
+            session.add(RunSummary(conversation_id=conversation_id, turn=number, workspace_id="default",
+                                   user_id="dev-user", question="问", status=status, started_at=datetime.now(UTC),
+                                   tools=[], facts={}, waiting=waiting))
+
+    client, pump = api(FakeKernel(), sessionmaker)
+
+    async def state():
+        items = (await client.get(CONV, headers=AUTH)).json()["items"]
+        item = next(i for i in items if i["id"] == conversation_id)
+        return {key: item[key] for key in ("running", "waiting", "unread", "failed")}
+
+    async with client:
+        assert await state() == {"running": False, "waiting": None, "unread": False, "failed": False}
+        await turn(1, "completed")
+        assert await state() == {"running": False, "waiting": None, "unread": True, "failed": False}
+        assert (await client.post(f"{CONV}/{conversation_id}/read", json={"turn": 1}, headers=AUTH)).status_code == 204
+        assert (await state())["unread"] is False
+        await turn(2, "running", waiting="approval")
+        assert await state() == {"running": True, "waiting": "approval", "unread": False, "failed": False}
+        async with sessionmaker() as session, session.begin():
+            await session.execute(update(RunSummary).where(RunSummary.turn == 2)
+                                  .values(status="failed", waiting=None))
+        assert await state() == {"running": False, "waiting": None, "unread": True, "failed": True}
+        assert (await client.post(f"{CONV}/{conversation_id}/read", json={}, headers=AUTH)).status_code == 204
+        assert (await state())["unread"] is False, "不带轮次就读到最近结束的一轮"
+        assert (await client.post(f"{CONV}/{conversation_id}/read", json={"turn": 1}, headers=AUTH)).status_code == 204
+        assert (await state())["unread"] is False, "已读只往前走"
+        assert (await client.post(f"{CONV}/{conversation_id}/unread", headers=AUTH)).status_code == 204
+        assert (await state())["unread"] is True
+        assert (await client.post(f"{CONV}/c_missing/read", json={}, headers=AUTH)).status_code == 404
+        assert (await client.post(f"{CONV}/{conversation_id}/read", json={"turn": -1}, headers=AUTH)).status_code == 422
+    await pump.close()
+
+
+async def test_list_stops_spinning_on_a_turn_whose_end_never_came(sessionmaker, conversation_id):
+    """宿主在一轮中途重启，这一轮的结束帧再也不会来，每轮汇总停在 running：开了 6 小时以上的不再算在跑（侧栏不一直转圈、
+    页面不一直每 5 秒刷新）；在等人回答提问的可以一直挂着，照样算；刚开始的照常算在跑"""
+    from datetime import UTC, datetime, timedelta
+
+    from sqlalchemy import update
+
+    from knowwork_server.conversations.models import RunSummary
+
+    client, pump = api(FakeKernel(), sessionmaker)
+
+    async def state():
+        items = (await client.get(CONV, headers=AUTH)).json()["items"]
+        item = next(i for i in items if i["id"] == conversation_id)
+        return {key: item[key] for key in ("running", "waiting")}
+
+    async def latest(started, waiting=None):
+        async with sessionmaker() as session, session.begin():
+            await session.execute(update(RunSummary).where(RunSummary.conversation_id == conversation_id)
+                                  .values(started_at=started, waiting=waiting))
+
+    async with sessionmaker() as session, session.begin():
+        session.add(RunSummary(conversation_id=conversation_id, turn=1, workspace_id="default", user_id="dev-user",
+                               question="问", status="running", started_at=datetime.now(UTC), tools=[], facts={}))
+    async with client:
+        assert await state() == {"running": True, "waiting": None}
+        await latest(datetime.now(UTC) - timedelta(hours=7))
+        assert await state() == {"running": False, "waiting": None}, "结束帧丢了的不再算在跑"
+        await latest(datetime.now(UTC) - timedelta(hours=7), waiting="input")
+        assert await state() == {"running": True, "waiting": "input"}, "等人回答提问的照样挂着"
+        await latest(datetime.now(UTC) - timedelta(hours=7), waiting="approval")
+        assert await state() == {"running": False, "waiting": None}, "审批 30 分钟就超时，等了 7 小时的也是结束帧丢了"
+    await pump.close()

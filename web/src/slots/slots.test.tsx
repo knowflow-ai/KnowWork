@@ -57,24 +57,17 @@ describe('前端插槽', () => {
 
   it('扩展的菜单项插进同名分组，没有的分组新起一组', () => {
     register('admin.nav', {
-      group: '能力接入',
-      item: { to: '/admin/library', label: '知识库', icon: <BookOpen /> },
+      group: '智能体与能力',
+      item: { to: '/admin/library', label: '扩展能力', icon: <BookOpen /> },
       before: 1,
     });
     register('admin.nav', { group: '扩展', item: { to: '/admin/x', label: '扩展页', icon: <BookOpen /> } });
     const groups = adminNav();
-    const access = groups.find((group) => group.label === '能力接入')!;
-    expect(access.items.map((item) => item.label)).toEqual([
-      '知识源',
-      '知识库',
-      '技能',
-      '工具与 MCP',
-      '插件',
-      '渠道',
-    ]);
+    const access = groups.find((group) => group.label === '智能体与能力')!;
+    expect(access.items.map((item) => item.label)).toEqual(['技能', '扩展能力', '工具与 MCP', '插件']);
     expect(groups.at(-1)?.label).toBe('扩展');
     // 内置导航不被改动
-    expect(ADMIN_NAV.find((group) => group.label === '能力接入')!.items).toHaveLength(5);
+    expect(ADMIN_NAV.find((group) => group.label === '智能体与能力')!.items).toHaveLength(3);
   });
 
   it('扩展的系统菜单项（例如空间管理）排在「模型」后面，内置的系统分组不被改动', () => {
@@ -156,7 +149,7 @@ describe('前端插槽', () => {
     expect(screen.getByRole('link', { name: '专家' })).not.toHaveClass('is-active');
   });
 
-  it('输入框左上角回答方式后面放扩展的一小段，拿得到会话 id 与回答方式；固定了回答方式的输入框不放', () => {
+  it('输入框外左上角放扩展的一小段，拿得到会话 id 与回答方式；固定了回答方式的输入框不放', () => {
     routeFetch({
       'GET /api/workspaces/default/conversations/mention-options': jsonResponse({
         bases: [],

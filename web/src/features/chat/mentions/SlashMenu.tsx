@@ -1,5 +1,6 @@
 /**
  * / 菜单：浮在输入框上方，和 @ 菜单同一个样子。两组：技能（按什么做法来做，这一问照常发给模型）、命令（直接执行，不发给模型）。
+ * 扩展登记的、带类型名的技能按类型各成一组（组名、小标签写类型名，行上写给人看的名字）。
  * 焦点留在输入框里，点选时不抢焦点。
  */
 import { Bolt, Terminal } from '@openai/apps-sdk-ui/components/Icon';
@@ -8,7 +9,8 @@ import { MY_PLUGINS } from '../../admin/plugins/PluginsPage';
 import { cx } from '../../../ui/cx';
 import { pointerMoved, useScrollIntoView } from './scrollActive';
 import type { MouseEvent } from 'react';
-import { commandText, type SlashRow } from './slash';
+import { skillTitle } from '../../../api/mentions';
+import { commandText, sectionOf, type SlashRow } from './slash';
 import { SLASH_MENU_ID, slashOptionId, type SlashMenu as Menu } from './useSlashMenu';
 
 const keep = (event: { preventDefault(): void }) => event.preventDefault();
@@ -17,6 +19,11 @@ const SECTIONS = {
   skill: '技能 · 按这个技能的做法来完成，这一问照常发出',
   command: '命令 · 直接执行，不发给模型',
 } as const;
+
+function sectionTitle(row: SlashRow): string {
+  if (row.kind === 'command') return SECTIONS.command;
+  return row.skill.kindLabel ? `${row.skill.kindLabel} · 选中后照它来完成，这一问照常发出` : SECTIONS.skill;
+}
 
 function RowView({
   row,
@@ -43,16 +50,17 @@ function RowView({
     onClick: () => menu.choose(row),
   };
   if (row.kind === 'skill') {
+    const label = row.skill.kindLabel ?? '技能';
     return (
-      <div {...common} aria-label={`技能 ${row.skill.name}`}>
+      <div {...common} aria-label={`${label} ${skillTitle(row.skill)}`}>
         <span className="kw-mention-icon">
           <Bolt />
         </span>
         <span className="kw-mention-text">
-          <span className="kw-mention-name">{row.skill.name}</span>
+          <span className="kw-mention-name">{skillTitle(row.skill)}</span>
           {row.skill.description ? <span className="kw-mention-detail">{row.skill.description}</span> : null}
         </span>
-        <span className="kw-mention-kind">技能</span>
+        <span className="kw-mention-kind">{label}</span>
       </div>
     );
   }
@@ -89,9 +97,9 @@ export function SlashMenu({
       <div className="kw-mention-title">用 / 选技能或命令 · 接着打字查找</div>
       <div id={SLASH_MENU_ID} className="kw-mention-list" role="listbox" aria-label="/ 技能与命令">
         {menu.rows.map((row, index) => [
-          menu.rows[index - 1]?.kind !== row.kind ? (
-            <div className="kw-mention-section" role="presentation" key={`h-${row.kind}`}>
-              {SECTIONS[row.kind]}
+          index === 0 || sectionOf(menu.rows[index - 1]!) !== sectionOf(row) ? (
+            <div className="kw-mention-section" role="presentation" key={`h-${sectionOf(row)}`}>
+              {sectionTitle(row)}
             </div>
           ) : null,
           <RowView

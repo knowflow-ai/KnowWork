@@ -29,7 +29,16 @@ import { FilesButton, FilesPane, ReloadButton } from '../files/FilesPane';
 import { workspacePathOf } from '../files/treePaths';
 import { useFilesPanel, useFilesShortcut } from '../files/useFilesPanel';
 import type { DirectoryListing } from '../sources';
-import { isPluginTarget, tabIdOf, useFileTabs, type PaneTarget, type PluginTarget } from './fileTabs';
+import { slotItems } from '../../../slots/registry';
+import {
+  isExtensionTarget,
+  isFileTarget,
+  tabIdOf,
+  useFileTabs,
+  type ExtensionTarget,
+  type PaneTarget,
+  type PluginTarget,
+} from './fileTabs';
 
 /** 右边这栏里的插件界面（features/plugin-ui 给）：标签的样子与内容 */
 export interface PaneViews {
@@ -181,16 +190,31 @@ export function useFileLinks(
         : {}),
     };
   }, [conversationId, files, open]);
-  // 插件界面的标签：插件停用了、界面没了的不显示（标签留在记录里，插件回来了照旧）
-  const viewOf = useCallback(
-    (target: PluginTarget): PaneItem | undefined => {
-      const parts = views?.view(target);
-      return parts ? { kind: 'view', id: `${conversationId}\n${tabIdOf(target)}`, ...parts } : undefined;
+  // 不是文件的标签：插件界面（插件停用了、界面没了的不显示）、扩展登记的视图（扩展卸了的不显示）；标签留在记录里，回来了照旧
+  const partsOf = useCallback(
+    (target: PluginTarget | ExtensionTarget) => {
+      if (!isExtensionTarget(target)) return views?.view(target);
+      const pane = slotItems('chat.pane').find((item) => item.key === target.pane);
+      if (pane === undefined) return undefined;
+      const { Icon, Component, Actions } = pane;
+      return {
+        name: target.title,
+        icon: <Icon />,
+        content: <Component conversationId={conversationId} id={target.id} />,
+        ...(Actions ? { actions: <Actions conversationId={conversationId} id={target.id} /> } : {}),
+      };
     },
     [views, conversationId],
   );
+  const viewOf = useCallback(
+    (target: PluginTarget | ExtensionTarget): PaneItem | undefined => {
+      const parts = partsOf(target);
+      return parts ? { kind: 'view', id: `${conversationId}\n${tabIdOf(target)}`, ...parts } : undefined;
+    },
+    [partsOf, conversationId],
+  );
   const itemOf = useCallback(
-    (target: PaneTarget): PaneItem | undefined => (isPluginTarget(target) ? viewOf(target) : fileOf(target)),
+    (target: PaneTarget): PaneItem | undefined => (isFileTarget(target) ? fileOf(target) : viewOf(target)),
     [viewOf, fileOf],
   );
   const tabFiles = useMemo(
@@ -202,11 +226,11 @@ export function useFileLinks(
   // 窗口窄到放不下两栏时，展开着的那栏的当前文件改到抽屉里看；关掉抽屉就是收起那一栏（标签留着）
   const drawerTarget = side ? undefined : (sheet ?? (tabs.expanded ? activeTab : undefined));
   const drawerFile = useMemo(
-    () => (drawerTarget === undefined || isPluginTarget(drawerTarget) ? undefined : fileOf(drawerTarget)),
+    () => (drawerTarget !== undefined && isFileTarget(drawerTarget) ? fileOf(drawerTarget) : undefined),
     [drawerTarget, fileOf],
   );
   const drawerView =
-    drawerTarget !== undefined && isPluginTarget(drawerTarget) ? views?.view(drawerTarget) : undefined;
+    drawerTarget !== undefined && !isFileTarget(drawerTarget) ? partsOf(drawerTarget) : undefined;
   const { collapse, expand, select: selectTab, close: closeTabs } = fileTabs;
   const closeDrawer = useCallback(() => {
     if (sheet !== undefined) closeSheet();
@@ -221,16 +245,15 @@ export function useFileLinks(
   const client = useQueryClient();
   const root = client.getQueryData<DirectoryListing>(filesKey(conversationId, ''))?.root ?? null;
   const shown = side ? activeTab : drawerTarget;
-  const current =
-    shown && !isPluginTarget(shown) ? (workspacePathOf(shown.path, root) ?? undefined) : undefined;
+  const current = shown && isFileTarget(shown) ? (workspacePathOf(shown.path, root) ?? undefined) : undefined;
   const { reveal } = panel;
   useEffect(() => {
     if (panel.open) reveal(current);
   }, [panel.open, current, reveal]);
   const toggle = useCallback(() => panel.toggle(side), [panel, side]);
-  // 插件界面：窗口放得下两栏就进标签，放不下开抽屉（同文件）
+  // 插件界面、扩展的视图：窗口放得下两栏就进标签，放不下开抽屉（同文件）
   const openView = useCallback(
-    (target: PluginTarget) => {
+    (target: PluginTarget | ExtensionTarget) => {
       if (wide) {
         setSheet(undefined);
         openTab(target);
@@ -239,6 +262,11 @@ export function useFileLinks(
       }
     },
     [wide, openTab],
+  );
+  // 交给回答与扩展组件的打开器带上打开扩展视图（openView 在上面打开器之后才定义，这里合进去）
+  const openerWithPanes = useMemo<FileOpener | undefined>(
+    () => (opener ? { ...opener, openPane: openView } : undefined),
+    [opener, openView],
   );
   useFilesShortcut(browsable !== undefined, toggle);
   const tree = browsable
@@ -309,7 +337,7 @@ export function useFileLinks(
       </>
     ) : null;
   return {
-    opener,
+    opener: openerWithPanes,
     preview,
     pane,
     paneMode: side ? 'file' : filesPane ? 'files' : null,

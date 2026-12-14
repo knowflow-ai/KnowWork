@@ -1,4 +1,5 @@
 /** 从界面状态推导显示用的值，均为纯函数。 */
+import { turnOfRun } from '../../../api/debug';
 import type { Mention } from '../../../api/mentions';
 import { INTERNAL_TOOLS } from './runs';
 import { stepLabel, toolLabel } from './stepLabels';
@@ -15,6 +16,14 @@ import type {
   TimelineEntry,
 } from './types';
 import { visibleCommands } from './commands';
+
+const ENDED = new Set(['completed', 'failed', 'cancelled']);
+
+/** 最近结束的一轮（答完、失败、取消）是第几轮，侧栏的已读用（conversations/reading.ts）；还没有结束的为 undefined */
+export function selectEndedTurn(state: ChatState): number | undefined {
+  const runId = [...state.runOrder].reverse().find((id) => ENDED.has(state.runs[id]?.status ?? ''));
+  return runId === undefined ? undefined : turnOfRun(runId);
+}
 
 export function selectRunState(state: ChatState): RunState {
   if (state.approvals.some((a) => a.status === 'pending')) return 'waiting-approval';

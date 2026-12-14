@@ -15,12 +15,15 @@ from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from ..access.api import ProfileLookup
 from ..access.service import AccessService
 from ..attachments.mineru import MinerUProvider
+from ..audit.names import NameResolvers
 from ..channels.targets import ChannelTargets
 from ..config import Settings
 from ..content_safety.sources import WordSources
+from ..conversations.agent_scopes import AgentScopes
 from ..conversations.answer_modes import AnswerModes
 from ..conversations.background import BackgroundTurns, LocalBackground
 from ..conversations.device import DeviceConversations
+from ..conversations.mention_api import MentionSources
 from ..conversations.mention_kinds import MentionKinds
 from ..conversations.quota import QuotaPolicies
 from ..conversations.scopes import ConversationScopes
@@ -41,6 +44,7 @@ from ..identity.sso import RedirectLogins
 from ..identity.verify_files import VerifyFiles
 from ..jobs import JobRunner
 from ..jobs.gate import Gate, LocalGate
+from ..knowledge.answer_check import AnswerJudged
 from ..knowledge.links import LinkSigner
 from ..knowledge.provided import ProvidedSources
 from ..models.client import ModelClient
@@ -48,6 +52,7 @@ from ..models.recorder import UsageReader
 from ..office import OfficeRuntime
 from ..sandbox.contract import SessionSandbox
 from ..sessionfiles.storage import SessionStores
+from ..skills.for_extensions import ExtensionSkills
 from ..skills.platform import PlatformSkillAdmin
 from ..tools.mcp.enterprise import EnterpriseMcpAdmin
 from ..tools.provided import ProvidedTools
@@ -117,6 +122,13 @@ class ApiContext:
     # 企业技能的管理（系统管理员）：上传、换版本、发布、启停、删除、发给哪些空间、从空间技能收为企业技能。
     # 存储与会话里的三段清单在开源，管理的接口与页面由扩展提供；没给时扩展不挂企业技能的管理视图
     platform_skills: PlatformSkillAdmin | None = None
+    # 技能（skills/for_extensions.py）：登记技能类型（kinds.add，根目录下多一份结构化定义，装包时校验、随发布冻结）、
+    # 按人取会话里能用的技能与它的定义（session_skill）、读草稿（draft，要编辑权）、改草稿与发布（service，权限照旧）、
+    # 写运行事实（runs）。做「某种技能」的编辑页与运行用；没给时扩展不挂这类功能
+    skills: ExtensionSkills | None = None
+    # 这个人此刻能 @ 哪些（同输入框 @ 菜单的候选：知识库、文件、MCP 服务、技能、扩展登记的类型，conversations/mention_api.py）：
+    # 扩展的编辑页要让人或模型挑对象、发起前核对对象还能不能用时按它，权限判断只有这一份；没给时扩展不挂这类功能
+    mentionables: MentionSources | None = None
     # 企业 MCP 的管理（系统管理员）：登记、改、同步、工具三档、发给哪些空间、删除。会话里的工具、空间管理员的停用与收窄、
     # 成员的连接都在开源，管理的接口与页面由扩展提供（同企业技能）
     enterprise_mcp: EnterpriseMcpAdmin | None = None
@@ -163,6 +175,8 @@ class ApiContext:
     # 登记用量配额的判定（conversations/quota.py，quota.set）：各端开始一轮、定时任务到点激活之前调，超了抛 QuotaExceeded。
     # 只能登记一个；没登记时不限制
     quota: QuotaPolicies = field(default_factory=QuotaPolicies)
+    # 登记子会话范围的提供者（conversations/agent_scopes.py，agent_scopes.add）：子智能体发起的业务工具调用按它再收窄（知识检索只查给它的知识库与文件，MCP 只开给它的服务）。扩展自己的资源按 resources 自己收窄
+    agent_scopes: AgentScopes = field(default_factory=AgentScopes)
     # 只读的用量汇总（models/recorder.py 的 summary）：按人、按模型、按天，「哪一天」按 settings.usage_timezone 切
     usage: UsageReader | None = None
     # 编辑对话里的文件（documents/editing.py）：核对对话归本人、读最新的一份、存盘成新的一版并写回会话沙箱。
@@ -178,6 +192,9 @@ class ApiContext:
     content_safety_sources: WordSources = field(default_factory=WordSources)
     # 文档解析的部署方式：扩展登记自己提供的（地址固定、只填令牌），「模型 → 文档解析」里就能选。worker 那边也要登记一次
     parser_kinds: ParserKinds = field(default_factory=ParserKinds)
+    # 审计页里扩展资源的名字（audit/names.py，audit_names.add(资源类型, 取名函数)）：例如知识库，审计写「修改了知识库『差旅』」
+    # 而不是编号。动作名在路由上用 audit.actions.audited 声明，句子由前端插槽 audit.sentences 给
+    audit_names: NameResolvers = field(default_factory=NameResolvers)
 
 
 @dataclass(frozen=True)
@@ -206,6 +223,9 @@ class WorkerContext:
     identities: IdentityLookup | None = None
     # 替用户发起后台对话（conversations/background.py）：建会话、按回答方式发一轮、看状态、取消；会话不进本人的「最近」
     turns: BackgroundTurns | None = None
+    # 登记「判断回答答上了没有」（knowledge/answer_check.py）判完一批后要做的事：on_answers_judged(名字, 函数)，函数在任务
+    # 收尾的事务里拿到（会话, 空间），只在这次确实判出了结果时叫，例如知识库接着排一次找建议。出错只记日志
+    on_answers_judged: Callable[[str, AnswerJudged], None] = lambda name, hook: None
 
 
 class Extension(Protocol):

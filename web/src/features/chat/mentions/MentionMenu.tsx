@@ -92,7 +92,14 @@ function header(row: Row, previous: Row | undefined, menu: Menu) {
   );
 }
 
-export function MentionMenu({ menu }: { readonly menu: Menu }) {
+export function MentionMenu({
+  menu,
+  title = '用 @ 点名这一问的范围 · 接着打字查找，→ 进入分组',
+}: {
+  readonly menu: Menu;
+  /** 菜单顶上那句（没进分组时）：不在对话里用时换成自己的说法 */
+  readonly title?: string;
+}) {
   if (!menu.open) return null;
   const current = menu.group ? groupMeta(menu.group, menu.options.extensions) : null;
   return (
@@ -104,7 +111,7 @@ export function MentionMenu({ menu }: { readonly menu: Menu }) {
           <span className="kw-mention-detail">{current.effect}</span>
         </button>
       ) : (
-        <div className="kw-mention-title">用 @ 点名这一问的范围 · 接着打字查找，→ 进入分组</div>
+        <div className="kw-mention-title">{title}</div>
       )}
       <div id={MENTION_MENU_ID} className="kw-mention-list" role="listbox" aria-label="@ 点名">
         {menu.rows.map((row, index) => [

@@ -1,5 +1,6 @@
 /** 成员：列表、加人、改角色、移出、邀请新用户；接了组织目录时多一个「成员规则」（按组织架构里的部门自动加人）。 */
 import { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { Plus } from '@openai/apps-sdk-ui/components/Icon';
 import { peopleOnly, removeMember, roleLabel, type Member } from '../../../api/workspace';
@@ -20,6 +21,7 @@ type Dialog =
   { readonly type: 'add' } | { readonly type: 'invite' } | { readonly type: 'role'; readonly member: Member };
 
 function MemberList() {
+  const navigate = useNavigate();
   const members = useMembers();
   const me = useMe();
   const [keyword, setKeyword] = useState('');
@@ -63,19 +65,27 @@ function MemberList() {
     },
     {
       key: 'actions',
-      title: '操作',
-      width: 160,
+      title: '',
+      width: 64,
       render: (m) => (
+        // 每行都有「移出」：全收进「…」，红色只在菜单里的这一项和确认那一步（2026-12-12 设计稿）
         <RowActions
+          menu
+          label={`更多操作：${m.name ?? m.userId}`}
           actions={[
             { key: 'role', label: '改角色', onClick: () => setDialog({ type: 'role', member: m }) },
             {
+              key: 'access',
+              label: '看能访问什么',
+              onClick: () => navigate(`/admin/grants?view=person&user=${encodeURIComponent(m.userId)}`),
+            },
+            {
               key: 'remove',
-              label: '移出',
+              label: '移出空间',
               danger: true,
               // 按规则进来的人随部门进出，要移出就改成员规则
               disabled: m.userId === me.data?.id || m.origin === 'rule',
-              confirm: `把「${m.name ?? m.userId}」移出空间？他在本空间的部门、用户组与授权也会一并撤销。`,
+              confirm: `把「${m.name ?? m.userId}」移出空间？这个人在本空间的部门、用户组与授权也会一并撤销。`,
               onClick: () => void remove.run(m.userId),
             },
           ]}

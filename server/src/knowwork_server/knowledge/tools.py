@@ -15,6 +15,7 @@ from typing import Any
 
 from pydantic import ValidationError
 
+from ..conversations.agent_scopes import AgentScope, intersect_bases
 from ..tools.registry import AGENT_AND_QUICK, BuiltinTool, ToolContext, ToolFailure, ToolSpec
 from .bases import Selection, base_id
 from .citation_store import CitationStore
@@ -50,6 +51,16 @@ class TurnScope:
 
 
 TurnScopeOf = Callable[[ToolContext], Awaitable[TurnScope]]
+
+
+def for_agent(scope: TurnScope, agent: AgentScope | None) -> TurnScope:
+    """子会话的范围（conversations/agent_scopes.py）再收窄这一轮的：知识库取交集，子会话点名了文件的库只查那几份。"""
+    if agent is None:
+        return scope
+    pinned = {base for base, _ in agent.documents}
+    pins = (*(p for p in scope.pins if p.base not in pinned),
+            *(Pinned(base=base, documents=documents) for base, documents in agent.documents))
+    return replace(scope, bases=intersect_bases(scope.bases, agent.knowledge_bases), pins=pins)
 
 BASES_SCHEMA = {
     "type": "object",

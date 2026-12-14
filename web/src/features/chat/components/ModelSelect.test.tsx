@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { pickOption } from '../../../test/user';
 import { jsonResponse, renderWithApp } from '../../../test/render';
 import { listChatModels, sendMessage, turnRequest } from '../../../api/conversations';
@@ -32,15 +33,31 @@ const fast = { alias: 'fast', name: 'deepseek-chat', vision: false, default: tru
 const eye = { alias: 'eye', name: 'qwen-vl', vision: true, default: false };
 
 describe('对话模型下拉', () => {
+  it('两个别名指向同一个模型时，说明里写上别名好分开；默认模型标「默认」', async () => {
+    models = {
+      items: [fast, { alias: 'fast-2', name: 'deepseek-chat', vision: false, default: false }],
+      selected: 'fast',
+    };
+    renderWithApp(<ModelSelect conversationId="c3" />);
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: '对话模型' })).toHaveTextContent('deepseek-chat'),
+    );
+    await userEvent.click(within(screen.getByRole('group', { name: '对话模型' })).getByRole('button'));
+    expect(await screen.findByText('默认 · 别名 fast')).toBeInTheDocument();
+    expect(screen.getByText('别名 fast-2')).toBeInTheDocument();
+  });
+
   it('默认选服务端给的（上次用的），选了别的按对话记，发消息带上', async () => {
     models = { items: [fast, eye], selected: 'fast' };
     renderWithApp(<ModelSelect conversationId="c1" />);
     await waitFor(() => expect(currentChatModel('c1')).toBe('fast'));
     expect(asked[0]).toContain('/chat-models?conversation_id=c1');
-    await pickOption(document.body, '对话模型', /eye/);
+    // 写模型名，不写管理员起的别名（2026-12-12 设计稿：别名「default」是给宿主认的，用的人看不懂）
+    expect(screen.getByRole('group', { name: '对话模型' })).toHaveTextContent('deepseek-chat');
+    await pickOption(document.body, '对话模型', /qwen-vl/);
     expect(currentChatModel('c1')).toBe('eye');
     expect(currentChatModel(NEW_CHAT)).toBeUndefined();
-    expect(screen.getByRole('group', { name: '对话模型' })).toHaveTextContent('eye');
+    expect(screen.getByRole('group', { name: '对话模型' })).toHaveTextContent('qwen-vl');
     await sendMessage('c1', turnRequest('你好', 'followup', { model: currentChatModel('c1') }));
     expect(asked.at(-1)).toContain('"model":"eye"');
   });
@@ -48,7 +65,9 @@ describe('对话模型下拉', () => {
   it('只有一个模型时只显示、不能换；没有对话模型时不显示', async () => {
     models = { items: [fast], selected: 'fast' };
     const { unmount } = renderWithApp(<ModelSelect />);
-    await waitFor(() => expect(screen.getByRole('group', { name: '对话模型' })).toHaveTextContent('fast'));
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: '对话模型' })).toHaveTextContent('deepseek-chat'),
+    );
     // 组件库的触发器是 role=button 的 div，禁用时标 aria-disabled
     expect(within(screen.getByRole('group', { name: '对话模型' })).getByRole('button')).toHaveAttribute(
       'aria-disabled',

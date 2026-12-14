@@ -4,6 +4,7 @@
  */
 import { createContext, useContext } from 'react';
 import type { AttachmentSource } from '../sources';
+import type { ExtensionTarget } from '../hooks/fileTabs';
 import type { FileTarget } from './fileLinks';
 
 export interface FileOpener {
@@ -16,6 +17,8 @@ export interface FileOpener {
   readonly save?: (path: string) => void;
   /** 原件字节（拖到别的应用时交给外壳，见 useFileDrag） */
   readonly read?: (path: string) => Promise<ArrayBuffer>;
+  /** 打开扩展登记的视图（插槽 chat.pane）：宽屏进右边那栏的标签，窄屏开抽屉 */
+  readonly openPane?: (target: ExtensionTarget) => void;
 }
 
 export const FileLinkContext = createContext<FileOpener | undefined>(undefined);

@@ -1,6 +1,7 @@
 import { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { screen, waitFor, within } from '@testing-library/react';
+import userEvent from '@testing-library/user-event';
 import { pickOption } from '../../../test/user';
 import { jsonResponse, renderWithApp } from '../../../test/render';
 import { BUILT_IN_ANSWER_MODES } from '../../../api/conversations';
@@ -25,6 +26,24 @@ afterEach(() => {
 });
 
 describe('回答方式下拉', () => {
+  it('扩展登记的回答方式用扩展给的图标（插槽 chat.answerModes），不再和插件一个图标', async () => {
+    const { register } = await import('../../../slots/registry');
+    register('chat.answerModes', { id: 'ext_icon', Icon: () => <svg data-testid="ext-mode-icon" /> });
+    modes = { items: [{ id: 'ext_icon', label: '扩展方式', description: '扩展登记的一种' }] };
+    useAnswerMode.setState({ mode: 'ext_icon' });
+    renderWithApp(<AnswerModeSelect />);
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: '回答方式' })).toHaveTextContent('扩展方式'),
+    );
+    expect(screen.getByTestId('ext-mode-icon')).toBeInTheDocument();
+    // 打开下拉，每一项名字前面也有图标
+    await userEvent.click(within(screen.getByRole('group', { name: '回答方式' })).getByRole('button'));
+    const option = await screen.findByRole('option', { name: /扩展方式/ });
+    expect(within(option).getByTestId('ext-mode-icon')).toBeInTheDocument();
+    // 选中的那项在名字这一行的最右边打勾（组件库左边那一格藏掉）
+    expect(option.querySelector('.kw-answer-mode-check')).not.toBeNull();
+  });
+
   it('列出服务端给的方式（含扩展登记的），选中后发消息带它', async () => {
     modes = {
       items: [

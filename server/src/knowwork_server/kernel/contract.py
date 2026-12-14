@@ -460,6 +460,39 @@ class OpenedSession(_Frozen):
     header: dict[str, Any] | None = None
 
 
+# ---- 定时任务：业务服务替人管理宿主上的任务（宿主 multi-user/schedule-admin.mjs，2026-12-11 起）。宿主以给的属主为调用者
+# 调官方 ScheduleService（dsh-schedule），归属规则同模型调的；只给本人看由业务服务判 ----
+
+class ScheduleNotFound(KernelError):
+    """任务不存在，或不是这个人的（官方「找不到」）"""
+
+
+class ScheduleBusy(KernelError):
+    """code 是 schedule_execution_pending：这个任务正在执行；schedule_conflict：刚被改过"""
+
+
+class ScheduleTask(_Frozen):
+    """一个定时任务（照官方任务条目）。时间规则按种类（kind）只带那一种的字段：every 带 every_seconds，daily、weekly 带
+    time、time_zone（weekly 另带 weekdays，1 是周一），cron 带 expression、time_zone，rrule 带 rrule，after、at 是一次性。"""
+
+    id: str
+    title: str
+    prompt: str
+    kind: str
+    status: Literal["active", "paused", "ended"]
+    scheduled_at: str | None = None  # 下一次（结束了是最后一次）的 UTC 时刻
+    every_seconds: int | None = None
+    time: str | None = None
+    time_zone: str | None = None
+    weekdays: tuple[int, ...] = ()
+    expression: str | None = None
+    rrule: str | None = None
+    target_session_id: str | None = None  # 结果投到哪段对话（KnowWork 里是发起它的那段）
+    last_delivered_at: str | None = None  # 最近一次投进对话的时刻
+    running: bool = False                 # 最近那次投递正在对话里排着或跑着
+    run_blocked_until: str | None = None  # 两次投递之间的最小间隔，到这个时刻才能再立即运行
+
+
 class AgentKernel(Protocol):
     async def open_session(self, spec: SessionSpec) -> OpenedSession: ...
 
@@ -529,6 +562,15 @@ class AgentKernel(Protocol):
     async def im_set_enabled(self, bot_id: str, enabled: bool) -> ImBot: ...
 
     async def im_remove(self, bot_id: str) -> None: ...
+
+    # 定时任务：只列、立即运行、暂停恢复、删除这个人的（属主），不是他的抛 ScheduleNotFound
+    async def schedules(self, owner: ImOwner) -> tuple[ScheduleTask, ...]: ...
+
+    async def schedule_run(self, owner: ImOwner, task_id: str) -> ScheduleTask: ...
+
+    async def schedule_set_active(self, owner: ImOwner, task_id: str, active: bool) -> ScheduleTask: ...
+
+    async def schedule_delete(self, owner: ImOwner, task_id: str) -> None: ...
 
     # positions：各来源已经收到的官方序号（来源见 ROOT_SOURCE），宿主从那之后接着给（先补积压、再接实时，不断档）
     def subscribe(self, session_id: str, *, positions: Mapping[str, int] | None = None) -> AsyncIterator[KernelEvent]: ...

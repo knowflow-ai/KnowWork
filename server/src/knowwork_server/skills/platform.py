@@ -4,6 +4,7 @@
 - 发给哪些空间：audience 是空间 id 列表，"*" 是全部空间（以后新建的也有）；刚建时为空，发出去之前哪个空间都看不到；
 - 从空间技能「收为企业技能」：复制那个空间技能当前的发布版本（包按摘要引用同一份存储），第一次是新建企业技能，
   以后再收同一个空间技能是它的新草稿（origin_skill_id 记来源）；企业技能里已有同名、但不是从它来的就拦下。
+  扩展登记的、带类型名的技能（kinds.py），候选另带 kindLabel 与 title，界面标出是哪一种。
 """
 
 import uuid
@@ -18,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from ..access.rls import set_workspace
 from ..access.workspaces import PLATFORM_WORKSPACE_ID
 from .errors import PackageInvalid, SkillConflict, SkillForbidden, SkillNotFound
+from .kinds import KindDisplay
 from .layers import ALL_WORKSPACES, published_description
 from .models import Skill
 from .package import PackageLimits
@@ -37,10 +39,12 @@ class Promotable:
     name: str
     description: str
     version: str
+    display: KindDisplay | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {"workspaceId": self.workspace_id, "workspaceName": self.workspace_name, "skillId": self.skill_id,
-                "name": self.name, "description": self.description, "version": self.version}
+        raw = {"workspaceId": self.workspace_id, "workspaceName": self.workspace_name, "skillId": self.skill_id,
+               "name": self.name, "description": self.description, "version": self.version}
+        return {**raw, **self.display.to_json()} if self.display else raw
 
 
 class PlatformSkillAdmin:
@@ -141,7 +145,8 @@ class PlatformSkillAdmin:
                     Skill.status == "published").order_by(Skill.name))).all()
             found.extend(Promotable(workspace_id=workspace.id, workspace_name=workspace.name, skill_id=row.id,
                                     name=row.name, description=published_description(row),
-                                    version=row.published_version or "")
+                                    version=row.published_version or "",
+                                    display=self._skills.kinds.display(row.published_manifest))
                          for row in rows)
         return tuple(found)
 

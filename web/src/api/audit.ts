@@ -6,6 +6,9 @@ import { workspacePath } from './workspace';
 export type ActorType = 'human' | 'agent' | 'system';
 export type AuditResult = 'success' | 'denied' | 'failed';
 
+/** 类别（服务端 audit/categories.py 归的类）；internal 是读取、同步这类内部调用，页面默认不列 */
+export type AuditCategory = 'login' | 'permission' | 'config' | 'data' | 'tool' | 'internal';
+
 export interface AuditEntry {
   readonly id: string;
   readonly occurredAt: string;
@@ -14,6 +17,12 @@ export interface AuditEntry {
   readonly action: string;
   readonly resourceType: string | null;
   readonly resourceId: string | null;
+  /** 对象的名字（对话标题、成员、部门……），取不到为空 */
+  readonly resourceName: string | null;
+  readonly sessionId: string | null;
+  /** 所在对话的标题，取不到为空 */
+  readonly sessionTitle: string | null;
+  readonly category: string;
   readonly result: string;
   readonly statusCode: number | null;
   readonly ip: string | null;
@@ -23,17 +32,10 @@ export interface AuditEntry {
 export interface AuditFilter {
   readonly actorType?: ActorType;
   readonly result?: AuditResult;
-  /** 动作名，末尾写 .* 表示前缀。 */
-  readonly action?: string;
-}
-
-const ACTION_PATTERN = /^[a-z0-9_]+(\.[a-z0-9_]+)*(\.\*)?$/;
-
-export function validateAction(value: string): string | null {
-  const action = value.trim();
-  return !action || ACTION_PATTERN.test(action)
-    ? null
-    : '动作名只能是小写字母、数字、下划线与点，末尾可写 .*';
+  /** 不给就是全部（不含内部调用） */
+  readonly category?: AuditCategory;
+  /** 最近几天；不给就是保留期内的全部 */
+  readonly days?: number;
 }
 
 function parseEntry(value: unknown): AuditEntry | undefined {
@@ -49,6 +51,10 @@ function parseEntry(value: unknown): AuditEntry | undefined {
     action,
     resourceType: text(value.resourceType) ?? null,
     resourceId: text(value.resourceId) ?? null,
+    resourceName: text(value.resourceName) ?? null,
+    sessionId: text(value.sessionId) ?? null,
+    sessionTitle: text(value.sessionTitle) ?? null,
+    category: str(value.category) ?? 'config',
     result: str(value.result) ?? '',
     statusCode: num(value.statusCode) ?? null,
     ip: text(value.ip) ?? null,
@@ -56,19 +62,42 @@ function parseEntry(value: unknown): AuditEntry | undefined {
   };
 }
 
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+export interface AuditPage {
+  readonly items: readonly AuditEntry[];
+  readonly next: string | null;
+}
+
+/** 查一页。时间段在发请求时才按当下往前推（渲染时不读时钟） */
 export async function listAuditLogs(
   filter: AuditFilter,
   cursor?: string | null,
-): Promise<{ readonly items: readonly AuditEntry[]; readonly next: string | null }> {
+  limit = 50,
+): Promise<AuditPage> {
   const body = await request<unknown>(workspacePath('/audit-logs'), {
     query: {
       actorType: filter.actorType,
       result: filter.result,
-      action: filter.action?.trim() || undefined,
-      limit: 50,
+      category: filter.category,
+      hideInternal: filter.category === 'internal' ? undefined : true,
+      since: filter.days ? new Date(Date.now() - filter.days * DAY_MS).toISOString() : undefined,
+      limit,
       cursor: cursor ?? undefined,
     },
   });
   const record = isRecord(body) ? body : {};
   return { items: listOf(record.items, parseEntry), next: text(record.next) ?? null };
+}
+
+/** 导出用：按同样的条件一页页取完，最多 max 条（服务端每页最多 200） */
+export async function listAllAuditLogs(filter: AuditFilter, max: number): Promise<readonly AuditEntry[]> {
+  let rows: readonly AuditEntry[] = [];
+  let cursor: string | null = null;
+  do {
+    const page: AuditPage = await listAuditLogs(filter, cursor, 200);
+    rows = [...rows, ...page.items];
+    cursor = page.next;
+  } while (cursor && rows.length < max);
+  return rows.slice(0, max);
 }

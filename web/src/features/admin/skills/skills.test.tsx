@@ -3,6 +3,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent, { pickOption } from '../../../test/user';
 import { jsonResponse, ME, renderWithApp, routeFetch, type RecordedCall } from '../../../test/render';
 import type { Skill } from '../../../api/skills';
+import { register } from '../../../slots/registry';
 import SkillsPage from './SkillsPage';
 import { canPublish, filterSkills, skillState } from './skillsModel';
 import { reasonLabel, stageLabel, successRate } from './runsModel';
@@ -300,6 +301,42 @@ function reviewApi(target: unknown, extra = {}) {
 }
 
 describe('技能审核', () => {
+  it('扩展登记的类型：列表与标题写给人看的名字并标类型，抽屉里放扩展登记的预览（拿到这次和空间里那份的定义）', async () => {
+    const seen: unknown[] = [];
+    register('skills.kind.preview', {
+      kind: 'flow-test',
+      Component: ({ definition, before }) => {
+        seen.push({ definition, before });
+        return <p>预览：{String(definition.title)}</p>;
+      },
+    });
+    const kinded = {
+      ...pendingSub,
+      name: 'auto-1a2b3c4d',
+      kindLabel: '流程',
+      title: '合同初审',
+      manifest: { ...pendingSub.manifest, kind: 'flow-test', kindDefinition: { title: '合同初审' } },
+    };
+    api({
+      [`GET ${B}/skill-submissions`]: jsonResponse({ submissions: [kinded] }),
+      [`GET ${B}/skill-submissions/sub_1`]: jsonResponse({
+        ...kinded,
+        content: '任务一览',
+        target: null,
+        nameTaken: false,
+      }),
+      [`GET ${B}/departments`]: jsonResponse([]),
+      [`GET ${B}/groups`]: jsonResponse([]),
+    });
+    renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
+    const row = await rowOf('合同初审');
+    expect(within(row).getByText('流程')).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: '审核' }));
+    expect(await screen.findByText('审核「合同初审」')).toBeInTheDocument();
+    expect(await screen.findByText('预览：合同初审')).toBeInTheDocument();
+    expect(seen.at(-1)).toEqual({ definition: { title: '合同初审' }, before: null });
+  });
+
   it('「待审核」标签带数量，列出提交人与附言', async () => {
     reviewApi(null);
     renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
@@ -380,6 +417,33 @@ describe('技能审核', () => {
   });
 });
 
+describe('扩展登记的类型（例如带结构化定义的那种技能）', () => {
+  it('照常列在空间技能里：写它的名字、标类型；行上有扩展按类型给的操作，普通技能没有', async () => {
+    register('admin.skills.item.actions', {
+      Component: ({ skill }) =>
+        skill.kind === 'flow-test' ? <button type="button">打开编辑页</button> : null,
+    });
+    const kinded = raw({
+      id: 'sk_9',
+      name: 'auto-1a2b3c4d',
+      kindLabel: '流程',
+      title: '合同初审',
+      draft: { ...manifest('auto-1a2b3c4d'), kind: 'flow-test', kindDefinition: { title: '合同初审' } },
+    });
+    api({
+      [`GET ${B}/skills`]: jsonResponse({ skills: [raw({}), kinded] }),
+      [`GET ${B}/grants`]: jsonResponse([]),
+    });
+    renderWithApp(<SkillsPage />, { route: '/admin/skills' });
+    const row = await rowOf('合同初审');
+    expect(within(row).getByText('流程')).toBeInTheDocument();
+    expect(within(row).queryByText('auto-1a2b3c4d')).not.toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: '打开编辑页' })).toBeInTheDocument();
+    expect(within(row).getByRole('button', { name: '详情' })).toBeInTheDocument(); // 其余操作同普通技能
+    expect(within(await rowOf('weekly-report')).queryByRole('button', { name: '打开编辑页' })).toBeNull();
+  });
+});
+
 describe('企业技能（技能页的「企业」页签）', () => {
   const upper = (over: Record<string, unknown>) => ({
     key: 'platform:pk1',
@@ -391,6 +455,19 @@ describe('企业技能（技能页的「企业」页签）', () => {
     narrowed: false,
     resource: 'skill:pk1',
     ...over,
+  });
+
+  it('扩展登记的类型：写给人看的名字，后面标类型', async () => {
+    api({
+      [`GET ${B}/platform-skills`]: jsonResponse({
+        skills: [upper({ name: 'auto-1a2b3c4d', kindLabel: '流程', title: '合同初审' })],
+      }),
+      [`GET ${B}/grants`]: jsonResponse([]),
+    });
+    renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=upper' });
+    const row = await rowOf('合同初审');
+    expect(within(row).getByText('流程')).toBeInTheDocument();
+    expect(within(row).queryByText('auto-1a2b3c4d')).not.toBeInTheDocument();
   });
 
   it('列出到达本空间的企业技能与内置技能，可以在本空间停用、启用', async () => {

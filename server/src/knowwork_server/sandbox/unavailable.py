@@ -13,6 +13,9 @@ class UnavailableSandbox:
     async def read_delivered(self, workspace_id: str, session_id: str, path: WorkPath, *, max_bytes: int) -> bytes:
         raise SandboxError(NOT_ENABLED)
 
+    async def write_file(self, workspace_id: str, session_id: str, path: WorkPath, data: bytes) -> int:
+        raise SandboxError(NOT_ENABLED)
+
     async def write_back(self, workspace_id: str, session_id: str, path: WorkPath, data: bytes) -> bool:
         return False
 

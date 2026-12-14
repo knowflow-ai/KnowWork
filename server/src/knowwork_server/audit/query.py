@@ -1,17 +1,20 @@
-"""审计查询：按时间倒序、键集分页（游标 = 最后一条的时间与 id），按时间范围、操作者、动作、结果过滤。
+"""审计查询：按时间倒序、键集分页（游标 = 最后一条的时间与 id），按时间范围、操作者、动作、结果、类别过滤
+（类别与默认不列的内部调用见 categories.py）；一页里的对象和对话顺带取上名字（names.py）。
 
 不用页码加 OFFSET：审计表只增不改，翻到后面 OFFSET 越来越慢，期间新写入的记录还会让页面错位。
 """
 
 import base64
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..access.rls import set_workspace
+from . import categories
 from .models import AuditLog
+from .names import NameResolvers, names_for
 
 MAX_LIMIT = 200
 
@@ -28,12 +31,16 @@ class AuditFilter:
     actor_type: str | None = None
     action: str | None = None  # 末尾写 .* 表示前缀，例如 api_key.*
     result: str | None = None
+    category: str | None = None   # categories.CATEGORIES 之一
+    hide_internal: bool = False   # 不列内部调用（审计页默认）
 
 
 @dataclass(frozen=True)
 class AuditPage:
     items: tuple[AuditLog, ...]
     next: str | None
+    resource_names: dict[tuple[str, str], str] = field(default_factory=dict)  # （对象类型, 编号）→ 名字
+    session_titles: dict[str, str] = field(default_factory=dict)              # 会话编号 → 对话标题
 
 
 def encode_cursor(row: AuditLog) -> str:
@@ -70,12 +77,17 @@ def _conditions(workspace_id: str, flt: AuditFilter) -> list:
         conditions.append(AuditLog.action.like(f"{prefix}%", escape="\\"))
     elif flt.action:
         conditions.append(AuditLog.action == flt.action)
+    if flt.category:
+        conditions.append(categories.condition(flt.category))
+    if flt.hide_internal:
+        conditions.append(categories.visible())
     return conditions
 
 
 class AuditQuery:
-    def __init__(self, sessionmaker: async_sessionmaker) -> None:
+    def __init__(self, sessionmaker: async_sessionmaker, names: NameResolvers | None = None) -> None:
         self._sessionmaker = sessionmaker
+        self._names = names
 
     async def page(self, workspace_id: str, flt: AuditFilter, *, limit: int = 50,
                    cursor: str | None = None) -> AuditPage:
@@ -90,5 +102,7 @@ class AuditQuery:
         async with self._sessionmaker() as session:
             await set_workspace(session, workspace_id)
             rows = list((await session.execute(statement)).scalars())
-        items = tuple(rows[:limit])
-        return AuditPage(items=items, next=encode_cursor(items[-1]) if len(rows) > limit else None)
+            items = tuple(rows[:limit])
+            resources, sessions = await names_for(session, items, self._names)
+        return AuditPage(items=items, next=encode_cursor(items[-1]) if len(rows) > limit else None,
+                         resource_names=resources, session_titles=sessions)

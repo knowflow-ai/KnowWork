@@ -1,11 +1,16 @@
 /**
- * 能力卡片：技能页、插件页共用（照 ChatGPT 应用目录的卡片网格）。细边框、圆角 12、不加投影，单色：
+ * 能力卡片：技能页、插件页、扩展的专家页共用（照 ChatGPT 应用目录的卡片网格；2026-12-12 设计稿把三种卡片统一成这一套）。
+ * 细边框、圆角 12、不加投影：
  * - 头部：首字方块或图标、名字（给了 onOpen 时名字能点，打开详情）、一行灰字（来源、界面、版本），右上角放开关；
+ *   方块有识别色（ui/IdentityMark，按名字取色，内置技能由调用方按用途给，2026-12-11 用户看设计稿定：原来全是同一个
+ *   灰底，一屏卡片看着一样），卡片其余部分仍是单色；
  * - 中间两行说明，多的截掉；有要单独说的（试装没通过的原因）放一块浅灰底；
  * - 底部左边是状态文字（使用端的状态只写文字、不上色，界面规范 3.3），右边是操作按钮。
  * 网格按宽度自适应列数（每列至少 300），窄屏一列；分组用 CapabilitySection（标题加个数）。
  */
 import type { ReactNode } from 'react';
+import { IdentityMark } from './IdentityMark';
+import type { IdentityHue } from './identity';
 
 export function CapabilitySection({
   title,
@@ -35,6 +40,10 @@ interface Props {
   readonly title: string;
   /** 左上角方块里放的：不给就用名字的第一个字 */
   readonly mark?: ReactNode;
+  /** 方块的识别色：不给就按名字取 */
+  readonly hue?: IdentityHue;
+  /** 圆形头像（专家）；默认圆角方块 */
+  readonly round?: boolean;
   readonly meta?: ReactNode;
   readonly description?: string;
   /** 右上角（开关） */
@@ -50,6 +59,8 @@ interface Props {
 export function CapabilityCard({
   title,
   mark,
+  hue,
+  round = false,
   meta,
   description,
   corner,
@@ -61,9 +72,9 @@ export function CapabilityCard({
   return (
     <article className="kw-cap-card" aria-label={title}>
       <div className="kw-cap-card-head">
-        <span className="kw-cap-card-mark" aria-hidden="true">
-          {mark ?? Array.from(title.trim())[0] ?? '?'}
-        </span>
+        <IdentityMark name={title} hue={hue} round={round} className="kw-cap-card-mark">
+          {mark}
+        </IdentityMark>
         <div className="kw-cap-card-titles">
           {onOpen ? (
             <button type="button" className="kw-cap-card-name" onClick={onOpen}>

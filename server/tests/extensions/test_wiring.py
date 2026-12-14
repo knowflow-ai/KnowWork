@@ -38,6 +38,8 @@ async def test_enabled_extension_routes_are_mounted_and_broken_ones_dropped():
             assert (await http.get("/api/demo/ping")).json() == {"pong": True}
         context = runtime.extensions.active[0].contexts[-1]
         assert context.principal("knowledge") is not None and context.access is runtime.access
+        # 扩展问「这个人能 @ 哪些」用的就是输入框 @ 菜单那一份，权限判断只有一处
+        assert context.mentionables is runtime.mention_sources
     finally:
         await runtime.stop()
     assert runtime.extensions.active[0].closed

@@ -258,3 +258,24 @@ async def test_org_department_members_for_the_space_admin(service, ws):
         assert (await http.get(f"{base}/org-departments/{app['parent_id']}/members", headers=as_("bob"))
                 ).json() == []  # 只这一级，不含下级
         assert (await http.get(f"{base}/org-departments/od_missing/members", headers=as_("bob"))).status_code == 404
+
+
+async def test_where_access_comes_from(client):
+    """资源授权页的查权限、按资源、按人：只给空间管理者，问的人得是本空间成员"""
+    base = "/api/workspaces/ws1"
+    body = {"subject": "user:dave", "resource": "skill:s1", "action": "edit"}
+    assert (await client.post(f"{base}/grants", json=body, headers=as_("bob"))).status_code == 201
+    explained = await client.get(f"{base}/grants/explain", params={"user": "dave", "resource": "skill:s1"},
+                                 headers=as_("bob"))
+    assert explained.json() == {"level": "edit", "system_admin": False, "reasons": [
+        {"subject": "user:dave", "resource": "skill:s1", "action": "edit", "via": None, "default": False}]}
+    holders = (await client.get(f"{base}/grants/holders", params={"resource": "skill:s1"}, headers=as_("bob"))).json()
+    assert {(h["subject"], h["action"], h["default"]) for h in holders["holders"]} == {
+        ("role:owner", "owner", True), ("role:admin", "owner", True), ("user:dave", "edit", False)}
+    access = (await client.get(f"{base}/grants/access", params={"user": "dave"}, headers=as_("bob"))).json()
+    assert {(a["resource"], a["action"]) for a in access["access"]} == {("workspace", "use"), ("skill:s1", "edit")}
+    assert (await client.get(f"{base}/grants/explain", params={"user": "dave", "resource": "skill:s1"},
+                             headers=as_("carol"))).status_code == 403
+    assert (await client.get(f"{base}/grants/access", params={"user": "zed"}, headers=as_("bob"))).status_code == 404
+    assert (await client.get(f"{base}/grants/holders", params={"resource": "skill:*"},
+                             headers=as_("bob"))).status_code == 422

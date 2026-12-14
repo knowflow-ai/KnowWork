@@ -76,9 +76,8 @@ class Models:
         return reply(items) if callable(reply) else reply
 
 
-def checker(sessionmaker, models, *, wait_seconds: float = 0.0) -> AnswerChecker:
-    """测试里的回合都是刚答完的：默认不等下一条消息，要测「等」的用例自己给 wait_seconds"""
-    return AnswerChecker(sessionmaker, models, wait_seconds=wait_seconds)
+def checker(sessionmaker, models) -> AnswerChecker:
+    return AnswerChecker(sessionmaker, models)
 
 
 def results(*verdicts):
@@ -297,14 +296,42 @@ async def test_the_judge_sees_what_was_asked_before_and_what_the_user_said_next(
     assert items["第 3 个问题"]["context"] == ["第 1 个问题", "第 2 个问题"] and "next_message" not in items["第 3 个问题"]
 
 
-async def test_a_turn_still_waiting_for_the_next_message_is_judged_later(sessionmaker):
-    """刚答完、用户还没接着说的先不判（纠正、换说法都在下一条里）；有下一条的照判，等着的稍后再排一次"""
+async def test_a_turn_just_answered_is_judged_without_waiting_for_the_next_message(sessionmaker):
+    """自动、手动（立即检查）只是触发时机不同，判的时候不再按轮等下一条：刚答完、用户还没接着说的也判（12-11 起，
+    原来答完不到十分钟的跳过，刚问完点立即检查像没反应）；有下一条的照样给判官看"""
     ctx = await seed(sessionmaker, 2)
-    models = Models(results({"verdict": "answered"}))
-    done = await checker(sessionmaker, models, wait_seconds=600).handle(ctx)
-    assert [item["question"] for item in models.calls[0]] == ["第 1 个问题"]
-    assert await pending(sessionmaker, ctx) == [2]
-    assert isinstance(done, Done) and done.apply is not None, "等着的那几轮稍后再排一次，不靠下一轮来触发"
+    models = Models(results({"verdict": "answered"}, {"verdict": "answered"}))
+    await checker(sessionmaker, models).handle(ctx)
+    assert [item["question"] for item in models.calls[0]] == ["第 1 个问题", "第 2 个问题"]
+    assert models.calls[0][0]["next_message"] == "第 2 个问题"
+    assert "next_message" not in models.calls[0][1]
+    assert await pending(sessionmaker, ctx) == []
+
+
+async def test_extensions_hear_when_a_batch_is_judged(sessionmaker):
+    """判出了结果：登记了的扩展在任务收尾的事务里收到这个空间（知识库据此接着排一次找建议，不用等下一轮对话，也不会因为
+    「立即检查」先把排好的找建议用掉、判完反而没人找）。某个扩展出错只记日志，别的照叫；没有要判的不叫"""
+    heard: list[str] = []
+
+    async def note(session, workspace_id):
+        heard.append(workspace_id)
+
+    async def broken(session, workspace_id):
+        raise RuntimeError("boom")
+
+    ctx = await seed(sessionmaker, 2)
+    judge = checker(sessionmaker, Models(results({"verdict": "answered"}, {"verdict": "unanswered"})))
+    judge.on_judged("broken", broken)
+    judge.on_judged("note", note)
+    done = await judge.handle(ctx)
+    assert isinstance(done, Done) and done.apply is not None
+    async with sessionmaker() as session, session.begin():
+        await done.apply(session)
+    assert heard == [ctx.workspace_id]
+
+    idle = checker(sessionmaker, Models())
+    idle.on_judged("note", note)
+    assert await idle.handle(await seed(sessionmaker, 0)) is None, "没有要判的：不叫"
 
 
 async def test_reasons_reactions_and_the_knowledge_base_it_was_about_are_recorded(sessionmaker):
@@ -334,17 +361,17 @@ async def rate(sessionmaker, ctx: Ctx, turn: int, rating: str, *, category: str 
                                    note=note))
 
 
-async def test_a_dislike_is_shown_to_the_judge_and_the_turn_does_not_wait_for_the_next_message(sessionmaker):
-    """点了踩就是用户的反应：判断看得到分类和说明（点赞不给），不再等下一条消息；结论里记下点了踩和说明，配置建议
+async def test_a_dislike_is_shown_to_the_judge_and_recorded(sessionmaker):
+    """点了踩就是用户的反应：判断看得到分类和说明（点赞不给）；结论里记下点了踩和说明，配置建议
     拿它当证据（写了说明的分量和纠正一样）"""
     ctx = await seed(sessionmaker, 3)
     await rate(sessionmaker, ctx, 1, "like")
     await rate(sessionmaker, ctx, 3, "dislike", category="task-result", note="住宿标准写错了，现在是 600")
     models = Models(results({"verdict": "answered"}, {"verdict": "answered"},
                             {"verdict": "unanswered", "reason": "content_unclear", "missing": "住宿标准"}))
-    await checker(sessionmaker, models, wait_seconds=600).handle(ctx)
+    await checker(sessionmaker, models).handle(ctx)
     items = {item["question"]: item for item in models.calls[0]}
-    assert set(items) == {"第 1 个问题", "第 2 个问题", "第 3 个问题"}, "第 3 轮没有下一条，但点了踩，不等"
+    assert set(items) == {"第 1 个问题", "第 2 个问题", "第 3 个问题"}
     assert items["第 3 个问题"]["feedback"] == {"category": "任务结果", "note": "住宿标准写错了，现在是 600"}
     assert "feedback" not in items["第 1 个问题"], "点赞不给判断看"
     facts = await facts_of(sessionmaker, ctx)

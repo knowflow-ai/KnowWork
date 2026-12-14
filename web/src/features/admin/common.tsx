@@ -1,6 +1,10 @@
-/** 管理页表格的操作列：文字按钮、最多露 3 个，多余的收进「更多」，删除类先确认（界面规范 3.3、3.5）。 */
+/**
+ * 管理页表格的操作列：文字按钮、最多露 3 个，多余的收进「更多」，删除类先确认（界面规范 3.3、3.5）。
+ * 行内按钮一律灰色，删除类也不标红（2026-12-12 设计稿：一屏每行一个红字太吵）；红色只留在确认那一步和菜单里的删除项。
+ * menu 为真时全部收进行尾的「…」（成员页这类每行都有删除的）。
+ */
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { ChevronDown } from '@openai/apps-sdk-ui/components/Icon';
+import { ChevronDown, DotsHorizontal } from '@openai/apps-sdk-ui/components/Icon';
 import { Menu } from '@openai/apps-sdk-ui/components/Menu';
 import { ConfirmPopover } from '../../ui/confirm';
 import { confirm } from '../../ui/confirmStore';
@@ -20,7 +24,7 @@ const VISIBLE = 3;
 function ActionButton({ action }: { readonly action: RowAction }) {
   const button = (
     <Button
-      color={action.danger ? 'danger' : 'secondary'}
+      color="secondary"
       variant="ghost"
       size="sm"
       disabled={action.disabled}
@@ -42,10 +46,18 @@ function ActionButton({ action }: { readonly action: RowAction }) {
   );
 }
 
-/** 操作列：最多露 3 个，其余收进「更多」。收进去的删除改用对话框确认。 */
-export function RowActions({ actions }: { readonly actions: readonly RowAction[] }) {
-  const shown = actions.length > VISIBLE ? actions.slice(0, VISIBLE - 1) : actions;
-  const rest = actions.length > VISIBLE ? actions.slice(VISIBLE - 1) : [];
+/** 操作列：最多露 3 个，其余收进「更多」；menu 为真时全收进「…」。收进去的删除改用对话框确认。label 给「…」读屏用 */
+export function RowActions({
+  actions,
+  menu = false,
+  label = '更多操作',
+}: {
+  readonly actions: readonly RowAction[];
+  readonly menu?: boolean;
+  readonly label?: string;
+}) {
+  const shown = menu ? [] : actions.length > VISIBLE ? actions.slice(0, VISIBLE - 1) : actions;
+  const rest = menu ? actions : actions.length > VISIBLE ? actions.slice(VISIBLE - 1) : [];
   const runHidden = async (action: RowAction) => {
     if (
       action.confirm &&
@@ -62,10 +74,16 @@ export function RowActions({ actions }: { readonly actions: readonly RowAction[]
       {rest.length > 0 ? (
         <Menu>
           <Menu.Trigger>
-            <Button color="secondary" variant="ghost" size="sm">
-              更多
-              <ChevronDown />
-            </Button>
+            {menu ? (
+              <Button color="secondary" variant="ghost" size="sm" uniform aria-label={label}>
+                <DotsHorizontal />
+              </Button>
+            ) : (
+              <Button color="secondary" variant="ghost" size="sm">
+                更多
+                <ChevronDown />
+              </Button>
+            )}
           </Menu.Trigger>
           <Menu.Content align="end" minWidth={140}>
             {rest.map((action) => (

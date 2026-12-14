@@ -192,3 +192,29 @@ def _host(*skills: Bundled):
         return skills
 
     return fetch
+
+
+async def test_labelled_kinds_are_marked_in_promote_candidates_and_the_enterprise_list(env, platform):
+    """扩展登记的、带类型名的技能：收为企业的候选、本空间的企业技能列表都带类型名和显示名（界面标出来）。"""
+    import io
+    import json
+    import zipfile
+
+    from knowwork_server.skills.kinds import SkillKind
+    env.skills.kinds.add(SkillKind(id="flow", file="flow.json", max_bytes=1024, label="流程",
+                                   parse=lambda text, manifest: json.loads(text),
+                                   title=lambda definition: definition.get("title", "")))
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as archive:
+        archive.writestr("SKILL.md", "---\nname: auto-flow\ndescription: 合同初审\n---\n\n照任务板做。\n")
+        archive.writestr("flow.json", json.dumps({"title": "合同初审"}))
+    svc = env.skills.service
+    flow = await svc.install(actor("bob"), "workspace", buffer.getvalue())
+    await svc.publish(actor("bob"), flow.id)
+    [candidate] = await platform.promotable(ROOT)
+    assert candidate.to_json()["kindLabel"] == "流程" and candidate.to_json()["title"] == "合同初审"
+    copy = await platform.promote(ROOT, "ws1", flow.id)
+    await platform.publish(ROOT, copy.id)
+    await platform.set_audience(ROOT, copy.id, ["*"])
+    [row] = [s for s in await env.skills.layers.list(actor("bob")) if s.source == "platform"]
+    assert (row.to_json()["kindLabel"], row.to_json()["title"]) == ("流程", "合同初审")

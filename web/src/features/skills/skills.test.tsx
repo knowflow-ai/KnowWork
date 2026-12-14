@@ -2,6 +2,8 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '../../test/user';
 import { jsonResponse, ME, renderWithApp, routeFetch } from '../../test/render';
+import { useLocation } from 'react-router';
+import { hueOf } from '../../ui/identity';
 import SkillsPage from './SkillsPage';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -69,19 +71,40 @@ function api(extra = {}) {
 const rowOf = async (name: string) => screen.findByRole('article', { name });
 
 describe('技能页（使用端）', () => {
-  it('「可以用的」按来源分组列出空间、自带、我的技能，卡片上写来源和版本；能按来源筛', async () => {
+  it('「可以用的」按来源分组列出空间、自带、我的技能，卡片上写来源和版本；分组就是来源，不另设筛选', async () => {
     api();
     renderWithApp(<SkillsPage />, { route: '/skills' });
-    expect(await rowOf('contract-review')).toHaveTextContent('空间 · 2.0.0');
+    expect(await rowOf('contract-review')).toHaveTextContent('空间 · v2.0.0');
     expect(
       within(screen.getByRole('region', { name: '内置' })).getByRole('article', { name: 'office-docx' }),
     ).toBeInTheDocument();
     expect(
       within(screen.getByRole('region', { name: '我的' })).getByRole('article', { name: 'my-notes' }),
     ).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('radio', { name: '内置' }));
-    expect(screen.queryByRole('article', { name: 'contract-review' })).not.toBeInTheDocument();
-    expect(screen.getByRole('article', { name: 'office-docx' })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: '内置' })).not.toBeInTheDocument();
+  });
+
+  it('「在对话里用」：进新对话，输入框里已经点名这个技能（同问数「去问」，带着 mentions 进 /chat）', async () => {
+    function ChatProbe() {
+      const state = useLocation().state as { mentions?: unknown } | null;
+      return <p>新对话 {JSON.stringify(state?.mentions)}</p>;
+    }
+    api();
+    renderWithApp(<SkillsPage />, { route: '/skills', extraRoutes: { chat: <ChatProbe /> } });
+    const card = await rowOf('office-docx');
+    await userEvent.click(within(card).getByRole('button', { name: '在对话里用「office-docx」' }));
+    expect(
+      await screen.findByText('新对话 [{"type":"skill","id":"office-docx","name":"office-docx"}]'),
+    ).toBeInTheDocument();
+  });
+
+  it('卡片的图标块有识别色：内置的按用途（Word 蓝），别的按名字取色（2026-12-11 用户看设计稿定）', async () => {
+    api();
+    renderWithApp(<SkillsPage />, { route: '/skills' });
+    const mark = (card: HTMLElement) => card.querySelector('.kw-cap-card-mark');
+    expect(mark(await rowOf('office-docx'))).toHaveClass('kw-id-mark', 'is-blue');
+    expect(mark(await rowOf('my-notes'))).toHaveClass(`is-${hueOf('my-notes')}`);
+    expect(mark(await rowOf('contract-review'))).toHaveClass(`is-${hueOf('contract-review')}`);
   });
 
   it('「我的技能」写明没生效的原因与提交进度', async () => {
@@ -126,6 +149,75 @@ describe('技能页（使用端）', () => {
     await userEvent.click(within(await rowOf('weekly')).getByRole('button', { name: /更多/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: '撤回提交' }));
     await waitFor(() => expect(calls.find('DELETE', `${B}/me/skills/p4/submission`)).toHaveLength(1));
+  });
+
+  it('扩展登记的类型照常列出：卡片写它的名字、标类型，卡片上的扩展操作拿得到类型', async () => {
+    const { register } = await import('../../slots/registry');
+    register('skills.item.actions', {
+      Component: ({ skill }) =>
+        skill.kind === 'flow-test' ? <button type="button">{`打开 ${skill.name}`}</button> : null,
+    });
+    const kinded = {
+      name: 'auto-1a2b3c4d',
+      description: '逐份审采购合同',
+      source: 'personal',
+      version: '2',
+      kindLabel: '流程',
+      title: '合同初审',
+    };
+    api({
+      [`GET ${B}/me/skills/available`]: jsonResponse({ skills: [kinded] }),
+      [`GET ${B}/me/skills`]: jsonResponse({
+        skills: [
+          mine({
+            id: 'p9',
+            name: 'auto-1a2b3c4d',
+            kindLabel: '流程',
+            title: '合同初审',
+            draft: { name: 'auto-1a2b3c4d', description: '', version: '2', kind: 'flow-test' },
+          }),
+        ],
+      }),
+    });
+    const { unmount } = renderWithApp(<SkillsPage />, { route: '/skills' });
+    expect(within(await rowOf('合同初审')).getByText(/流程/)).toBeInTheDocument();
+    unmount();
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=mine' });
+    const card = await rowOf('合同初审');
+    expect(within(card).getByText(/流程/)).toBeInTheDocument();
+    expect(within(card).getByRole('button', { name: '打开 auto-1a2b3c4d' })).toBeInTheDocument();
+  });
+
+  it('扩展的位置：「我的技能」下面扩展加的一块（拿得到搜索的字）、技能详情里按类型放的预览', async () => {
+    const { register } = await import('../../slots/registry');
+    register('skills.mine.extra', {
+      Component: ({ keyword }) => <p>{`扩展的一块：${keyword || '没搜'}`}</p>,
+    });
+    register('skills.kind.preview', {
+      kind: 'flow-test',
+      Component: ({ definition }) => <p>{`预览：${String(definition.title)}`}</p>,
+    });
+    const kinded = mine({
+      id: 'p9',
+      name: 'auto-1a2b3c4d',
+      kindLabel: '流程',
+      title: '合同初审',
+      draft: {
+        name: 'auto-1a2b3c4d',
+        description: '',
+        version: '2',
+        kind: 'flow-test',
+        kindDefinition: { title: '合同初审' },
+      },
+    });
+    api({
+      [`GET ${B}/me/skills`]: jsonResponse({ skills: [kinded] }),
+      [`GET ${B}/me/skills/p9`]: jsonResponse({ ...kinded, releases: [] }),
+    });
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=mine' });
+    expect(await screen.findByText('扩展的一块：没搜')).toBeInTheDocument();
+    await userEvent.click(within(await rowOf('合同初审')).getByRole('button', { name: '合同初审' }));
+    expect(await screen.findByText('预览：合同初审')).toBeInTheDocument();
   });
 
   it('扩展的位置：上沿「上传技能包」旁边的按钮（例如「创建技能」），每张卡片上的操作（例如「修改」，带上技能名）', async () => {

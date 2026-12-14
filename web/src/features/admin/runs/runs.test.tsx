@@ -59,10 +59,12 @@ describe('RunsPage', () => {
     const calls = api();
     renderWithApp(<RunsPage />);
     expect(await screen.findByText('请假要提前几天')).toBeInTheDocument();
-    expect(screen.getByText('请假条 · 第 2 轮')).toBeInTheDocument();
+    expect(screen.getByText('对话「请假条」 · 第 2 轮')).toBeInTheDocument();
     expect(screen.getByText('失败')).toBeInTheDocument();
     expect(screen.getByText('4.2 秒')).toBeInTheDocument();
-    expect(screen.getByText('检索 2 次 · 引用 0 条')).toBeInTheDocument();
+    expect(screen.getByText('检 2 · 引 0')).toHaveAttribute('title', '检索 2 次 · 引用 0 条');
+    // 模型调用次数、费用在详情里，表格里不占列（2026-12-12 设计稿）
+    expect(screen.queryByRole('columnheader', { name: '费用' })).not.toBeInTheDocument();
     expect(screen.getByText('踩')).toBeInTheDocument();
     expect(calls.find('GET', `${B}/runs`)[0]?.query.get('since')).toBeTruthy();
     await userEvent.click(screen.getByText('请假要提前几天'));

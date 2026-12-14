@@ -173,3 +173,26 @@ async def test_the_api_says_why_and_when_it_comes_back(world):
     assert (activated.status_code, activated.json()["detail"]) == (429, expected)
     assert (goal_round.status_code, goal_round.json()["detail"]) == (429, expected)
     assert [start.trigger for start in gate.asked] == ["goal"]
+
+
+async def test_remaining_is_none_until_an_extension_registers_it():
+    policies = QuotaPolicies()
+    assert await policies.remaining("ws1", "u1") is None
+
+    async def check(_start: TurnStart) -> None:
+        return None
+
+    asked: list[tuple[str, str]] = []
+
+    async def remaining(workspace_id: str, user_id: str) -> int | None:
+        asked.append((workspace_id, user_id))
+        return 1200 if user_id == "u1" else None
+
+    policies.set(check, remaining=remaining)
+    assert await policies.remaining("ws1", "u1") == 1200
+    assert await policies.remaining("ws1", "u2") is None  # 不限额
+    assert asked == [("ws1", "u1"), ("ws1", "u2")]
+    # 只登记判定、不登记余额的扩展：照旧是 None
+    only_check = QuotaPolicies()
+    only_check.set(check)
+    assert await only_check.remaining("ws1", "u1") is None
