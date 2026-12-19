@@ -69,8 +69,9 @@ describe('summarizeProcess', () => {
     expect(summarizeProcess(run({ steps: [step('running', 'read')] }), ['write'])).toBe('正在读取文件');
   });
 
-  it('模型在写待办、提问这类内部工具时不露工具名（它们本来就不算步骤），仍是「思考中」', () => {
-    expect(summarizeProcess(run(), ['todo_write'])).toBe('思考中');
+  it('模型在提问时不露工具名（提问另有卡片，不算步骤）；写待办照官方说「更新任务清单」', () => {
+    expect(summarizeProcess(run(), ['todo_write'])).toBe('正在更新任务清单');
+    expect(summarizeProcess(run(), ['ask_user_question'])).toBe('思考中');
     expect(summarizeProcess(run(), ['write', 'ask_user_question'])).toBe('正在写入文件');
   });
 

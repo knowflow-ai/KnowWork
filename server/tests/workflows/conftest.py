@@ -187,6 +187,15 @@ class ScriptedKernel:
     async def dispose(self, session_id):
         self.disposed.append(session_id)
 
+    async def forget(self, session_id):
+        self.disposed.append(session_id)
+
+    async def activity(self, session_id):
+        return ()
+
+    async def stop_activity(self, session_id):
+        return None
+
     async def pending_approvals(self, session_id):
         return []
 

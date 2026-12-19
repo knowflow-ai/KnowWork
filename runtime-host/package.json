@@ -1,7 +1,7 @@
 {
   "name": "@knowwork/runtime-host",
   "private": true,
-  "version": "0.1.9",
+  "version": "0.2.0",
   "type": "module",
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
@@ -26,6 +26,7 @@
     "zod": "4.6.6"
   },
   "devDependencies": {
+    "@deepseek-ai/dsh-client-ui-im-connector": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-llm-mock-server": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-llm-replay": "0.2.3-alpha.4"
   },

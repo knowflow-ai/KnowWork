@@ -10,7 +10,8 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNod
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { FileBlank } from '@openai/apps-sdk-ui/components/Icon';
 import { useQuery } from '@tanstack/react-query';
-import { ApiError, readableError } from '../../api/http';
+import { readableError } from '../../api/http';
+import type { FileVersion } from '../../api/workspaceFiles';
 import { Empty } from '../../ui/Empty';
 import { Sheet } from '../../ui/Sheet';
 import { Skeleton } from '../../ui/Skeleton';
@@ -20,8 +21,7 @@ import { HtmlModeSwitch } from './HtmlModeSwitch';
 import { TextView } from './TextView';
 import type { PreviewLocate } from './locate';
 import { extensionOf, isEditableFormat, previewKindOf, type PreviewKind } from './previewKind';
-import { cx } from '../../ui/cx';
-import { DocTabs } from '../../ui/DocTabs';
+import { isFileGone, kindOf, previewKeyOf, useHeaderActions } from './previewFile';
 import { FileKindIcon } from '../../ui/FileKindIcon';
 import { BlobImage } from './BlobImage';
 import {
@@ -56,6 +56,14 @@ export interface PreviewFile {
   readonly docx?: Read;
   /** 原件可能随时被改（本机文件）：关掉抽屉就丢，下次打开重新读；不给就当原件不变，读一次缓存着 */
   readonly mutable?: boolean;
+  /**
+   * 标签开着时跟着文件变（右侧工作区的文件标签，同官方文件预览）：watch 在可能变了时通知（云端每轮结束、本机文件夹有变化），
+   * version 拿官方 stat 的版本号比，变了才重新读；文件不在了在头部上方说一句、旧内容留着
+   */
+  readonly freshness?: {
+    readonly version: () => Promise<FileVersion>;
+    readonly watch: (listener: () => void) => () => void;
+  };
   /** 这份文件为什么只能看、不能编辑（例如云端对话里的 Office 文件）：只读预览的上面写一行 */
   readonly readOnlyNote?: string;
   /** 顶部的操作（下载、打开）；不能预览、读不出来时也摆在说明下面；服务端说文件不在了（404、410）就都不摆 */
@@ -78,12 +86,6 @@ export interface PreviewFile {
 }
 
 /** 用哪种阅读器：给了 docx 就按 Word，其余看扩展名；要转 PDF 的类型没给 pdf 就不能预览。 */
-function kindOf(file: PreviewFile): PreviewKind {
-  if (file.docx) return 'docx';
-  const kind = previewKindOf(file.name);
-  return kind === 'pdf' && !file.pdf && extensionOf(file.name) !== 'pdf' ? 'none' : kind;
-}
-
 /** 这种阅读器从哪读：PDF 原件读原件，要转换的用转换结果；Word 先用转好的 docx；其余读原件 */
 function loaderOf(file: PreviewFile, kind: PreviewKind): readonly [string, Read] {
   if (kind === 'pdf')
@@ -97,7 +99,7 @@ const WIDTH = 1000;
 function useBytes(file: PreviewFile, kind: PreviewKind) {
   const [which, load] = loaderOf(file, kind);
   return useQuery({
-    queryKey: ['file-preview', file.id, which],
+    queryKey: [...previewKeyOf(file.id), which],
     queryFn: ({ signal }) => load(signal),
     enabled: kind !== 'none',
     // 服务端的原件不会变，读一次缓存着；本机文件可能刚被改过，关掉抽屉就丢，下次打开重新读
@@ -113,14 +115,21 @@ function Body({
   data,
   scripted,
   locate,
+  source = false,
+  wrap = true,
 }: {
   readonly file: PreviewFile;
   readonly kind: PreviewKind;
   readonly data: ArrayBuffer;
   readonly scripted: boolean;
   readonly locate?: PreviewLocate;
+  /** 按原文看（文件标签头部选了「代码」） */
+  readonly source?: boolean;
+  /** 按原文看时长行自动换行 */
+  readonly wrap?: boolean;
 }) {
   const text = () => new TextDecoder('utf-8').decode(data);
+  if (source) return <TextView text={text()} wrap={wrap} />;
   switch (kind) {
     case 'pdf':
       return <PdfView data={data} focus={locate?.type === 'pdf' ? locate : undefined} />;
@@ -141,7 +150,7 @@ function Body({
         </FileLinks>
       );
     case 'text':
-      return <TextView text={text()} focus={locate?.type === 'text' ? locate : undefined} />;
+      return <TextView text={text()} focus={locate?.type === 'text' ? locate : undefined} wrap={wrap} />;
     case 'image':
       return <BlobImage className="kw-preview-image" data={data} alt={file.name} />;
     default:
@@ -191,22 +200,11 @@ export function FilePreview({
   );
 }
 
-/** 铺满不留边的阅读器（它们自己滚）：PDF、Word、网页 */
-const EDGE_TO_EDGE: readonly PreviewKind[] = ['pdf', 'docx', 'html'];
-
 /** 这个文件是不是在编辑器里打开（能编辑的 Office 文件）：对话页据此把它并排放在对话右边，而不是盖上抽屉 */
 export function opensInEditor(file: PreviewFile): boolean {
   return file.edit !== undefined && file.docx === undefined && isEditableFormat(file.name);
 }
 
-/**
- * 并排的编辑区（照 ChatGPT Canvas）：能编辑的本机 Office 文件打开在对话右边，对话一直看得到、能输入。编辑器里的「AI 修改」
- * 发到对话，AI 的回答、追问、确认就在旁边，不用关掉文档去找。
- * 打开的文件各占一个标签，排在上沿（照 DSH 官方右侧栏的标签条，ui/DocTabs）：点标签切换，每个标签自己关，右键可以关闭其他、
- * 关闭右侧；条的右端是切换类控件和当前文件的操作。看过的标签切走、整栏收起（hidden）都照样挂着（同官方 keepMounted），
- * 编辑器不用重开、没存的改动还在；没看过的标签（例如刷新后恢复的）不先挂，点到才打开，收起时也不在后台打开当前那个。
- * 开在哪、关掉以后切到哪由调用方按 ui/docTabList.ts 算，关掉最后一个由调用方收起编辑区。
- */
 /**
  * 右边这栏里不是文件的标签（插件界面，features/plugin-ui）：内容由调用方给，铺满、自己滚；标签条右端放调用方给的操作
  * （插件界面的「全屏」），没有文件操作。
@@ -222,84 +220,20 @@ export interface PaneView {
 
 export type PaneItem = PreviewFile | PaneView;
 
-const isView = (item: PaneItem): item is PaneView => 'kind' in item && item.kind === 'view';
-
-export function FileEditPane({
-  files,
-  activeId,
-  hidden = false,
-  onSelect,
-  onClose,
-  tools,
-  aside,
+/** 右侧工作区里插件界面、扩展视图的标签正文：调用方给的操作放上面一行（例如插件界面的「全屏」），内容铺满 */
+export function ViewTabBody({
+  name,
+  content,
+  actions,
 }: {
-  readonly files: readonly PaneItem[];
-  readonly activeId: string;
-  /** 整栏收起：标签和看过的内容照样挂着，只是不显示 */
-  readonly hidden?: boolean;
-  readonly onSelect: (id: string) => void;
-  /** 关掉这几个标签 */
-  readonly onClose: (ids: readonly string[]) => void;
-  /** 条的右端、文件操作之前的切换类控件（例如显示目录树） */
-  readonly tools?: ReactNode;
-  /** 正文右边的一栏（例如工作文件夹的目录树，照官方：预览旁边的目录树） */
-  readonly aside?: ReactNode;
+  readonly name: string;
+  readonly content: ReactNode;
+  readonly actions?: ReactNode;
 }) {
-  // 服务端说不在了的文件（见 useHeaderActions）：它的标签上不再给下载
-  const [gone, setGone] = useState<ReadonlySet<string>>(() => new Set());
-  const onGone = useCallback((id: string) => setGone((current) => new Set([...current, id])), []);
-  const active = files.find((file) => file.id === activeId) ?? files[0];
-  // 显示过的标签：只挂这些（同官方「未访问的正文不会提前挂载」）
-  const [visited, setVisited] = useState<ReadonlySet<string>>(() =>
-    hidden || active === undefined ? new Set() : new Set([active.id]),
-  );
-  const shownId = hidden ? undefined : active?.id;
-  // 渲染时记下刚显示的（React 推荐的「渲染中按新属性调整状态」写法，不在 effect 里再渲染一遍）
-  if (shownId !== undefined && !visited.has(shownId)) setVisited(new Set([...visited, shownId]));
-  if (active === undefined) return null;
-  const actions = gone.has(active.id) ? undefined : active.actions;
   return (
-    <section className="kw-file-pane" aria-label={active.name} hidden={hidden}>
-      <DocTabs
-        label="打开的文件"
-        tabs={files.map((file) => ({
-          id: file.id,
-          title: file.name,
-          icon: isView(file) ? file.icon : <FileKindIcon name={file.name} />,
-          ...(!isView(file) && file.location ? { hint: file.location } : {}),
-        }))}
-        activeId={active.id}
-        onSelect={onSelect}
-        onClose={onClose}
-        end={
-          tools || actions ? (
-            <>
-              {tools}
-              {actions}
-            </>
-          ) : undefined
-        }
-      />
-      <div className="kw-file-pane-main">
-        {files.map((file) =>
-          // 编辑器、PDF、Word、网页铺满（它们自己滚）；别的（Markdown、表格、文本、图片）同抽屉留边、在这里滚
-          !visited.has(file.id) && file.id !== shownId ? null : (
-            <div
-              key={file.id}
-              role="tabpanel"
-              aria-label={file.name}
-              hidden={file.id !== active.id}
-              className={cx(
-                'kw-file-pane-body',
-                !isView(file) && !opensInEditor(file) && !EDGE_TO_EDGE.includes(kindOf(file)) && 'is-padded',
-              )}
-            >
-              {isView(file) ? file.content : <PreviewContent file={file} scripted={false} onGone={onGone} />}
-            </div>
-          ),
-        )}
-        {aside ? <aside className="kw-file-pane-aside">{aside}</aside> : null}
-      </div>
+    <section className="kw-file-tab" aria-label={name}>
+      {actions ? <header className="kw-file-tab-head is-end">{actions}</header> : null}
+      <div className="kw-file-tab-body">{content}</div>
     </section>
   );
 }
@@ -329,24 +263,12 @@ interface ContentProps {
   readonly locate?: PreviewLocate;
   /** 读文件时服务端说它不在了：告诉外层收起头部的下载（见 useHeaderActions） */
   readonly onGone?: (id: string) => void;
+  /** 按原文看、长行换不换（文件标签头部的「代码」与自动换行） */
+  readonly source?: boolean;
+  readonly wrap?: boolean;
 }
 
-/**
- * 服务端说文件本身不在了（已随执行环境回收、内容不可用 410，找不到 404）：下载拿的是同一份，也拿不到，不给下载。
- * 别的失败（转换失败、暂时读不了）原件可能还在，照旧给下载。
- */
-function isFileGone(error: unknown): boolean {
-  return error instanceof ApiError && (error.status === 404 || error.status === 410);
-}
-
-/** 头部的文件操作：正文报告文件不在了就收起；按文件记，换一个文件自动复位 */
-function useHeaderActions(file: PreviewFile | undefined) {
-  const [goneId, setGoneId] = useState<string>();
-  const actions = file !== undefined && goneId !== file.id ? file.actions : undefined;
-  return [actions, setGoneId] as const;
-}
-
-function PreviewContent(props: ContentProps) {
+export function PreviewContent(props: ContentProps) {
   // 能编辑的 Office 文件先试编辑器；知识库定位要高亮原文，只读预览才做得到
   if (props.file.edit && opensInEditor(props.file) && props.locate === undefined)
     return <EditableContent {...props} edit={props.file.edit} />;
@@ -509,6 +431,8 @@ function ReadOnlyContent({
   locate,
   note,
   onGone,
+  source,
+  wrap,
 }: ContentProps & {
   readonly note?: string;
 }) {
@@ -533,7 +457,15 @@ function ReadOnlyContent({
     );
   const body = (
     <Suspense fallback={<Skeleton rows={8} className="kw-preview-state" />}>
-      <Body file={file} kind={kind} data={bytes.data} scripted={scripted} locate={locate} />
+      <Body
+        file={file}
+        kind={kind}
+        data={bytes.data}
+        scripted={scripted}
+        locate={locate}
+        source={source}
+        wrap={wrap}
+      />
     </Suspense>
   );
   if (!note) return body;

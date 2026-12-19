@@ -19,6 +19,7 @@ RUN npm run build
 # hadolint ignore=DL3006
 FROM ${NGINX_IMAGE} AS runtime
 COPY deploy/gateway/nginx.conf /etc/nginx/conf.d/default.conf
+COPY deploy/gateway/api-proxy.conf /etc/nginx/knowwork/api-proxy.conf
 COPY --from=web /web/dist /usr/share/nginx/html
 # 非 root（nginx-unprivileged 默认 uid 101），监听 8080
 EXPOSE 8080

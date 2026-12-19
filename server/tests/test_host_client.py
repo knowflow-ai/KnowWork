@@ -24,6 +24,12 @@ from knowwork_server.kernel.contract import (
     TurnContext,
     TurnInput,
     TurnMention,
+    WorkspaceEntry,
+    WorkspaceFileStat,
+    WorkspaceListing,
+    WorkspaceMatch,
+    WorkspaceSearch,
+    WorkspaceSearchResult,
 )
 from knowwork_server.kernel.host_client import CONTROL_TIMEOUT, STREAM_TIMEOUT, HostKernel, parse_frame
 from knowwork_server.kernel.locale import resolve_turn_language
@@ -112,6 +118,39 @@ async def test_goal_armed_reads_the_official_goal_state(body, armed):
     await kernel.aclose()
 
 
+async def test_workspace_files_go_to_the_official_workspace_files_routes():
+    """文件页：列目录带 path 查询参数，搜索照官方的字段名发；回来的条目、匹配照官方结构取；文件标签问版本号带 path"""
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.path, dict(request.url.params),
+                     json.loads(request.content) if request.content else None))
+        if request.url.path.endswith("/files/stat"):
+            return httpx.Response(200, json={"version": "123:4", "size": 4})
+        if request.url.path.endswith("/files"):
+            return httpx.Response(200, json={"path": "out", "truncated": True, "entries": [
+                {"name": "a.md", "type": "file", "size": 3}, {"name": "img", "type": "directory"}]})
+        return httpx.Response(200, json={"matches": [{"path": "out/a.md", "type": "file"}],
+                                         "truncated": False, "incomplete": True})
+
+    client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
+    kernel = HostKernel("http://h", "t" * 32, client=client)
+    listing = await kernel.list_workspace("s1", "out")
+    found = await kernel.search_workspace("s1", WorkspaceSearch(query="a", excluded_paths=("node_modules",)))
+    stat = await kernel.stat_workspace_file("s1", "out/a.md")
+    assert listing == WorkspaceListing(path="out", truncated=True, entries=(
+        WorkspaceEntry(name="a.md", type="file", size=3), WorkspaceEntry(name="img", type="directory")))
+    assert found == WorkspaceSearchResult(matches=(WorkspaceMatch(path="out/a.md", type="file"),), incomplete=True)
+    assert stat == WorkspaceFileStat(version="123:4", size=4)
+    assert seen == [
+        ("GET", "/v1/sessions/s1/files", {"path": "out"}, None),
+        ("POST", "/v1/sessions/s1/files/search", {}, {"query": "a", "excludedPaths": ["node_modules"],
+                                                     "includeHidden": False, "respectGitignore": True}),
+        ("GET", "/v1/sessions/s1/files/stat", {"path": "out/a.md"}, None),
+    ]
+    await kernel.aclose()
+
+
 async def test_path_segments_are_encoded():
     seen = []
 
@@ -193,6 +232,10 @@ async def test_send_carries_the_reading_plan():
     assert (second["digestPath"], second["digestPending"]) == ("input/年报.导读.md", True)
     assert "digestPath" not in first
     assert second["workingCopyPath"] == "年报.pdf" and "workingCopyPath" not in first
+    shown = TurnAttachment(name="截图.png", path="input/截图.png", bytes=8, sha256="c" * 64, image_media_type="image/png")
+    await kernel.send("s1", TurnInput(text="看图", attachments=(shown,)))
+    assert seen[1]["attachments"][0]["imageMediaType"] == "image/png", "能看图时告诉宿主直接把这张图放进消息"
+    assert "imageMediaType" not in first
     await kernel.aclose()
     await kernel.aclose()
 
@@ -291,6 +334,47 @@ async def test_the_owner_reaches_the_host_only_when_given():
     await kernel.open_session(SessionSpec(session_id="s2"))
     assert seen[0]["owner"] == {"workspaceId": "ws_a", "userId": "u1"}
     assert "owner" not in seen[1]
+    await kernel.aclose()
+
+
+async def test_queue_is_listed_and_updated_with_encoded_ids():
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.raw_path.decode(), request.content.decode() or None))
+        if request.method == "GET":
+            return httpx.Response(200, json=[{"id": "m1", "text": "第二句"}])
+        return httpx.Response(200, json={"accepted": True})
+
+    client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
+    kernel = HostKernel("http://h", "t" * 32, client=client)
+    assert [(q.id, q.text) for q in await kernel.list_queue("s1")] == [("m1", "第二句")]
+    await kernel.update_queue("s1", "a/b", "edit", "改")
+    await kernel.update_queue("s1", "m1", "remove")
+    assert seen[1][:2] == ("POST", "/v1/sessions/s1/queue/a%2Fb")
+    assert [json.loads(body) for _, _, body in seen[1:]] == [{"kind": "edit", "text": "改"}, {"kind": "remove"}]
+    await kernel.aclose()
+
+
+async def test_question_countdown_fields_and_steps():
+    """限时提问带剩余时长（宿主按官方截止时间算），认领与到时按编码后的题号调宿主"""
+    seen = []
+
+    def handler(request):
+        seen.append((request.method, request.url.raw_path.decode()))
+        if request.method == "GET":
+            item = {"sessionId": "s1", "questions": [{"id": "fmt", "question": "格式？", "options": []}]}
+            return httpx.Response(200, json=[{**item, "id": "call_1", "state": "open", "timed": True, "remainingMs": 1500},
+                                             {**item, "id": "call_2", "state": "open", "timed": False}])
+        return httpx.Response(200, json={})
+
+    client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
+    kernel = HostKernel("http://h", "t" * 32, client=client)
+    assert [q.remaining_ms for q in await kernel.pending_questions("s1")] == [1500, None]
+    await kernel.hold_question("s1", "a/b")
+    await kernel.time_out_question("s1", "call_1")
+    assert seen[1:] == [("POST", "/v1/sessions/s1/questions/a%2Fb/hold"),
+                        ("POST", "/v1/sessions/s1/questions/call_1/timeout")]
     await kernel.aclose()
 
 

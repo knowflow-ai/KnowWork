@@ -5,6 +5,12 @@
 import {
   answerQuestion,
   cancelRun,
+  editQueued,
+  holdQuestion,
+  removeQueued,
+  steerQueued,
+  questionDeadlines,
+  timeOutQuestion,
   decideApproval,
   getGoalArmed,
   listCommands,
@@ -29,6 +35,28 @@ export const SERVER_ACTIONS: ConversationActions = {
   },
   // 授权记在业务服务，宿主的审批应答者先查它
   remembersApprovals: true,
+  // 排队栏：业务服务转给宿主，规则照官方
+  queue: {
+    edit: async (conversationId, itemId, text) => {
+      await editQueued(conversationId, itemId, text);
+    },
+    remove: async (conversationId, itemId) => {
+      await removeQueued(conversationId, itemId);
+    },
+    steer: async (conversationId, itemId) => {
+      await steerQueued(conversationId, itemId);
+    },
+  },
+  // 限时提问：宿主报截止时间，页面续约认领、倒数到零时报到时（官方客户端的做法）
+  questionCountdown: {
+    remaining: (conversationId) => questionDeadlines(conversationId),
+    hold: async (conversationId, questionId) => {
+      await holdQuestion(conversationId, questionId);
+    },
+    timeout: async (conversationId, questionId) => {
+      await timeOutQuestion(conversationId, questionId);
+    },
+  },
   commands: (conversationId) => listCommands(conversationId),
   runCommand: (conversationId, line) => runCommand(conversationId, line),
   goalArmed: (conversationId) => getGoalArmed(conversationId),

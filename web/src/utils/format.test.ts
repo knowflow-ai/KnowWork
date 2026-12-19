@@ -40,9 +40,9 @@ describe('fileKindOf', () => {
 
 describe('markCitations', () => {
   it('两种引用标记都改写成内部链接', () => {
-    // title 是编号前面那句话（点开时框出原文那一块用）
+    // 地址里带着编号前面那句话（点开时框出原文那一块用）
     expect(markCitations('结论[ID:2]与依据[^10]')).toBe(
-      '结论[2](#kw-cite-2 "结论")与依据[10](#kw-cite-10 "结论与依据")',
+      `结论[2](kw-cite:2?claim=${encodeURIComponent('结论')})与依据[10](kw-cite:10?claim=${encodeURIComponent('结论与依据')})`,
     );
     expect(markCitations('普通 [链接](http://a)')).toBe('普通 [链接](http://a)');
   });

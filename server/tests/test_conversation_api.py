@@ -43,6 +43,18 @@ class Failing(FakeKernel):
     async def answer_question(self, session_id, question_id, answer):
         raise self.error
 
+    async def hold_question(self, session_id, question_id):
+        raise self.error
+
+    async def list_queue(self, session_id):
+        raise self.error
+
+    async def update_queue(self, session_id, item_id, action, text=None):
+        raise self.error
+
+    async def time_out_question(self, session_id, question_id):
+        raise self.error
+
 
 def api(kernel, sessionmaker):
     writer, broadcaster = BatchWriter(sessionmaker), Broadcaster()
@@ -224,7 +236,34 @@ async def test_questions_listing_hides_contract_version(sessionmaker, conversati
         response = await client.get(f"{CONV}/{conversation_id}/questions", headers=AUTH)
     assert response.json() == [{"id": "call_1", "state": "open", "questions": [{
         "id": "fmt", "question": "格式？", "header": None, "detail": None, "multi_select": False,
-        "options": [{"label": "PDF", "description": None}]}]}]
+        "options": [{"label": "PDF", "description": None}]}], "remaining_ms": None}]
+    await pump.close()
+
+
+async def test_question_hold_and_timeout_reach_the_host(sessionmaker, conversation_id):
+    """限时提问的倒计时：页面开着时续约认领、倒数到零时报到时，都交给宿主（官方客户端的认领与到时）"""
+    kernel = FakeKernel()
+    client, pump = api(kernel, sessionmaker)
+    async with client:
+        held = await client.post(f"{CONV}/{conversation_id}/questions/call_1/hold", headers=AUTH)
+        timed_out = await client.post(f"{CONV}/{conversation_id}/questions/call_1/timeout", headers=AUTH)
+    assert (held.json(), timed_out.json()) == ({"questionId": "call_1", "state": "open"},
+                                               {"questionId": "call_1", "state": "continued"})
+    assert kernel.question_steps == [("hold", conversation_id, "call_1"), ("timeout", conversation_id, "call_1")]
+    await pump.close()
+
+
+@pytest.mark.parametrize("step", ["hold", "timeout"])
+@pytest.mark.parametrize("error", [KernelError("question_not_found", "宿主内部细节", 404),
+                                   SessionNotFound("session_not_found", "宿主内部细节", 404)])
+async def test_question_steps_on_a_question_that_ended_are_404(sessionmaker, conversation_id, step, error):
+    """题已经不在前台等了（答了、到期、宿主上没开着这段会话）：404，页面按对话状态收起；不为续约把会话恢复起来"""
+    client, pump = api(Failing(error), sessionmaker)
+    async with client:
+        response = await client.post(f"{CONV}/{conversation_id}/questions/call_1/{step}", headers=AUTH)
+    assert response.status_code == 404
+    assert response.json()["detail"]["code"] == "question_not_found"
+    assert "宿主内部细节" not in response.text
     await pump.close()
 
 
@@ -414,4 +453,42 @@ async def test_list_stops_spinning_on_a_turn_whose_end_never_came(sessionmaker, 
         assert await state() == {"running": True, "waiting": "input"}, "等人回答提问的照样挂着"
         await latest(datetime.now(UTC) - timedelta(hours=7), waiting="approval")
         assert await state() == {"running": False, "waiting": None}, "审批 30 分钟就超时，等了 7 小时的也是结束帧丢了"
+    await pump.close()
+
+
+async def test_queue_is_listed_and_changed_through_the_host(sessionmaker, conversation_id):
+    """排队栏：列出排在下一轮的消息；编辑原话、删除、插话都交给宿主（规则照官方，宿主 queue.mjs）"""
+    from knowwork_server.kernel.contract import QueuedMessage
+    kernel = FakeKernel()
+    kernel.queued = [QueuedMessage(id="m1", text="第二句")]
+    client, pump = api(kernel, sessionmaker)
+    base = f"{CONV}/{conversation_id}/queue"
+    async with client:
+        listed = await client.get(base, headers=AUTH)
+        edited = await client.patch(f"{base}/m1", json={"text": "第二句（改）"}, headers=AUTH)
+        blank = await client.patch(f"{base}/m1", json={"text": ""}, headers=AUTH)
+        removed = await client.delete(f"{base}/m1", headers=AUTH)
+        steered = await client.post(f"{base}/m1/steer", headers=AUTH)
+    assert listed.json() == [{"id": "m1", "text": "第二句"}]
+    assert [r.status_code for r in (edited, blank, removed, steered)] == [200, 422, 200, 200]
+    assert kernel.queue_steps == [(conversation_id, "m1", "edit", "第二句（改）"), (conversation_id, "m1", "remove", None),
+                                  (conversation_id, "m1", "steer", None)]
+    await pump.close()
+
+
+@pytest.mark.parametrize(("error", "status", "code"), [
+    (KernelError("queue_item_not_found", "宿主内部细节", 404), 404, "queue_item_not_found"),
+    (SessionNotFound("session_not_found", "宿主内部细节", 404), 404, "queue_item_not_found"),
+    (KernelError("steer_unavailable", "宿主内部细节", 409), 409, "steer_unavailable"),
+])
+async def test_queue_changes_map_host_errors(sessionmaker, conversation_id, error, status, code):
+    """已经发出去的（宿主上也不开着了）按找不到报，不为改一条把会话恢复起来；这一轮结束了不能插话"""
+    client, pump = api(Failing(error), sessionmaker)
+    async with client:
+        response = await client.post(f"{CONV}/{conversation_id}/queue/m1/steer", headers=AUTH)
+        listed = await client.get(f"{CONV}/{conversation_id}/queue", headers=AUTH)
+    assert (response.status_code, response.json()["detail"]["code"]) == (status, code)
+    assert "宿主内部细节" not in response.text
+    if isinstance(error, SessionNotFound):
+        assert listed.json() == [], "宿主上不开着这段会话就没有排着的"
     await pump.close()

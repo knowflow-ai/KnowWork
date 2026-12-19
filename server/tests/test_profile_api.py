@@ -263,7 +263,7 @@ async def test_answer_mode_reaches_the_host(sessionmaker):
 
 
 class Files:
-    async def for_turn(self, conversation, ids):
+    async def for_turn(self, conversation, ids, *, visitor=None, model=None):
         if "att_gone" in ids:
             raise AttachmentUnavailable("有附件还没准备好或已失效，请移除后重新上传")
         return tuple(TurnAttachment(name=f"{i}.docx", path=f"input/{i}.docx", bytes=1, sha256="b" * 64)

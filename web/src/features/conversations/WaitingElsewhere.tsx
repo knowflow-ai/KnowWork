@@ -3,16 +3,13 @@
  * 数据就是侧栏的会话列表（同一个查询，有对话在跑时它自己会隔几秒刷新），不另取。当前这段在等的不提示（卡片就在眼前）。
  */
 import { Link } from 'react-router';
-import { flattenPages, useConversationList, usePinnedConversations } from './queries';
+import { useSidebarSessions } from '../sidebar/useSidebarSessions';
 
-const WHAT = { approval: '确认', input: '回答' } as const;
+const WHAT = { approval: '确认', input: '回答', plan: '审阅计划' } as const;
 
 export function WaitingElsewhere({ currentId }: { readonly currentId: string }) {
-  const list = useConversationList();
-  const pinned = usePinnedConversations();
-  const other = [...(pinned.data ?? []), ...flattenPages(list.data?.pages)].find(
-    (item) => item.waiting !== null && item.id !== currentId,
-  );
+  const { items } = useSidebarSessions(false);
+  const other = items.find((item) => item.waiting !== null && item.id !== currentId);
   if (!other?.waiting) return null;
   return (
     <Link className="kw-waiting-elsewhere" to={`/chat/${encodeURIComponent(other.id)}`}>

@@ -5,6 +5,8 @@
   parsed_name 是 MinerU 解析出的 Markdown 的文件名（只有配了 MinerU 的 PDF、Word、PPT 才有），两者会话内唯一；
 - 文件先有、对话后建：输入框里一选文件就传上来（conversation_id 为空，挂在 user_id 名下，status 为 staged），
   打字的工夫就解析好了；发消息时认领进对话（conversation_id 填上），再放进那个对话的沙箱。一直没发出去的到期删掉；
+- visitor 是网页嵌入公开访问的访客（channels/web.py）：所有访客共用渠道账号，user_id 都是它，暂存的归属要再加上
+  访客才分得开（查进度、移除、认领都按 user_id + visitor 核对）。不是访客传的为空；
 - store_scope 是原件与 Markdown 在对象存储里的命名空间：每个附件用自己的 id，认领进对话时文件不用搬，删一个附件也碰不到别的；
   为空的是 2026-11-06 之前的行，用的是对话 id；
 - status 管原件：staged（还没发出去）→ placing → ready（已放进沙箱）| place_failed（内容在，放不进沙箱）；
@@ -35,6 +37,7 @@ class Attachment(Base):
     workspace_id: Mapped[str] = mapped_column(ID, index=True)
     conversation_id: Mapped[str | None] = mapped_column(ForeignKey("conversation.id", ondelete="CASCADE"), index=True)
     user_id: Mapped[str] = mapped_column(ID)
+    visitor: Mapped[str | None] = mapped_column(ID)
     store_scope: Mapped[str | None] = mapped_column(ID)
     filename: Mapped[str] = mapped_column(String(200))
     input_name: Mapped[str] = mapped_column(String(200))

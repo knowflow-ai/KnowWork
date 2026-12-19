@@ -666,6 +666,59 @@ def test_queued_messages_canceled_with_the_turn_are_reported_as_discarded():
     assert [e["item_id"] for e in events] == ["s1"], "插话（下一步收件箱）被一起取消也一样"
 
 
+def test_queue_snapshots_list_what_users_queued_for_the_next_turn():
+    """排队栏（照官方 QueueDock）：下一轮里用户发的消息每次变化推一条整列快照，带原话（第一块文字，后面跟的附件、@ 说明
+    不算）；编辑是同一个编号换内容；开轮领走后列表变空；不是用户发的（例如自动续跑）不列；没变就不推。"""
+    def message(message_id, text, kind="user", extra=()):
+        return {"id": message_id, "role": "user", "source": {"kind": kind},
+                "content": [{"type": "text", "text": text}, *[{"type": "text", "text": e} for e in extra]]}
+
+    def spliced(start, inserted=(), removed=0):
+        return session("agent/inbox/spliced", {"target": "next-turn", "start": start, "inserted": list(inserted),
+                                               **({"removedCount": removed} if removed else {})})
+
+    def items(events):
+        return [e["data"]["items"] for e in events if e["kind"] == "queue"]
+
+    state, _ = one(S0, "session/event", session("turn/start", {"turn": 1}))  # 一轮在跑时发的才排队
+    state, events = one(state, "session/event", spliced(0, [message("m1", "第二句", extra=["[附件] a.pdf"])]))
+    assert items(events) == [[{"id": "m1", "text": "第二句"}]]
+    assert events[0]["item_id"] == "queue" and events[0]["type"] == "item.updated"
+    state, events = one(state, "session/event", spliced(1, [message("g1", "继续", kind="goal")]))
+    assert items(events) == [], "不是用户发的不列，列表没变就不推"
+    state, events = one(state, "session/event", spliced(0, [message("m1", "第二句（改）")], removed=1))
+    assert items(events) == [[{"id": "m1", "text": "第二句（改）"}]]
+    state, events = one(state, "session/event", spliced(0, removed=2))
+    assert items(events) == [[]] and state.queue_text == ()
+
+
+def test_a_message_sent_to_an_idle_conversation_is_not_shown_as_queued():
+    """空闲的对话收到一句话，宿主也是先放进下一轮收件箱、开轮时马上领走：这不算排队，不推快照（不然排队栏闪一下，
+    事件流里这一轮的 run.started 前面还多一条不属于任何一轮的事件）。在跑的时候进来的照常推；这一轮结束后排着的被
+    下一轮领走，推空列表把排队栏清掉。"""
+    def spliced(start, inserted=(), removed=0):
+        return session("agent/inbox/spliced", {"target": "next-turn", "start": start, "removedCount": removed,
+                                               "inserted": [{"id": i, "role": "user", "source": {"kind": "user"},
+                                                             "content": [{"type": "text", "text": i}]} for i in inserted]})
+
+    def items(events):
+        return [e["data"]["items"] for e in events if e["kind"] == "queue"]
+
+    state, events = one(S0, "session/event", spliced(0, ["first"]))
+    assert items(events) == [], "空闲时进来的马上就被领走，不推"
+    state, events = one(state, "session/event", spliced(0, removed=1))
+    assert items(events) == []
+    state, events = one(state, "session/event", session("turn/start", {"turn": 1}))
+    assert [e["type"] for e in events] == ["run.started"]
+    state, events = one(state, "session/event", spliced(0, ["second"]))
+    assert items(events) == [[{"id": "second", "text": "second"}]], "在跑时发的排进排队栏"
+    state, _ = one(state, "session/event", session("turn/end", {"turn": 1, "reason": {"kind": "completed"}}))
+    state, events = one(state, "session/event", spliced(0, removed=1))
+    assert items(events) == [[]], "轮结束后被领走：清掉排队栏"
+    state, events = one(state, "session/event", spliced(0, ["third"]))
+    assert items(events) == [], "又空闲了：不推"
+
+
 def test_unknown_inbox_contents_are_left_alone():
     """业务服务重启后投影状态从头算，收件箱里原来排着什么不知道：坐标对不上就不报，不乱认。"""
     _, events = one(S0, "session/event", _spliced("next-turn", 0, removed=1, outcome="canceled"))

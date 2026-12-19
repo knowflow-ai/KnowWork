@@ -38,6 +38,7 @@ export const initialChatState: ChatState = {
   expiredQuestions: [],
   sent: [],
   discarded: [],
+  queue: [],
   commands: [],
   compactions: [],
   localCommands: [],
@@ -51,6 +52,19 @@ function applyApproval(state: ChatState, event: V1Event, itemId: string): ChatSt
     : onApprovalResolved(state, event, itemId);
 }
 
+/** 排队栏的整列快照（业务服务在下一轮收件箱每次变化时推）：照收到的换掉 */
+function onQueue(state: ChatState, event: V1Event): ChatState {
+  const raw = (event.data as { items?: unknown } | undefined)?.items;
+  const queue = Array.isArray(raw)
+    ? raw.flatMap((item: unknown) => {
+        if (typeof item !== 'object' || item === null) return [];
+        const { id, text } = item as Record<string, unknown>;
+        return typeof id === 'string' && typeof text === 'string' ? [{ id, text }] : [];
+      })
+    : [];
+  return { ...state, queue };
+}
+
 function applyItem(state: ChatState, event: V1Event): ChatState {
   const itemId = event.itemId;
   if (!itemId || !ITEM_TYPES.has(event.type)) return state;
@@ -59,6 +73,7 @@ function applyItem(state: ChatState, event: V1Event): ChatState {
   if (event.kind === 'command') return onCommand(state, event, itemId);
   if (event.kind === 'compaction') return onCompaction(state, event, itemId);
   if (event.kind === 'goal') return onGoal(state, event);
+  if (event.kind === 'queue') return onQueue(state, event);
   if (event.kind === 'message' && event.type === 'item.failed') return onDiscarded(state, itemId);
   const runId = runFor(state, event);
   if (!runId) return state;
@@ -162,6 +177,11 @@ export function chatReducer(state: ChatState, action: ChatAction): ChatState {
         mode: action.mode,
         ...(action.attachments?.length ? { attachments: action.attachments } : {}),
         ...(action.mentions?.length ? { mentions: action.mentions } : {}),
+        // 这一轮还开着时「完成后发送」的排在下一轮：这段对话有排队栏（执行的一方给了排队操作）时，进对话之前只在排队栏里
+        // （官方 QueueDock），不挂成气泡；没有排队栏的照旧挂着，免得哪儿都看不到
+        ...(action.queueable === true && action.mode === 'followup' && state.openRun !== undefined
+          ? { queued: true }
+          : {}),
       };
       return {
         ...state,

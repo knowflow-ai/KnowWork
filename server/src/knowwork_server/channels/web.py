@@ -47,6 +47,7 @@ KEY_RANDOM = re.compile(r"^[A-Za-z0-9_-]{16,64}$")
 OPEN_PER_MINUTE = 30  # 同一个 IP 每分钟最多换几次会话令牌（每打开一次嵌入页换一次）
 IP_FACTOR = 3  # 同一个 IP 每分钟能问的是单个访客的几倍（公司出口 IP 后面有很多人）
 ACT_FACTOR = 3  # 卡片上的操作（下载、改条件、下钻）每分钟能点的是能问的几倍：不过模型，但每次都重查一遍数据库
+UPLOAD_FACTOR = 5  # 每分钟能传的附件是能问的几倍：输入框一个文件传一次，一次提问常带好几个文件
 DAY = 86_400
 MAX_LABEL = 100
 
@@ -188,6 +189,29 @@ class WebChannels:
         user_id = await self._people.person(channel, claims)
         return self._issue(channel, user_id=user_id, visitor=None)
 
+    async def preview_session(self, web_key: str, workspace_id: str, user_id: str) -> EmbedSession:
+        """预览页（/preview/<发布令牌>）上已登录的渠道管理员按本人打开认证访问的入口：签的就是认证访问认出他以后的那个会话
+        令牌（之后的权限、对话都按本人），只是不经过接入方签的登录信息和认人对照表。用服务端自己的密钥签，接入方签不出这个。
+        调用方先判过他是这个空间的渠道管理员（channels/api.py）。入口不是这个空间的、关着的、不是认证访问的都当不存在。"""
+        channel = await self.channel(web_key)
+        if (not await self._open(channel) or channel.workspace_id != workspace_id or channel.audience != MEMBER
+                or not await self._active(user_id)):
+            raise WebChannelGone()
+        return self._issue(channel, user_id=user_id, visitor=None)
+
+    async def reopen(self, web_key: str, token: str, client_ip: str) -> EmbedSession:
+        """认证访问拿 KnowWork 自己签的会话令牌当登录信息（预览页，见 preview_session）：得是这个入口的、还有效，换一个新的，
+        身份不变（同 renew）。"""
+        if not await self._limiter.hit(f"open:{client_ip}", OPEN_PER_MINUTE, 60):
+            raise Throttled("打开得太频繁了，请稍后再试")
+        channel = await self.channel(web_key)
+        if not await self._open(channel) or channel.audience != MEMBER:
+            raise WebChannelGone()
+        principal = await self.resolve(token)
+        if principal is None or principal.channel_id != channel.id:
+            raise Rejected("登录信息无效或已过期，请刷新页面再试")
+        return self._issue(channel, user_id=principal.user_id, visitor=None)
+
     async def renew(self, token: str) -> EmbedSession:
         """用着就续：换一个新的，身份不变。旧的到点自己过期。"""
         principal = await self.resolve(token)
@@ -272,6 +296,13 @@ class WebChannels:
         """新开对话前限次：每新开一段宿主就建一个会话，拿着一个令牌连着新开会把宿主拖垮。按提问的次数限，不占提问的次数。"""
         options = await self._options(actor)
         await self._limit(actor, client_ip, "new", options.per_minute, "开得太快了，请稍等一分钟再试")
+
+    async def admit_upload(self, actor: Actor, client_ip: str) -> None:
+        """传附件前限次（attachments/api.py）：每传一次都要存文件，PDF、Word 还要排文档解析，匿名访客连着传会把存储和解析
+        服务拖垮。每个访客（认证访问是每个人）、同一个 IP 每分钟能传的是能问的 UPLOAD_FACTOR 倍（输入框一个文件传一次），
+        不占提问的次数。"""
+        options = await self._options(actor)
+        await self._limit(actor, client_ip, "upload", options.per_minute * UPLOAD_FACTOR, "传得太快了，请稍等一分钟再传")
 
     async def act(self, actor: Actor, client_ip: str) -> None:
         """扩展里嵌入也能用的操作（例如问数卡片上的下载、改条件、下钻，principals.EmbedGuard）前限次：不过模型、不占提问

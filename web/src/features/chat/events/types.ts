@@ -307,6 +307,8 @@ export interface SentMessage {
   readonly mode: 'followup' | 'steer';
   readonly afterRuns: number;
   readonly status: 'sending' | 'sent';
+  /** 回答过程中「完成后发送」的：进对话之前只在排队栏里（发送中、排着），不挂成对话里的气泡 */
+  readonly queued?: boolean;
   /** 发送接口返回的消息 id，和事件流里这条消息的 id 是同一个；发出去之前没有 */
   readonly messageId?: string;
   readonly attachments?: readonly AttachmentChip[];
@@ -369,6 +371,12 @@ export type TimelineEntry =
 
 export type RunState = 'idle' | 'running' | 'waiting-approval';
 
+/** 排在下一轮的一条消息：编号（和这条消息进对话后的 id 是同一个）与原话 */
+export interface QueuedView {
+  readonly id: string;
+  readonly text: string;
+}
+
 export interface ChatState {
   /** 已应用的帧，按位置升序；乱序到达时据此整体重算。 */
   readonly log: readonly WireEvent[];
@@ -390,6 +398,8 @@ export interface ChatState {
   readonly sent: readonly SentMessage[];
   /** 一轮还在跑时发的、排在收件箱里随停止一起取消的用户消息 id（来自事件流）：它们没进对话，本页对应的那条不再显示 */
   readonly discarded: readonly string[];
+  /** 排在下一轮的消息（回答过程中「完成后发送」的，业务服务推的整列快照）：输入框上方的排队栏列它们 */
+  readonly queue: readonly QueuedView[];
   /** 用户执行的 / 命令（来自事件流） */
   readonly commands: readonly CommandView[];
   /** 上下文压缩（来自事件流） */
@@ -442,6 +452,8 @@ export type ChatAction =
       readonly mode: SentMessage['mode'];
       readonly attachments?: readonly AttachmentChip[];
       readonly mentions?: readonly Mention[];
+      /** 这段对话有排队栏（执行的一方给了排队操作）：回答过程中「完成后发送」的进排队栏、不挂成气泡 */
+      readonly queueable?: boolean;
     }
   | { readonly type: 'local/delivered'; readonly localId: string; readonly messageId?: string }
   | { readonly type: 'local/failed'; readonly localId: string }

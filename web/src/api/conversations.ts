@@ -1,5 +1,5 @@
 /** 会话接口封装（server/src/knowwork_server/conversations/api.py）。 */
-import { request, seg } from './http';
+import { ApiError, request, seg } from './http';
 import { mentionBody, type Mention } from './mentions';
 import { isRecord, listOf, str, text } from './parse';
 import { workspacePath } from './workspace';
@@ -36,12 +36,15 @@ export interface ConversationSummary {
   readonly updatedAt: string | null;
   /** 侧栏会话状态（服务端 conversations/states.py）：最近一轮还在跑 */
   readonly running: boolean;
-  /** 这一轮停下来在等人：approval 等审批、input 等回答提问；不在等为 null */
-  readonly waiting: 'approval' | 'input' | null;
+  /** 这一轮停下来在等人：approval 等审批、input 等回答提问、plan 等审阅计划；不在等为 null */
+  readonly waiting: 'approval' | 'input' | 'plan' | null;
   /** 有没看过的回答（最近结束的一轮比看到的新，或手动标了未读） */
   readonly unread: boolean;
   /** 没看过，且最近结束的一轮失败了 */
   readonly failed: boolean;
+  /** 本人置顶、归档的时间（服务端 conversations/organize.py），没有为 null */
+  readonly pinnedAt: string | null;
+  readonly archivedAt: string | null;
 }
 
 export interface ConversationPage {
@@ -62,9 +65,14 @@ function parseSummary(value: unknown): ConversationSummary | undefined {
     createdAt: text(value.createdAt) ?? null,
     updatedAt: text(value.updatedAt) ?? null,
     running: value.running === true,
-    waiting: value.waiting === 'approval' || value.waiting === 'input' ? value.waiting : null,
+    waiting:
+      value.waiting === 'approval' || value.waiting === 'input' || value.waiting === 'plan'
+        ? value.waiting
+        : null,
     unread: value.unread === true,
     failed: value.failed === true,
+    pinnedAt: text(value.pinnedAt) ?? null,
+    archivedAt: text(value.archivedAt) ?? null,
   };
 }
 
@@ -73,30 +81,69 @@ export async function getConversation(conversationId: string): Promise<Conversat
   return parseSummary(await request<unknown>(workspacePath(`/conversations/${seg(conversationId)}`))) ?? null;
 }
 
-export async function listConversations(before?: string | null): Promise<ConversationPage> {
+/** 列表里列不列已归档的：hide 不列（默认）、only 只列、all 都列（左栏的归档筛选） */
+export type ArchivedFilter = 'hide' | 'only' | 'all';
+
+export async function listConversations(
+  before?: string | null,
+  options: { readonly limit?: number; readonly archived?: ArchivedFilter } = {},
+): Promise<ConversationPage> {
   const body = await request<unknown>(workspacePath('/conversations'), {
-    query: { limit: PAGE_SIZE, before: before ?? undefined },
+    query: {
+      limit: options.limit ?? PAGE_SIZE,
+      before: before ?? undefined,
+      archived: options.archived && options.archived !== 'hide' ? options.archived : undefined,
+    },
   });
   const record = isRecord(body) ? body : {};
   return { items: listOf(record.items, parseSummary), next: text(record.next) ?? null };
 }
 
-/** 个人助理对话的会话预设（server 的 profile/snapshot.py IM_ASSISTANT_PRESET）：侧栏把这种对话置顶 */
-export const ASSISTANT_PRESET = 'im-assistant';
-
-/** 本人某个会话预设的对话（最近有动静的在前，不分页）：侧栏置顶个人助理的对话用 */
-export async function listConversationsByPreset(preset: string): Promise<readonly ConversationSummary[]> {
-  const body = await request<unknown>(workspacePath('/conversations'), { query: { preset } });
+/** 本人置顶的对话，最近置顶的在前，不分页（左栏置顶区不论多久没动都列出来） */
+export async function listPinnedConversations(): Promise<readonly ConversationSummary[]> {
+  const body = await request<unknown>(workspacePath('/conversations'), { query: { pinned: 'true' } });
   return listOf(isRecord(body) ? body.items : undefined, parseSummary);
 }
 
-/** 按编号一次取几段本人的对话（最多 50 个，最近有动静的在前；别人的、不存在的不回）：侧栏按别的东西分组时取列表里还没翻到的 */
-export async function listConversationsByIds(
-  ids: readonly string[],
-): Promise<readonly ConversationSummary[]> {
-  if (ids.length === 0) return [];
-  const body = await request<unknown>(workspacePath('/conversations'), { query: { ids: ids.join(',') } });
-  return listOf(isRecord(body) ? body.items : undefined, parseSummary);
+/** 在跑的一类工作（官方 SessionActivity）：turn 本轮回答、subagent 子智能体、job 后台任务、schedule 定时任务 */
+export interface ConversationActivity {
+  readonly kind: string;
+  readonly items?: readonly { readonly id: string; readonly label?: string | null }[];
+}
+
+/** 归档被拒（还有工作在跑）时 ApiError 带的在跑工作；不是这种拒绝为 undefined */
+export function activityOfRefusal(error: unknown): readonly ConversationActivity[] | undefined {
+  if (!(error instanceof ApiError) || error.code !== 'conversation_active') return undefined;
+  const activity = error.detail?.activity;
+  return Array.isArray(activity)
+    ? activity.filter(
+        (entry): entry is ConversationActivity => isRecord(entry) && typeof entry.kind === 'string',
+      )
+    : [];
+}
+
+function organize(conversationId: string, action: 'pin' | 'archive', on: boolean, stop = false) {
+  return request<unknown>(workspacePath(`/conversations/${seg(conversationId)}/${action}`), {
+    method: on ? 'PUT' : 'DELETE',
+    query: stop ? { stop: 'true' } : undefined,
+  });
+}
+
+/** 置顶、取消置顶（已归档的不能置顶，409 conversation_archived） */
+export function pinConversation(conversationId: string, pinned: boolean): Promise<unknown> {
+  return organize(conversationId, 'pin', pinned);
+}
+
+/** 归档：还有工作在跑时 409 conversation_active（activityOfRefusal 取出在跑的工作）；stop 为真时先归档再停掉 */
+export function archiveConversation(
+  conversationId: string,
+  options: { readonly stop?: boolean } = {},
+): Promise<unknown> {
+  return organize(conversationId, 'archive', true, options.stop === true);
+}
+
+export function unarchiveConversation(conversationId: string): Promise<unknown> {
+  return organize(conversationId, 'archive', false);
 }
 
 /** 搜索命中的对话：snippet 是命中的那句问话的一段，只有标题命中时为空。 */
@@ -375,6 +422,63 @@ export function answerQuestion(
     method: 'POST',
     body: { answers },
   });
+}
+
+/**
+ * 限时提问此刻还剩多久（宿主按官方截止时间算，毫秒）：只列前台还在等、限时的题，题号 → 剩余时长。
+ * 页面据此交给官方提问卡片倒计时（interaction/questions.ts）。
+ */
+export async function questionDeadlines(conversationId: string): Promise<ReadonlyMap<string, number>> {
+  const body = await request<unknown>(workspacePath(`/conversations/${seg(conversationId)}/questions`));
+  const items = Array.isArray(body) ? body : [];
+  return new Map(
+    items.flatMap((item: unknown) => {
+      if (typeof item !== 'object' || item === null) return [];
+      const { id, state, remaining_ms: remaining } = item as Record<string, unknown>;
+      return typeof id === 'string' && state === 'open' && typeof remaining === 'number'
+        ? [[id, remaining] as const]
+        : [];
+    }),
+  );
+}
+
+/** 排队栏：改一条排在下一轮的消息的原话（跟着的附件、@ 照留）；已经发出去报 404 */
+export function editQueued(conversationId: string, itemId: string, text: string): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/queue/${seg(itemId)}`), {
+    method: 'PATCH',
+    body: { text },
+  });
+}
+
+/** 排队栏：删掉一条排着的消息 */
+export function removeQueued(conversationId: string, itemId: string): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/queue/${seg(itemId)}`), {
+    method: 'DELETE',
+  });
+}
+
+/** 排队栏：把一条排着的消息插话发送（交给正在跑的这一轮）；这一轮结束了报 409 */
+export function steerQueued(conversationId: string, itemId: string): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/queue/${seg(itemId)}/steer`), {
+    method: 'POST',
+  });
+}
+
+/** 页面开着一道限时提问：续约认领，宿主照官方不自己到期（每 15 秒一次）。题不在了报 404，调用方忽略。 */
+export function holdQuestion(conversationId: string, questionId: string): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/questions/${seg(questionId)}/hold`), {
+    method: 'POST',
+  });
+}
+
+/** 限时提问的倒计时到了：结束前台等待，智能体先继续，问题仍可答 */
+export function timeOutQuestion(conversationId: string, questionId: string): Promise<unknown> {
+  return request(
+    workspacePath(`/conversations/${seg(conversationId)}/questions/${seg(questionId)}/timeout`),
+    {
+      method: 'POST',
+    },
+  );
 }
 
 /**

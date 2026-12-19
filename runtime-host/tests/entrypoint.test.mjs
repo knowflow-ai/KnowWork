@@ -12,7 +12,11 @@ import { fileURLToPath } from 'node:url'
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
 const ENTRYPOINT = join(ROOT, 'deploy', 'runtime-host', 'entrypoint.sh')
 
-function app() {
+/**
+ * 一份装好的镜像目录。bundleManifest 是 host-bundle/package.json 的内容（官方包清单 knowwork.profilePackages 在里面）：
+ * 默认一份不列官方包的；null 不放这个文件；字符串原样写进去（用来造读不了的清单）。installed 是镜像里装了的包名。
+ */
+function app({ bundleManifest = { name: '@knowwork/dsh-host-bundle', knowwork: { profilePackages: [] } }, installed = [] } = {}) {
   const base = mkdtempSync(join(tmpdir(), 'kw-entrypoint-'))
   const dir = join(base, 'app')
   mkdirSync(join(dir, 'profile'), { recursive: true })
@@ -21,8 +25,14 @@ function app() {
   }
   mkdirSync(join(dir, 'plugins', 'dsh-host'), { recursive: true })
   mkdirSync(join(dir, 'plugins', 'host-bundle'), { recursive: true })
-  mkdirSync(join(dir, 'node_modules', '@knowwork', 'office-host'), { recursive: true })
-  writeFileSync(join(dir, 'node_modules', '@knowwork', 'office-host', 'package.json'), '{"name":"@knowwork/office-host"}')
+  if (bundleManifest !== null) {
+    const text = typeof bundleManifest === 'string' ? bundleManifest : JSON.stringify(bundleManifest)
+    writeFileSync(join(dir, 'plugins', 'host-bundle', 'package.json'), text)
+  }
+  for (const name of ['@knowwork/office-host', ...installed]) {
+    mkdirSync(join(dir, 'node_modules', name), { recursive: true })
+    writeFileSync(join(dir, 'node_modules', name, 'package.json'), JSON.stringify({ name }))
+  }
   // 假的 dsh：把装好的配置档报出来就退出
   mkdirSync(join(dir, 'node_modules', '.bin'), { recursive: true })
   const dsh = join(dir, 'node_modules', '.bin', 'dsh')
@@ -58,4 +68,25 @@ test('an extension image adds its own layers after the open ones', () => {
 
 test('a layer that is not installed stops the host with a reason', () => {
   assert.throws(() => start(app(), { KNOWWORK_HOST_BUNDLES: '@knowwork/missing' }), /missing/)
+})
+
+test('the official packages the bundle lists are linked into the profile', () => {
+  const where = app({
+    bundleManifest: { name: '@knowwork/dsh-host-bundle', knowwork: { profilePackages: ['@deepseek-ai/dsh-im'] } },
+    installed: ['@deepseek-ai/dsh-im'],
+  })
+  start(where)
+  const linked = join(where.home, 'profiles', 'knowwork-host', 'node_modules', '@deepseek-ai', 'dsh-im')
+  assert.equal(realpathSync(linked), realpathSync(join(where.dir, 'node_modules', '@deepseek-ai', 'dsh-im')))
+})
+
+// 清单读不了时不能一个官方包都不链就照样起来：个人助理要到用的时候才坏，看不出原因
+test('a bundle manifest that cannot be read stops the host with a reason', () => {
+  assert.throws(() => start(app({ bundleManifest: null })), /profilePackages/)
+  assert.throws(() => start(app({ bundleManifest: '{ not json' })), /profilePackages/)
+})
+
+test('an official package the bundle lists but the image lacks stops the host with a reason', () => {
+  const where = app({ bundleManifest: { name: '@knowwork/dsh-host-bundle', knowwork: { profilePackages: ['@deepseek-ai/dsh-im'] } } })
+  assert.throws(() => start(where), /dsh-im/)
 })

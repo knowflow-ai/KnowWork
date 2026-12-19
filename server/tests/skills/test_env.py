@@ -159,11 +159,10 @@ async def test_bound_credentials_stay_out_of_the_sandbox_as_per_session_placehol
     view = await _install_shared(env, "REPORT_API_KEY required hosts=api.report.example.com 报表系统的密钥")
     await svc.set_env(actor("bob"), view.id, {"REPORT_API_KEY": "sk-live-123456"})
     sandbox = await environment.for_sandbox("ws1", "carol", "sess-1", [])
-    placeholder = sandbox.env["REPORT_API_KEY"]
-    assert placeholder.startswith("kwph_") and "sk-live" not in placeholder
-    assert sandbox.hidden == (), "代填的凭据不进容器，也就不用打码"
+    placeholder = sandbox["REPORT_API_KEY"]
+    assert placeholder.startswith("kwph_") and "sk-live" not in placeholder, "代填的凭据不进容器"
     other = await environment.for_sandbox("ws1", "carol", "sess-2", ["report-sync"])
-    assert other.env["REPORT_API_KEY"] != placeholder, "每段会话的占位符不同，拿到别的会话里没用"
+    assert other["REPORT_API_KEY"] != placeholder, "每段会话的占位符不同，拿到别的会话里没用"
     egress = await environment.egress("ws1", "carol", "sess-1")
     assert [(s.name, s.placeholder, s.value, s.hosts) for s in egress] == [
         ("REPORT_API_KEY", placeholder, "sk-live-123456", ("api.report.example.com",))]
@@ -171,27 +170,27 @@ async def test_bound_credentials_stay_out_of_the_sandbox_as_per_session_placehol
 
 
 async def test_admin_hosts_turn_a_legacy_credential_into_a_proxied_one(env):
-    """没写域名的老凭据走后备（只给加载过的技能、注入真值、打码）；管理员填上域名就改由代理代填，清掉又回到后备。"""
+    """没写域名的老凭据走后备（只给加载过的技能、注入真值）；管理员填上域名就改由代理代填，清掉又回到后备。"""
     svc, environment = env.skills.service, env.skills.environment
     view = await shared(env)
     filled = await svc.set_env(actor("bob"), view.id, {"REPORT_API_KEY": "sk-live-123456"})
     assert filled.to_json()["envHosts"] == {}
-    assert (await environment.for_sandbox("ws1", "carol", "sess-1", [])).env == {}, "后备凭据只给加载过的技能"
+    assert await environment.for_sandbox("ws1", "carol", "sess-1", []) == {}, "后备凭据只给加载过的技能"
     legacy = await environment.for_sandbox("ws1", "carol", "sess-1", ["report-sync"])
-    assert legacy.env == {"REPORT_API_KEY": "sk-live-123456"} and legacy.hidden == ("sk-live-123456",)
+    assert legacy == {"REPORT_API_KEY": "sk-live-123456"}
     with_hosts = await svc.set_env(actor("bob"), view.id, {}, hosts={"REPORT_API_KEY": ["API.Report.example.com"]})
     assert with_hosts.to_json()["envHosts"] == {"REPORT_API_KEY": ["api.report.example.com"]}
     proxied = await environment.for_sandbox("ws1", "carol", "sess-1", ["report-sync"])
-    assert proxied.env["REPORT_API_KEY"].startswith("kwph_") and proxied.hidden == ()
+    assert proxied["REPORT_API_KEY"].startswith("kwph_")
     with pytest.raises(PackageInvalid) as caught:
         await svc.set_env(actor("bob"), view.id, {}, hosts={"REPORT_API_KEY": ["https://x.example.com"]})
     assert caught.value.code == "invalid_env_hosts"
     await svc.set_env(actor("bob"), view.id, {}, hosts={"REPORT_API_KEY": None})
-    assert (await environment.for_sandbox("ws1", "carol", "sess-1", ["report-sync"])).hidden == ("sk-live-123456",)
+    assert await environment.for_sandbox("ws1", "carol", "sess-1", ["report-sync"]) == {"REPORT_API_KEY": "sk-live-123456"}
 
 
 async def test_environment_only_credentials_fall_back_and_the_host_is_told(env):
-    """inject=env 的凭据（数据库密码这类代理填不了的）照旧注入、打码，不能填域名；技能清单告诉宿主这段对话要走老路。"""
+    """inject=env 的凭据（数据库密码这类代理填不了的）照旧注入真值，不能填域名；技能清单告诉宿主加载它以后要重连拿凭据。"""
     svc, environment = env.skills.service, env.skills.environment
     view = await _install_shared(env, "DB_PASSWORD required inject=env 直连数据库的密码")
     with pytest.raises(PackageInvalid) as caught:
@@ -201,12 +200,12 @@ async def test_environment_only_credentials_fall_back_and_the_host_is_told(env):
     await svc.set_env(actor("bob"), view.id, {"DB_PASSWORD": "pw-123456"})
     assert (await catalog_of(env))["report-sync"].to_host()["envFallback"] is True
     sandbox = await environment.for_sandbox("ws1", "carol", "sess-1", ["report-sync"])
-    assert sandbox.env == {"DB_PASSWORD": "pw-123456"} and sandbox.hidden == ("pw-123456",)
+    assert sandbox == {"DB_PASSWORD": "pw-123456"}
     assert await environment.egress("ws1", "carol", "sess-1") == ()
 
 
 async def test_without_the_egress_proxy_every_filled_credential_falls_back(env):
-    """部署没开出网代理（默认）：写了域名的凭据也代填不了，填了值就算后备，宿主让加载了它的对话走老路；开了才算代填。"""
+    """部署没开出网代理（默认）：写了域名的凭据也代填不了，填了值就算后备（宿主加载它以后重连守护进程拿真值）；开了才算代填。"""
     svc = env.skills.service
     view = await _install_shared(env, "REPORT_API_KEY required hosts=api.report.example.com 报表系统的密钥")
     assert (await catalog_of(env, proxied=False))["report-sync"].to_host()["envFallback"] is False, "没填值的不算"

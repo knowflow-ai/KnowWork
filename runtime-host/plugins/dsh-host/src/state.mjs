@@ -245,8 +245,8 @@ const dropListeners = new Set()
 const skillListeners = new Set()
 
 /**
- * 会话里加载了一个技能时回调（根会话状态, 清单里的这项技能）：官方执行环境据此判断要不要切回老路（技能带只能进环境
- * 变量的凭据）、要不要让守护进程重连拿新的占位符（session-environment.mjs）。在加载的同一步同步调用。返回取消订阅的函数。
+ * 会话里加载了一个技能时回调（根会话状态, 清单里的这项技能）：会话沙箱据此判断要不要让守护进程重连，拿到这个技能的凭据
+ * （注入的真值或代填的占位符，session-environment.mjs）。在加载的同一步同步调用。返回取消订阅的函数。
  * @param {(root: object, skill: object) => void} listener
  */
 export function onSkillLoaded(listener) {

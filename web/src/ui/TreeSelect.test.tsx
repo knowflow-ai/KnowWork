@@ -153,7 +153,13 @@ describe('多选时选上级即含下级', () => {
     expect(toggleKey(nodes, [FOLDER], FOLDER)).toEqual([]);
   });
 
-  it('树里已包含的写「已包含」、点不了', async () => {
+  it('点已包含的项：换成选它，包含它的已选项去掉（选了「全部」或上级时直接改选，不用先取消）', () => {
+    expect(toggleKey(nodes, [ALL], KB)).toEqual([KB]);
+    expect(toggleKey(nodes, [ALL, 'knowledge_base:kf.d1'], FOLDER)).toEqual(['knowledge_base:kf.d1', FOLDER]);
+    expect(toggleKey(nodes, [FOLDER, 'knowledge_base:kf.d1'], KB)).toEqual(['knowledge_base:kf.d1', KB]);
+  });
+
+  it('树里已包含的写「已包含」；点它就改选它（包含它的上级取消）', async () => {
     function Multi() {
       const [value, setValue] = useState<string[]>([FOLDER]);
       return (
@@ -173,8 +179,13 @@ describe('多选时选上级即含下级', () => {
     await userEvent.click(screen.getByRole('button', { name: '产品资料' }));
     const tree = await screen.findByRole('tree', { name: '知识库' });
     const kb = within(tree).getByRole('button', { name: '电风扇说明书' });
-    expect(kb).toBeDisabled();
     expect(within(kb.closest('li') as HTMLElement).getByText('已包含')).toBeInTheDocument();
+    await userEvent.click(kb);
+    // 换成只选这个知识库：目录取消，它不再写「已包含」
+    expect(within(kb.closest('li') as HTMLElement).queryByText('已包含')).toBeNull();
+    expect(kb.closest('[role=treeitem]')).toHaveAttribute('aria-selected', 'true');
+    const folder = within(tree).getByRole('button', { name: '产品资料' });
+    expect(folder.closest('[role=treeitem]')).toHaveAttribute('aria-selected', 'false');
   });
 
   it('上下级各选各的（independent，带档位的「给谁用」）：选了上级，下级照样能选、不写「已包含」，已选的下级也不去掉', async () => {

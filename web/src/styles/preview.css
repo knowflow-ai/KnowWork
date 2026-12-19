@@ -252,6 +252,12 @@
   word-break: break-word;
 }
 
+/* 文件标签里关掉自动换行：整行不断，横着滚 */
+.kw-preview-text.is-nowrap {
+  white-space: pre;
+  word-break: normal;
+}
+
 .kw-preview-image {
   max-width: 100%;
 }
@@ -387,42 +393,6 @@
   padding: 0 20px 20px;
 }
 
-/* 并排在对话右边的编辑区（FileEditPane）：头部同抽屉，正文是编辑器，铺满 */
-.kw-file-pane {
-  display: flex;
-  flex: 1;
-  flex-direction: column;
-  min-width: 0;
-  background: var(--color-surface);
-}
-
-.kw-file-pane-main {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
-.kw-file-pane-body {
-  flex: 1;
-  min-width: 0;
-  min-height: 0;
-  overflow: clip;
-}
-
-.kw-file-pane-body.is-padded {
-  padding: 16px 20px 24px;
-  overflow: auto;
-}
-
-/* 文件旁边的目录树（照官方：预览旁边的目录树，默认 260 宽） */
-.kw-file-pane-aside {
-  display: flex;
-  flex: 0 0 260px;
-  flex-direction: column;
-  min-height: 0;
-  border-left: 1px solid var(--color-border-subtle);
-}
-
 /* 抽屉里的在线编辑器（本机 Word）：铺满抽屉正文，编辑器自己管滚动与工具栏 */
 .kw-editor {
   display: flex;
@@ -478,13 +448,171 @@
   overflow: auto;
 }
 
-/* 整栏收起（FileEditPane hidden）、没在看的标签（hidden）：照样挂着，不显示；本身是 flex 的要显式藏起来 */
-.kw-file-pane[hidden],
-.kw-file-pane-body[hidden] {
-  display: none;
-}
-
 /* 右边那栏的收起、展开按钮：用左侧栏图标的镜像（照官方右侧栏的展开按钮） */
 .kw-icon-mirror {
   transform: scaleX(-1);
+}
+
+/* 右侧工作区里一个标签的正文（FileTabBody、ViewTabBody）：上面一行位置与操作，下面正文铺满 */
+.kw-file-tab {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+/* 和标签条之间留出上下各 6px（按钮是组件库 sm，约 32px 高）；左边距同官方文件页的标题行（16px） */
+/*
+ * 文件标签的头部照官方文件预览（dsh-client-ui-sidebar-documentpreview 0.2.3-alpha.4 TextPreview.module.css 的 .header、
+ * .tool、.viewerTool、.externalActions，登记在 runtime-host/official-copies.json）：高 38，路径在左、工具在右；
+ * 插件界面、扩展视图的标签（ViewTabBody）只有右边的操作
+ */
+.kw-file-tab-head {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 4px;
+  align-items: center;
+  box-sizing: border-box;
+  min-height: 38px;
+  padding: 0 6px 0 16px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l3);
+}
+
+.kw-file-tab-head.is-end {
+  justify-content: flex-end;
+}
+
+/* 头部上方的提示条（文件不在了）：照官方 .changed 与里面的 .action 按钮 */
+.kw-file-tab-notice {
+  display: flex;
+  flex: 0 0 auto;
+  gap: 10px;
+  align-items: center;
+  margin: 0;
+  padding: 6px 10px;
+  border-bottom: 0.5px solid var(--dsw-alias-border-l1);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: var(--font-text-xs-size);
+}
+
+.kw-file-tab-notice-action {
+  padding: 4px 10px;
+  border: 0.5px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-primary);
+  font-size: var(--font-text-sm-size);
+  white-space: normal;
+  cursor: pointer;
+}
+
+@media (hover: hover) {
+  .kw-file-tab-notice-action:hover {
+    background: var(--dsw-alias-bg-layer-3);
+  }
+}
+
+/* 路径用官方 PathLabel（自己管省略和上级灰、文件名深） */
+.kw-file-tab-path {
+  margin-right: 12px;
+}
+
+.kw-file-tab-tool {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  padding: 6px;
+  border: none;
+  border-radius: var(--dsw-radius-sm);
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.kw-file-tab-tool svg {
+  width: 15px;
+  height: 15px;
+}
+
+@media (hover: hover) {
+  .kw-file-tab-tool:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+    color: var(--dsw-alias-label-primary);
+  }
+}
+
+/* 打开方式：按钮上写当前看法的名字 */
+.kw-file-tab-tool.kw-file-tab-viewer {
+  width: auto;
+  max-width: 160px;
+  padding: 0 6px;
+  overflow: hidden;
+  font-size: var(--font-text-xs-size);
+  white-space: nowrap;
+}
+
+/* 来源给的文件操作（打开、下载）：两边各留 6，和目录树开关隔开 */
+.kw-file-tab-actions {
+  display: flex;
+  flex: none;
+  margin-inline: 6px;
+}
+
+/*
+ * 正文那一行（官方 .content）：正文在左、目录树在右；目录树铺满这一行时（窄的时候）正文藏起来、不抢焦点。
+ * 目录树外面那层是官方插槽给工厂组件包的那种（data-slot-factory），不占位
+ */
+.kw-file-tab-content {
+  position: relative;
+  isolation: isolate;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  min-height: 0;
+}
+
+.kw-file-tab-content > :first-child {
+  isolation: isolate;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kw-file-tab-navigator {
+  display: contents;
+}
+
+.kw-file-tab-content,
+.kw-file-tab-content > [data-slot-factory='sidebar.files.navigator'] {
+  --navigator-covered: initial;
+}
+
+.kw-file-tab-content > * {
+  visibility: var(--navigator-covered, inherit);
+}
+
+.kw-file-tab-content:has(
+  > [data-slot-factory='sidebar.files.navigator'] > [data-files-navigator-mode='fill']
+) {
+  --navigator-covered: hidden;
+}
+
+@media (width < 768px) {
+  .kw-file-tab-content:has(> [data-slot-factory='sidebar.files.navigator'] > [data-files-navigator-mode]) {
+    --navigator-covered: hidden;
+  }
+}
+
+.kw-file-tab-body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.kw-file-tab-body.is-padded {
+  padding: 16px 20px;
 }

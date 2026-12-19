@@ -29,17 +29,7 @@ const turn = (steps: readonly StepView[], running = false): RunView => ({
 });
 
 function show(run: RunView, onDropConditions?: (dropped: readonly string[]) => void) {
-  renderWithApp(
-    <AssistantTurn
-      run={run}
-      approvals={[]}
-      questions={[]}
-      onDecide={vi.fn()}
-      onAnswer={vi.fn(async () => true)}
-      onDropConditions={onDropConditions}
-      busy={false}
-    />,
-  );
+  renderWithApp(<AssistantTurn run={run} questions={[]} onDropConditions={onDropConditions} busy={false} />);
 }
 
 describe('回答上方的检索条件', () => {

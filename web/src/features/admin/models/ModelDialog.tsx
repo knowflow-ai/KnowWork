@@ -65,7 +65,7 @@ export function ModelDialog({ model, providers, onClose }: Props) {
   const action = useAction(
     (input: ModelInput) => (model ? updateModel(model.id, input) : createModel(input)),
     {
-      invalidate: [KEYS.models],
+      invalidate: [KEYS.models, KEYS.modelDefaults],
       success: editing ? '已保存' : '已添加模型',
       failure: '没能保存，请检查后重试',
     },

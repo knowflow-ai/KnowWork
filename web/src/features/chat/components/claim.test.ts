@@ -15,18 +15,22 @@ describe('引用的那句话', () => {
     expect(at(answer, '[3]')).toBe('手动调节时，可动部位不要把手指伸入，以免夹伤');
     expect(at(answer, '[4]')).toBe('按住任意按钮 8 秒会停机');
     expect(at('左右各约 45 度。上下可调。[2]', '[2]')).toBe('上下可调');
-    expect(at('见下图[图](#kw-img-1-0)说明书写明了[1]', '[1]')).toBe('见下图说明书写明了');
+    expect(at('见下图![流程](kw-img:1-0)说明书写明了[1]', '[1]')).toBe('见下图说明书写明了');
     expect(at('[1]', '[1]')).toBe('');
   });
 
   it('表格里只取同一格的话，不带竖线', () => {
     const row = '| 产品 | KnowFlow 企业知识库 [21] |';
     expect(at(row, '[21]')).toBe('KnowFlow 企业知识库');
-    expect(markCitations(row)).toBe('| 产品 | KnowFlow 企业知识库 [21](#kw-cite-21 "KnowFlow 企业知识库") |');
+    expect(markCitations(row)).toBe(
+      `| 产品 | KnowFlow 企业知识库 [21](kw-cite:21?claim=${encodeURIComponent('KnowFlow 企业知识库')}) |`,
+    );
   });
 
-  it('改写成链接时把这句话放在 title 上，引号转义', () => {
-    expect(markCitations('他说"可以"[1]。')).toBe('他说"可以"[1](#kw-cite-1 "他说\\"可以\\"")。');
+  it('改写成链接时把这句话放在链接地址里，引号也能原样解回', () => {
+    expect(markCitations('他说"可以"[1]。')).toBe(
+      `他说"可以"[1](kw-cite:1?claim=${encodeURIComponent('他说"可以"')})。`,
+    );
   });
 });
 

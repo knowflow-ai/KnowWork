@@ -14,6 +14,7 @@ import type {
   SearchSummary,
   SentMessage,
   TimelineEntry,
+  TodoView,
 } from './types';
 import { visibleCommands } from './commands';
 
@@ -108,7 +109,8 @@ function askedEntry(index: number, asked: AskedMessage): TimelineEntry {
 export function selectTimeline(state: ChatState): readonly TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   const placed = new Set<string>();
-  const local = unechoedSent(state);
+  // 排着的（回答过程中「完成后发送」的）在排队栏里，进对话（回显）之前不挂成气泡
+  const local = unechoedSent(state).filter((m) => m.queued !== true);
   const usersBefore = (count: number) =>
     local
       .filter((m) => m.afterRuns <= count && !placed.has(m.localId))
@@ -244,4 +246,24 @@ export function hasDetails(run: RunView): boolean {
 /** 这一轮是否需要显示执行过程那一行。 */
 export function hasProcess(run: RunView): boolean {
   return hasDetails(run) || run.endedAt === undefined;
+}
+
+/**
+ * 排队栏里「发送中」的那几条：本页排着发出、还没被宿主收进下一轮（排队快照里没有它）、也没回显没被取消的。官方 QueueDock
+ * 的 pendingSubmissions（placement queued），收下以后换成快照里那一行。
+ */
+export function selectQueueSending(state: ChatState): readonly SentMessage[] {
+  const admitted = new Set(state.queue.map((item) => item.id));
+  return unechoedSent(state).filter(
+    (m) => m.queued === true && (m.messageId === undefined || !admitted.has(m.messageId)),
+  );
+}
+
+/**
+ * 这段对话当前的计划（输入框上方的待办条）：照官方 dsh-tool-todo 0.2.3-alpha.4 的 todos 投影，只看最近这一轮写的整表——
+ * 新一轮开始就清掉，这一轮结束后做完的清单仍留着；这一轮没写过是空的
+ */
+export function selectCurrentTodos(state: ChatState): readonly TodoView[] {
+  const last = state.runOrder.at(-1);
+  return (last === undefined ? undefined : state.runs[last]?.todos) ?? [];
 }

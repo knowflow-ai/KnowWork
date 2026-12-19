@@ -111,9 +111,35 @@ export interface CardDrillItem {
  * 使用端侧栏「最近会话」上面由扩展画的分组（例如桌面端按这台电脑上的工作区分组本机对话）。收起侧栏时不画。
  * useGrouped 给出已经画在这些分组里的对话：「最近会话」不再重复列它们（相当于剩下的「未分组」）。
  */
-export interface SidebarGroupsItem {
-  readonly Section: ComponentType;
-  readonly useGrouped?: () => ReadonlySet<string>;
+/** 左栏的一个本机文件夹（桌面端）：同 DSH 官方工作区（WorkspaceView）的形状，sessionIds 是归在它下面的对话编号 */
+export interface SidebarWorkspace {
+  readonly workspaceId: string;
+  readonly path: string;
+  readonly title: string;
+  readonly sessionIds: readonly string[];
+  readonly createdAt: string;
+  readonly updatedAt: string;
+}
+
+/**
+ * 左栏会话区的本机文件夹（桌面端扩展给）：官方会话区按它们分组，组上的新建、
+ * 重命名、移除、在文件管理器里显示，区头的「添加文件夹」都交给这里。网页端没有，会话区固定平铺。
+ * useWorkspaces 是钩子（每次渲染都调，扩展在里面自己取数）。
+ */
+export interface SidebarWorkspacesItem {
+  readonly useWorkspaces: () => readonly SidebarWorkspace[];
+  /** 本机的用户目录：悬浮卡片里路径的这一段写成 ~ */
+  readonly home?: string;
+  /** 在这个文件夹里开新对话：扩展先记下文件夹，交回新对话页的地址 */
+  readonly newSessionPath?: (workspaceId: string) => string;
+  /** 区头「添加文件夹」：扩展自己弹选文件夹并登记；没有时区头不给这个按钮 */
+  readonly addWorkspace?: () => Promise<unknown>;
+  readonly renameWorkspace?: (workspaceId: string, title: string) => Promise<void>;
+  /** 只移除登记：文件夹、文件、对话都不动 */
+  readonly removeWorkspace?: (workspaceId: string) => Promise<void>;
+  /** 在文件管理器里显示；revealLabel 是菜单上的叫法（「在访达中显示」「打开文件夹」） */
+  readonly revealWorkspace?: (workspaceId: string) => Promise<void>;
+  readonly revealLabel?: string;
 }
 
 /** 新对话页输入框下面的一块（例如按当前回答方式给几个能直接问的问题）；ask 等同在输入框里打了这句、带着这些 @ 发出去 */
@@ -298,7 +324,7 @@ export interface OverviewTodo {
   readonly go: string;
 }
 
-/** 总览的待办来源：页面每次渲染都调 useTodos（照 SidebarGroupsItem.useGrouped，是个钩子，扩展在里面自己取数） */
+/** 总览的待办来源：页面每次渲染都调 useTodos（照 SidebarWorkspacesItem.useWorkspaces，是个钩子，扩展在里面自己取数） */
 export interface OverviewTodoSource {
   readonly useTodos: () => readonly OverviewTodo[];
 }
@@ -314,8 +340,8 @@ export interface AuditSentences {
 export interface ExtensionSlots {
   /** 使用端侧栏「新对话」下面的入口（例如知识库），按注册顺序排 */
   'app.nav': NavItem;
-  /** 使用端侧栏「最近会话」上面的分组（见 SidebarGroupsItem） */
-  'app.sidebar.groups': SidebarGroupsItem;
+  /** 左栏会话区的本机文件夹（见 SidebarWorkspacesItem，只登记一份） */
+  'app.sidebar.workspaces': SidebarWorkspacesItem;
   /** 管理后台侧栏的菜单项 */
   'admin.nav': AdminNavEntry;
   /** 审计页里扩展动作的句子（见 AuditSentences） */

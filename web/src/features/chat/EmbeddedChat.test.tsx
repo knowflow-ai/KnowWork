@@ -32,6 +32,14 @@ beforeEach(() => {
       if (url === '/api/workspaces/default/conversations' && init?.method === 'POST')
         return jsonResponse({ id: 'c-new', title: 't' }, 201);
       if (url.endsWith('/mention-options')) return jsonResponse({ bases: [], services: [], skills: [] });
+      if (url.startsWith('/api/workspaces/default/chat-models'))
+        return jsonResponse({
+          items: [
+            { alias: 'fast', name: 'deepseek-chat', vision: false, default: true },
+            { alias: 'eye', name: 'qwen-vl', vision: true, default: false },
+          ],
+          selected: 'fast',
+        });
       return jsonResponse({ messageId: 'm1' }, 202);
     }),
   );
@@ -45,6 +53,21 @@ const own = (url: string) =>
   !url.includes('/conversations?');
 
 describe('EmbeddedChat', () => {
+  it('chooseModel 时输入框里能选对话模型（建模问答这类），开始前和开始后都有；不给时没有', async () => {
+    const { unmount } = renderWithApp(<EmbeddedChat answerMode="ext_mode" />);
+    await waitFor(() => expect(screen.getByRole('textbox')).toBeInTheDocument());
+    expect(screen.queryByRole('group', { name: '对话模型' })).not.toBeInTheDocument();
+    unmount();
+    renderWithApp(<EmbeddedChat answerMode="ext_mode" chooseModel />);
+    await waitFor(() =>
+      expect(screen.getByRole('group', { name: '对话模型' })).toHaveTextContent('deepseek-chat'),
+    );
+    await userEvent.type(screen.getByRole('textbox'), '给这张表起中文名');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(screen.getByText('给这张表起中文名')).toBeInTheDocument());
+    await waitFor(() => expect(screen.getByRole('group', { name: '对话模型' })).toBeInTheDocument());
+  });
+
   it('第一句：建会话、先让外层绑定、再按固定的回答方式发出去；不显示回答方式下拉', async () => {
     const order: string[] = [];
     const onCreated = vi.fn(async (id: string) => {
@@ -98,8 +121,9 @@ describe('EmbeddedChat', () => {
     expect(JSON.stringify(JSON.parse(message))).toContain('给订单表起中文名');
   });
 
-  it('已有会话：直接接着聊，后续消息也按固定的回答方式发', async () => {
-    renderWithApp(<EmbeddedChat answerMode="ext_mode" conversationId="c1" />);
+  it('已有会话：直接接着聊，后续消息也按固定的回答方式发；按窄面板排（右上角的按钮单独占一行，不压字）', async () => {
+    const { container } = renderWithApp(<EmbeddedChat answerMode="ext_mode" conversationId="c1" />);
+    expect(container.querySelector('.kw-chat.kw-chat-compact')).not.toBeNull();
     await userEvent.type(screen.getByRole('textbox'), '再补几个别名');
     fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
     await waitFor(() => expect(calls.some((c) => c.url.endsWith('/c1/messages'))).toBe(true));

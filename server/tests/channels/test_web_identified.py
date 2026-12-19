@@ -4,7 +4,8 @@
 - 校验：只认 HS256、签名对；sub、exp、jti 必填；有效期不超过 10 分钟；同一个令牌只能用一次；
 - 对人：按邮箱对上空间里的人（之后按 sub 直接认）；对不上时自动建外部用户（没有邮箱密码，进空间当成员），按组对照
   同步用户组；关了自动建就不让进；管理员移出空间的不会被加回去；
-- 会话令牌：重置认证密钥或停用账号后作废。"""
+- 会话令牌：重置认证密钥或停用账号后作废；
+- 预览：预览页上已登录的渠道管理员按本人打开（管理接口签会话令牌，嵌入页拿它换会话），别人的令牌、不是管理员都不行。"""
 
 import secrets
 import time
@@ -181,3 +182,29 @@ async def test_identified_conversations_are_scoped_only_when_resources_are_chose
         other = await env.conversations.create(workspace_id=env.ws, user_id="someone",
                                                channel_id=narrowed["id"], source="web")
     assert (await env.channels.web.scope(env.ws, other.id)).knowledge_bases == ("builtin.kb1",)
+
+
+async def test_channel_admins_preview_identified_channels_as_themselves(env, http):  # noqa: F811
+    admin = await env.users.create_user(email="admin@corp.com", name="管理员")
+    await env.access.add_member("boss", env.ws, admin.id, "admin")
+    channel, _ = await member_channel(env, http)
+    key = channel["web"]["web_key"]
+    preview = f"/api/workspaces/{env.ws}/channels/web-preview"
+    issued = await http.get(preview, params={"key": key}, headers={"x-user": admin.id})
+    assert issued.status_code == 200, issued.text
+    assert issued.headers["cache-control"] == "no-store"
+    opened = await open_with(http, key, issued.json()["token"])
+    assert opened.status_code == 200, opened.text
+    principal = await env.channels.web.resolve(opened.json()["token"])
+    assert (principal.user_id, principal.visitor, principal.channel_id) == (admin.id, None, channel["id"])
+    # 不是渠道管理员（编辑者）不签
+    assert (await http.get(preview, params={"key": key}, headers={"x-user": "alice"})).status_code == 403
+    # 公开访问的入口不用这个
+    public = (await http.post(f"/api/workspaces/{env.ws}/channels", json=WEB, headers=BOSS)).json()
+    public_key = public["web"]["web_key"]
+    assert (await http.get(preview, params={"key": public_key}, headers={"x-user": admin.id})).status_code == 404
+    # 公开访问访客的会话令牌、伪造的令牌拿来换认证访问的会话：不认
+    visitor = await http.post(f"/api/embed/v1/channels/{public_key}/sessions", json={"visitor": "v" * 20})
+    assert visitor.status_code == 200, visitor.text
+    assert (await open_with(http, key, visitor.json()["token"])).status_code == 403
+    assert (await open_with(http, key, "emb_forged.x")).status_code == 403

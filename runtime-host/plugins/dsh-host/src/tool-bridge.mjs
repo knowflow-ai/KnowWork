@@ -70,7 +70,7 @@ export function apply(ctx, config) {
 
   function definitionOf(tool) {
     const definition = {
-      // 在宿主进程里经业务服务执行，和会话选没选官方执行环境无关（没声明的在选了以后一律报错，见 session-environment.mjs）
+      // 在宿主进程里经业务服务执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
       environment: 'independent',
       name: tool.name,
       description: tool.description,

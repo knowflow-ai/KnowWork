@@ -141,6 +141,38 @@ export async function listModels(): Promise<readonly Model[]> {
   return listOf(await request<unknown>(system('/models')), parseModel);
 }
 
+/** 默认模型（models/defaults.py）：各用途选的模型 id，没选为 null。chat 是对话默认（宿主请求 default、新对话没选模型时用它），
+ * background 是后台任务（问数 AI 起草这类批量的活）。 */
+export interface ModelDefaults {
+  readonly chat: string | null;
+  readonly background: string | null;
+  /** 此刻实际落到的模型 id（没选或选的停用了时按退路算；一个能用的对话模型都没有时为 null） */
+  readonly inUse: { readonly chat: string | null; readonly background: string | null };
+}
+
+export type ModelPurpose = 'chat' | 'background';
+
+function parseDefaults(value: unknown): ModelDefaults {
+  const record = isRecord(value) ? value : {};
+  const inUse = isRecord(record.in_use) ? record.in_use : {};
+  return {
+    chat: str(record.chat) ?? null,
+    background: str(record.background) ?? null,
+    inUse: { chat: str(inUse.chat) ?? null, background: str(inUse.background) ?? null },
+  };
+}
+
+export async function getModelDefaults(): Promise<ModelDefaults> {
+  return parseDefaults(await request<unknown>(system('/model-defaults')));
+}
+
+/** 只改这一项；null 是不选（对话默认退回自动，后台任务跟对话默认一样）。返回改完的整份。 */
+export async function setModelDefault(purpose: ModelPurpose, modelId: string | null): Promise<ModelDefaults> {
+  return parseDefaults(
+    await request<unknown>(system('/model-defaults'), { method: 'PUT', body: { [purpose]: modelId } }),
+  );
+}
+
 export interface ModelInput {
   readonly providerId: string;
   readonly alias: string;

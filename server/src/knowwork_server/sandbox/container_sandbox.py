@@ -1,11 +1,12 @@
-"""SessionSandbox 的长驻容器实现（容器跑在 Docker 还是 K8s 上由沙箱后端决定），外加给沙箱工具用的工作区文件操作。
+"""SessionSandbox 的长驻容器实现（容器跑在 Docker 还是 K8s 上由沙箱后端决定）。
 
 执行身份：容器的 PID 1 以 root 运行，命令与文件操作默认也是 root（exec_user 可改成 uid[:gid]，
 单次调用也可指定 user，例如镜像里保留的 uid 1000）。一个沙箱只属于一个会话，容器里没有第二个需要内核替它
 隔开的账号；跨会话、跨租户与宿主机的隔离在容器边界，不靠工作目录的文件权限。
 
-- 读文件、列目录、收产物都经 exec 在容器里跑（带执行账号、超时与活动标记）；这组脚本各后端共用；
-- 写入内容（附件、宿主文件工具的写入）经后端的「放 tar」放进去（Docker 用 archive 接口：docker-py 接管的 exec
+- 宿主（模型的 bash 与文件工具、present）读写文件、跑命令不经这里，经守护进程管道（environment_pipe.py）；
+- 收产物等经 exec 在容器里跑（带执行账号、超时与活动标记）；这组脚本各后端共用；
+- 写入内容（附件、工作流与 Office 写回）经后端的「放 tar」放进去（Docker 用 archive 接口：docker-py 接管的 exec
   连接在 TLS 上没法可靠地半关闭写端，stdin 送不完整；K8s 经 exec 按字节数送 tar）。tar 以 root 身份展开，
   与默认执行账号相同，不改变权限口径；写之前先用 exec 以执行账号确认目标可写；
 - 产物是模型用 present 交付的文件，只收普通文件（最后一级不跟随符号链接）。
@@ -13,7 +14,6 @@
 
 import posixpath
 import secrets
-from dataclasses import dataclass
 
 from ..workpath import INPUT, ROOT, SANDBOX, WorkPath, check_name, writable
 from .backend import SandboxBackend
@@ -30,15 +30,11 @@ from .contract import (
 from .execution import ExecRequest, RawExec, run
 from .scripts import (
     CONVERT_OFFICE,
-    DELETE_FILE,
     EXTRACT_TEXT,
     FILE_ERRORS,
-    LIST_DIR,
     PREPARE_WRITE,
     READ_DELIVERED,
-    READ_FILE,
     RECALC_XLSX,
-    STAT_PATH,
 )
 from .tarball import Entry, build
 
@@ -51,49 +47,6 @@ SOFFICE = "/opt/knowwork/office/soffice.py"
 RECALC = "/opt/knowwork/office/recalc.py"
 CONVERTIBLE = frozenset({"doc", "docx", "odt", "rtf", "ppt", "pptx", "odp"})
 EXTRACTABLE = frozenset({"pdf", "docx", "pptx"})
-
-
-@dataclass(frozen=True)
-class DirEntry:
-    name: str
-    kind: str  # f 普通文件 / d 目录 / l 符号链接 / o 其他
-    size: int
-
-
-@dataclass(frozen=True)
-class PathStat:
-    kind: str  # f 普通文件 / d 目录 / l 符号链接 / o 其他
-    size: int
-    version: str  # 修改时间（纳秒）与 inode、字节数拼成，内容一变就变
-
-
-@dataclass(frozen=True)
-class FileChunk:
-    path: WorkPath
-    size: int  # 文件总字节数
-    offset: int
-    data: bytes
-    version: str = ""  # 同 PathStat.version：读的同时给出，宿主编辑时用它核对，不用另外 stat
-
-
-def _parse_listing(raw: bytes) -> list[DirEntry]:
-    fields = raw.split(b"\x00")
-    entries = []
-    for index in range(0, len(fields) - 2, 3):
-        kind, size, name = fields[index:index + 3]
-        try:
-            entries.append(DirEntry(name=name.decode("utf-8", errors="replace"), kind=kind.decode(),
-                                    size=int(size or 0)))
-        except ValueError:
-            continue
-    return sorted(entries, key=lambda entry: entry.name)
-
-
-def _parse_stat(raw: bytes) -> PathStat:
-    kind_text, size, mtime, inode = raw.decode("utf-8", errors="replace").strip().split("|")
-    kind = ("f" if kind_text.startswith("regular") else "d" if kind_text == "directory"
-            else "l" if kind_text == "symbolic link" else "o")
-    return PathStat(kind=kind, size=int(size), version=f"{mtime}:{inode}:{size}")
 
 
 def _env_argv(env: dict[str, str] | None, command: list[str]) -> list[str]:
@@ -302,61 +255,14 @@ class ContainerSandbox:
             raise SandboxConversionFailed(f"文字提取失败（{detail.strip() or '没有输出'}）")
         return result.stdout
 
+    async def started(self, workspace_id: str, session_id: str) -> bool:
+        async with self._containers.using(SandboxKey.of(workspace_id, session_id), create=False) as container_id:
+            return container_id is not None
+
     async def destroy(self, workspace_id: str, session_id: str) -> None:
         await self._containers.destroy(SandboxKey.of(workspace_id, session_id))
 
-    # -- 工作区文件（沙箱工具用） --------------------------------------------
-
-    async def stat_path(self, workspace_id: str, session_id: str, path: WorkPath, *,
-                        follow: bool) -> PathStat | None:
-        """不存在返回 None。还没有容器时不为此建一个：工作区根目录当作空目录，其余路径都不存在。"""
-        result = await self._script(workspace_id, session_id, STAT_PATH, [SANDBOX.at(path), "1" if follow else "0"],
-                                    create=False)
-        if result is None:
-            return PathStat(kind="d", size=0, version="empty") if path.is_root else None
-        if result.exit_code == 3:
-            return None
-        if result.exit_code != 0:
-            raise _file_error(result)
-        try:
-            return _parse_stat(result.stdout)
-        except ValueError as error:
-            raise SandboxError("文件操作失败") from error
-
-    async def list_dir(self, workspace_id: str, session_id: str, path: WorkPath) -> list[DirEntry]:
-        result = await self._script(workspace_id, session_id, LIST_DIR, [SANDBOX.at(path)])
-        if result is None or result.exit_code != 0:
-            raise SandboxError("目录不存在或无法读取")
-        return _parse_listing(result.stdout)
-
-    async def read_file(self, workspace_id: str, session_id: str, path: WorkPath, *, offset: int,
-                        limit: int) -> FileChunk:
-        target = SANDBOX.at(path)
-        if offset < 0 or limit <= 0:
-            raise SandboxError("读取范围不合法")
-        # 宿主读文件不再先 stat：还没有容器时不为此建一个，什么文件都还不存在（同 stat_path）
-        result = await self._script(workspace_id, session_id, READ_FILE, [target, str(offset), str(limit)],
-                                    create=False, cap=limit + 96)
-        if result is None:
-            raise SandboxFileError(FILE_ERRORS[3], FILE_ERROR_CODES[3])
-        if result.exit_code != 0:
-            raise _file_error(result)
-        head, _, data = result.stdout.partition(b"\n")
-        try:
-            size, mtime, inode = head.decode("ascii").split("|")
-        except (UnicodeDecodeError, ValueError) as error:
-            raise SandboxError("文件操作失败") from error
-        return FileChunk(path=path, size=int(size), offset=offset, data=data[:limit],
-                         version=f"{mtime}:{inode}:{size}")
-
-    async def delete_file(self, workspace_id: str, session_id: str, path: WorkPath) -> None:
-        """删一个文件（官方 apply_patch 的删除与移动用）。同写入：附件目录里的不让删。还没有容器时什么文件都不存在。"""
-        result = await self._script(workspace_id, session_id, DELETE_FILE, [SANDBOX.at(writable(path))],
-                                    create=False)
-        if result is None:
-            raise SandboxFileError(FILE_ERRORS[3], FILE_ERROR_CODES[3])
-        if result.exit_code != 0:
-            raise _file_error(result)
+    # -- 工作区文件（工作流、Office 写回用） ------------------------------------
 
     async def write_file(self, workspace_id: str, session_id: str, path: WorkPath, data: bytes) -> int:
         await self._write(workspace_id, session_id, path, data, create=True)

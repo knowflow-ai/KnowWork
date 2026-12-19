@@ -41,7 +41,7 @@ FILE = "SKILL.md"
 HOST = re.compile(r"^(?:\*\.)?[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
 MAX_HOSTS = 16
 INJECT_PROXY = "proxy"  # 容器里只放占位符，出网代理往绑定的域名代填（sandbox/egress/）
-INJECT_ENV = "env"  # 只能进环境变量（数据库密码、放在请求体里、要签名的），走后备：注入真值、输出打码
+INJECT_ENV = "env"  # 只能进环境变量（数据库密码、放在请求体里、要签名的），走后备：真值注入命令环境（输出不打码）
 
 
 @dataclass(frozen=True)

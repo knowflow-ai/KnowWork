@@ -14,7 +14,7 @@ import { useQuery } from '@tanstack/react-query';
 import { readableError } from '../../api/http';
 import { getPluginApp, listPluginUis, type PluginWithUi } from '../../api/pluginUis';
 import type { ChatState } from '../chat/events/types';
-import type { PluginTarget } from '../chat/hooks/fileTabs';
+import type { PluginTarget } from '../chat/hooks/paneTargets';
 import type { ConversationActions } from '../chat/sources';
 import { useEmbedMode } from '../embed/embedMode';
 import type { CallToolResult } from './bridge';

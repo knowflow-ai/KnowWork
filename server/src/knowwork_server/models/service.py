@@ -4,8 +4,8 @@
 以后要按人收窄再加。
 """
 
-from .catalog import ModelMixin
+from .defaults import DefaultsMixin
 
 
-class ModelCatalog(ModelMixin):
+class ModelCatalog(DefaultsMixin):
     """管理厂商与模型要系统管理员；按别名或能力取模型不按人收窄。"""

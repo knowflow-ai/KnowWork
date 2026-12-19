@@ -3,7 +3,8 @@
  * 原来只有动作代码和对象编号，管理员看不懂。操作者单独一列，句子里不重复写。
  *
  * 对象和对话的名字由服务端一并给（audit/names.py），取不到（删了、没有名字）时：对话写「一段对话」，
- * 别的退回编号；原始的动作代码、编号都在详情里。没登记句子的动作（服务端按路由推出的名字）写「调用了接口 xxx」。
+ * 别的退回编号；原始的动作代码、编号都在详情里。没登记句子的动作（服务端按路由推出的名字）写那个接口在接口文档里的
+ * 中文标题（服务端随条目给，2026-12-17 起），接口已经没有了才写「调用了接口 xxx」。
  * 模板里 {o} 是对象，{c} 是所在的对话；模板里没写 {o} 的，对象接在句末。扩展的动作由扩展经插槽 audit.sentences 给句子。
  */
 import type { AuditEntry } from '../../../api/audit';
@@ -68,9 +69,17 @@ const SENTENCES: Readonly<Record<string, string>> = {
   'knowledge_source.update': '修改了知识源',
   'knowledge_source.delete': '删除了知识源',
   'knowledge_source.test': '测试了知识源连接',
+  'skill.create': '新建了技能',
+  'skill.delete': '删除了技能{o}',
+  'skill.upload_version': '上传了技能{o}的新版本',
+  'skill.publish': '发布了技能{o}',
+  'skill.enable': '启用了技能{o}',
+  'skill.disable': '停用了技能{o}',
   'skill.install_personal': '上传了个人技能',
   'skill_submission.create': '把技能提交给了管理员',
   'skill_submission.withdraw': '撤回了技能提交',
+  'skill_submission.approve': '通过了一个技能提交',
+  'skill_submission.reject': '退回了一个技能提交',
   'skill.set_env': '设置了技能的凭据',
   'platform_skill.disable_here': '在本空间停用了公共技能',
   'platform_skill.enable_here': '在本空间启用了公共技能',
@@ -93,9 +102,24 @@ const SENTENCES: Readonly<Record<string, string>> = {
   'conversation.delete': '删除了{c}',
   'conversation.cancel': '停下了{c}里正在进行的回答',
   'conversation.command': '在{c}里执行了命令',
+  'conversation.archive': '归档了{c}',
+  'conversation.queue_edit': '改了{c}里一条排队的消息',
+  'conversation.queue_remove': '删掉了{c}里一条排队的消息',
+  'conversation.queue_steer': '把{c}里一条排队的消息插话发送',
+  'conversation.unarchive': '把{c}移出了归档',
+  'conversation.feedback': '评价了{c}里的一次回答',
+  'conversation.feedback_withdraw': '撤回了对{c}里一次回答的评价',
+  'conversation.read': '把{c}标为已读',
+  'conversation.unread': '把{c}标为未读',
+  'conversation.files_search': '在{c}的工作目录里搜了文件',
+  'attachment.stage': '上传了一个附件（还没发出）',
+  'attachment.upload': '往{c}里上传了附件',
+  'attachment.discard': '移除了一个没发出去的附件',
   'run.view': '查看了{c}的运行记录',
   'approval.decide': '在{c}里处理了一次审批',
   'question.answer': '在{c}里回答了智能体的提问',
+  'question.hold': '开着{c}里一道限时提问（续约）',
+  'question.timeout': '{c}里一道提问的倒计时到了，智能体先继续',
   'setup.initialize': '完成了系统初始化',
   'system.brand_update': '修改了品牌设置',
   'system.logo_update': '换了 Logo',
@@ -142,6 +166,6 @@ function extensionSentence(action: string): string | undefined {
 export function auditSentence(entry: AuditEntry): string {
   if (entry.action === 'tool.execute') return toolSentence(entry);
   if (entry.action === 'content_safety.blocked') return blockedSentence(entry);
-  const template = SENTENCES[entry.action] ?? extensionSentence(entry.action);
+  const template = SENTENCES[entry.action] ?? extensionSentence(entry.action) ?? entry.operation;
   return template ? fill(template, entry) : `调用了接口 ${entry.action}`;
 }

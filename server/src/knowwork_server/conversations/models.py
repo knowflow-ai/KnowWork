@@ -31,6 +31,10 @@ class Conversation(Base):
     # 宿主的官方会话头（宿主开会话时报回来，conversations/host_log.py）：宿主的会话日志没了时随库里的事件写回。
     # 还没在宿主上开过的、设备上执行的对话为空
     host_header: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
+    # 本人整理列表用的置顶、归档时间（左栏照官方 dsh-workspace），没有为空。归档时取消置顶、已归档的不能置顶（两者互斥，同官方）；
+    # 都不算「最近有动静」，不碰 updated_at
+    pinned_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
 
 
 class RunEvent(Base):

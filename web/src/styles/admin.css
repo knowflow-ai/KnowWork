@@ -114,6 +114,39 @@
   gap: 8px;
 }
 
+/* 模型页工具栏左边的默认模型：灰字 + 下拉为一组，两组之间宽一点，窄了换行 */
+.kw-default-models {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 20px;
+}
+
+.kw-default-model {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* 模型表格的别名格：别名后面跟「对话默认」这类小标签，不折行，别名太长省略 */
+.kw-model-alias {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kw-model-alias-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kw-model-alias > :not(.kw-model-alias-name) {
+  flex: none;
+}
+
 .kw-check-row {
   display: flex;
   flex-wrap: wrap;

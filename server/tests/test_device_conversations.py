@@ -40,6 +40,7 @@ from knowwork_server.kernel.contract import (
     QuestionAnswerItem,
     SessionPolicy,
     TurnContext,
+    WorkspaceSearch,
 )
 
 from .fakes import FakeKernel, token_actor
@@ -167,7 +168,9 @@ async def test_no_service_operation_reaches_the_host_for_a_device_conversation(w
                     lambda: service.answer(conversation, "q1", QuestionAnswer(answers=(QuestionAnswerItem(id="x", selected=("好",)),))),
                     lambda: service.activate(conversation),
                     lambda: service.goal_armed(conversation),
-                    lambda: service.call_plugin_tool(conversation, "@kw-demo/desk", "desk_status", {})):
+                    lambda: service.call_plugin_tool(conversation, "@kw-demo/desk", "desk_status", {}),
+                    lambda: service.list_workspace(conversation, ""),
+                    lambda: service.search_workspace(conversation, WorkspaceSearch(query="报告"))):
         with pytest.raises(RunsOnDevice):
             await refused()
     assert await service.approvals(conversation) == []
@@ -176,6 +179,10 @@ async def test_no_service_operation_reaches_the_host_for_a_device_conversation(w
     service.events(conversation, Cursor())
     renamed = await service.rename(conversation, "新名字")
     assert renamed.title == "新名字"
+    # 置顶、归档只是本人整理列表：在跑的工作由那台设备上的页面问它自己的宿主、自己停，这里直接记
+    pinned = await service.set_pinned(conversation, True)
+    archived = await service.set_archived(pinned, True, stop=True)
+    assert pinned.pinned_at is not None and archived.archived_at is not None and archived.pinned_at is None
     await service.delete(conversation)
 
 
@@ -186,7 +193,7 @@ async def test_rename_and_delete_work_without_the_host(world):
     path = f"{CONV}/{conversation.id}"
     assert (await client.patch(path, json={"title": "新名字"})).json()["title"] == "新名字"
     assert (await client.delete(path)).status_code == 204
-    assert kernel.disposed == []
+    assert kernel.disposed == [] and kernel.forgotten == []
     assert conversation.id not in {c["id"] for c in (await client.get(CONV)).json()["items"]}
 
 

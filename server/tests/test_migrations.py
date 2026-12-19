@@ -648,3 +648,25 @@ async def test_0040_moves_oidc_identities_into_external_identity(fresh_url):
     assert await _execute(fresh_url, "SELECT count(*) FROM login_state") == 0
     await _execute(fresh_url, """INSERT INTO "user" (id, email, name, status) VALUES ('u2', NULL, '张三', 'active')""")
     assert await _execute(fresh_url, """SELECT count(*) FROM "user" WHERE email IS NULL""") == 1
+
+
+async def test_0074_pins_personal_assistant_conversations_under_row_level_security(owner_db, fresh_url):
+    """个人助理的对话改成默认置顶（不再单列一组）：迁移账号不是超级用户，对话表强制行级安全对它也生效，
+    要逐个空间声明 app.workspace_id 才改得到；后台的、普通的对话不动。"""
+    await _alembic(owner_db.url, command.upgrade, "0073")
+    engine = create_async_engine(fresh_url)  # 超级用户，造数据不受行级安全限制
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text("INSERT INTO workspace (id, name) VALUES ('w1', 'W1'), ('w2', 'W2')"))
+            await connection.execute(text(
+                "INSERT INTO conversation (id, workspace_id, user_id, title, preset, background) VALUES"
+                " ('c_im1', 'w1', 'u1', '个人助理', 'im-assistant', false),"
+                " ('c_im2', 'w2', 'u2', '个人助理', 'im-assistant', false),"
+                " ('c_bg', 'w1', 'u1', '后台', 'im-assistant', true),"
+                " ('c_chat', 'w1', 'u1', '普通', '', false)"))
+    finally:
+        await engine.dispose()
+
+    await upgrade_to_head(owner_db.url)
+    pinned = await _execute(fresh_url, "SELECT string_agg(id, ',' ORDER BY id) FROM conversation WHERE pinned_at IS NOT NULL")
+    assert pinned == "c_im1,c_im2", "每个空间的个人助理对话都置顶；后台的、普通的不动"

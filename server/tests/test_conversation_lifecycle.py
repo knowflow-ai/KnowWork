@@ -12,7 +12,6 @@ from knowwork_server.conversations.pump import EventPump
 from knowwork_server.conversations.replay import EventFeed
 from knowwork_server.conversations.service import ConversationService
 from knowwork_server.conversations.writer import BatchWriter
-from knowwork_server.kernel.contract import SessionNotFound
 
 from .fakes import FakeKernel, session_event, token_actor
 
@@ -114,9 +113,9 @@ async def test_delete_releases_host_session_and_erases_everything(sessionmaker):
         await alice.post(f"{CONV}/{cid}/messages", json={"text": "hi"})
         assert (await bob.delete(f"{CONV}/{cid}")).status_code == 404, "不能删别人的"
 
-        kernel.dispose_effects = [SessionNotFound("session_not_found", "gone", 404)]  # 宿主上已不在也照删
+        # 请宿主忘掉会话（宿主上已不在也照样答应，宿主测试 session-organize.test.mjs 钉着），不再只是释放
         assert (await alice.delete(f"{CONV}/{cid}")).status_code == 204
-        assert kernel.disposed == [cid]
+        assert kernel.forgotten == [cid] and kernel.disposed == []
         assert erased == [cid]
         assert not pump.is_active(cid)
         await writer.flush()

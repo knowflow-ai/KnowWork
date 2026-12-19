@@ -81,8 +81,8 @@ function skillOf(raw) {
     // 旧的业务服务不给这两项：当作只有说明
     resources: raw.resources === true,
     scripts: raw.scripts === true,
-    // 凭据的交法（session-environment.mjs）：有只能进环境变量的，这段会话切回老路；
-    // 有出网代理代填的，加载后让官方执行环境的守护进程重连、拿到最新的占位符（session-environment.mjs）
+    // 凭据的交法：有只能进环境变量的（真值）或出网代理代填的（占位符），加载后让会话沙箱的守护进程重连，
+    // 业务服务按报上来的加载过的技能把它们放进守护进程的环境变量（session-environment.mjs）
     envFallback: raw.envFallback === true,
     envProxied: raw.envProxied === true,
   })

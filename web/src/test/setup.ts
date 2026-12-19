@@ -1,7 +1,7 @@
 import '@testing-library/jest-dom/vitest';
 import { afterEach, beforeEach } from 'vitest';
 import { cleanup, configure } from '@testing-library/react';
-import { useFileTabsStore } from '../features/chat/hooks/fileTabs';
+import { resetPanes } from '../features/workspace-pane/pane';
 import { useWorkspaceStore } from '../stores/workspace';
 import { useToasts } from '../ui/toastStore';
 
@@ -17,7 +17,7 @@ afterEach(() => {
   cleanup();
   window.localStorage.clear();
   // 对话右边那栏的标签按对话记在内存里（另存一份在 localStorage）：每个用例从没开过文件开始
-  useFileTabsStore.setState({ byConversation: {} });
+  resetPanes();
   useToasts.getState().clear();
 });
 
@@ -64,3 +64,13 @@ Element.prototype.getBoundingClientRect = function getBoundingClientRect(this: E
   if (rect.width || rect.height) return rect;
   return DOMRect.fromRect({ x: 40, y: 40, width: 100, height: 20 });
 };
+
+// jsdom 没有 CSS.supports，官方控件库的菜单按它判断浏览器能不能用锚点定位。
+if (typeof window.CSS?.supports !== 'function') {
+  Object.defineProperty(window, 'CSS', { writable: true, value: { ...window.CSS, supports: () => false } });
+}
+
+// jsdom 没有 Element.getAnimations，官方右侧栏全屏滑入时等动画结束要用它。
+if (typeof Element.prototype.getAnimations !== 'function') {
+  Element.prototype.getAnimations = () => [];
+}

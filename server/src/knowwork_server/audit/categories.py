@@ -22,7 +22,7 @@ _RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
     (LOGIN, ("auth.", "api_key.", "invitation.accept")),
     (PERMISSION, ("member.", "invitation.", "department.", "group.", "grant.")),
     (TOOL, ("tool.", "approval.", "question.")),
-    (DATA, ("conversation.", "run.")),
+    (DATA, ("conversation.", "run.", "attachment.")),
 )
 
 INTERNAL_ACTIONS = frozenset({
@@ -35,6 +35,8 @@ INTERNAL_ACTIONS = frozenset({
     "drafts.update", "me.create", "history.create",           # 草稿自动保存、个人界面状态
     "notification.read", "notification.read_all", "pin.update", "pin.create", "pin.delete",
     "conversation.read", "conversation.unread",                # 侧栏会话状态的已读标记（每打开一次对话一条）
+    "conversation.files_search",                               # 文件页在对话工作目录里搜文件（读取，走 POST）
+    "question.hold",                                           # 页面开着限时提问时每 15 秒续一次认领
 })
 
 

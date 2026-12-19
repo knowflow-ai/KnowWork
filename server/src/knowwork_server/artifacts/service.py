@@ -26,6 +26,14 @@ class ArtifactUnavailable(Exception):
 
 
 @dataclass(frozen=True)
+class DeliveredFile:
+    """交付过（回合结束时收进存储）的一个文件：在对话工作区里的路径（工作区路径，例如 output/报告.docx）与最新一版的大小。"""
+
+    path: str
+    size: int
+
+
+@dataclass(frozen=True)
 class ArtifactContent:
     artifact: ArtifactView
     data: bytes
@@ -45,6 +53,15 @@ class ArtifactService:
 
     async def list(self, conversation: Conversation) -> tuple[ArtifactView, ...]:
         return tuple(artifact_view(row) for row in await self._rows(conversation))
+
+    async def delivered_files(self, conversation: Conversation) -> tuple[DeliveredFile, ...]:
+        """这段对话交付过的文件，同一路径只算最新一版（工作区回收后文件页列它们，按路径读到的也是最新一版，见 delivered_at）。
+        早先收的产物没记路径：按文件名算在工作区根上。"""
+        latest: dict[str, DeliveredFile] = {}
+        for row in await self._rows(conversation):  # 按收下的先后排，后收的盖掉先收的
+            path = row.source_path or row.filename
+            latest[path] = DeliveredFile(path=path, size=row.size)
+        return tuple(latest.values())
 
     async def delivered_at(self, conversation: Conversation, path: WorkPath) -> ArtifactView | None:
         """工作区里这个路径最近收下的一版（交付或人存盘）；没有是 None。

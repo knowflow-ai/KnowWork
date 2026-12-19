@@ -29,6 +29,7 @@ from ..kernel.contract import (
     ModelUnknown,
     QuestionAnswer,
     QuestionAnswerItem,
+    SessionActivity,
     SessionBusy,
     SessionNotFound,
     TurnInput,
@@ -41,6 +42,7 @@ from .feedback import MAX_NOTE, RUN_ID, Feedback, FeedbackStore
 from .mention_kinds import MentionRejected
 from .mentions import MAX_MENTIONS, Mention, mentioned, turn_mentions
 from .models import Conversation
+from .organize import ConversationActive, ConversationArchived
 from .quota import QuotaExceeded
 from .replay import Outgoing, parse_cursor
 from .scopes import ConversationScopes, ScopeClaim, ScopeRejected, ScopeUnavailable
@@ -116,7 +118,20 @@ def conversation_view(conversation: Conversation, state: ConversationState = IDL
             # 会话预设（例如造插件的创造模式）：对话头上标出来；普通对话为空
             "preset": getattr(conversation, "preset", "") or "",
             "createdAt": conversation.created_at.isoformat() if conversation.created_at else None,
-            "updatedAt": conversation.updated_at.isoformat() if conversation.updated_at else None}
+            "updatedAt": conversation.updated_at.isoformat() if conversation.updated_at else None,
+            # 本人的置顶、归档时间（organize.py），没有为空
+            "pinnedAt": _iso(getattr(conversation, "pinned_at", None)),
+            "archivedAt": _iso(getattr(conversation, "archived_at", None))}
+
+
+def _iso(moment: datetime | None) -> str | None:
+    return moment.isoformat() if moment is not None else None
+
+
+def activity_view(activity: tuple[SessionActivity, ...]) -> list[dict]:
+    """在跑的工作交给页面的样子，同官方 SessionActivity：没有逐项的（本轮回答）不带 items。"""
+    return [{"kind": entry.kind, **({"items": [{"id": item.id, "label": item.label} for item in entry.items]}
+                                    if entry.items else {})} for entry in activity]
 
 
 class ReadBody(BaseModel):
@@ -237,6 +252,18 @@ class AnswerItem(BaseModel):
     id: str = Field(min_length=1, max_length=256)
     selected: list[Annotated[str, Field(min_length=1, max_length=1000)]] = Field(default_factory=list, max_length=64)
     custom: str | None = Field(default=None, max_length=4000)
+
+
+class QueueEdit(BaseModel):
+    """排队消息改后的原话"""
+
+    text: str = Field(min_length=1, max_length=20_000)
+
+
+QUEUE_ERRORS = {
+    "queue_item_not_found": (404, "这条已经发出去了，或者不在队列里了"),
+    "steer_unavailable": (409, "这一轮已经结束，不能插话了"),
+}
 
 
 class Answer(BaseModel):
@@ -406,12 +433,19 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
     async def list_conversations(who: Who, limit: Annotated[int, Query(ge=1, le=MAX_PAGE)] = 30,
                                  before: datetime | None = None,
                                  ids: Annotated[str | None, Query(max_length=MAX_LOOKUP * 64)] = None,
-                                 preset: Annotated[str | None, Query(pattern=PRESET_PATTERN)] = None):
+                                 preset: Annotated[str | None, Query(pattern=PRESET_PATTERN)] = None,
+                                 pinned: bool = False,
+                                 archived: Literal["hide", "only", "all"] = "hide"):
         """列出我的对话
         ids（逗号分隔，最多 50 个）：只要这几段，一次取齐（侧栏按本机工作区分组时，列表里还没翻到的那些），这时不分页。
-        preset：只要这个会话预设的（侧栏把个人助理的对话置顶），最近的在前，不分页。"""
+        preset：只要这个会话预设的，最近的在前，不分页。
+        pinned=true：只要置顶的（左栏置顶区），最近置顶的在前，不分页。
+        archived：hide 不列已归档的（默认）、only 只列已归档的、all 都列（左栏的归档筛选）。"""
         if who.channel_id is not None:
             return {"items": [conversation_view(c) for c in await embedded_mine(who)], "next": None}
+        if pinned:
+            found = await service.list_pinned(workspace_id=who.workspace_id, user_id=who.user_id)
+            return {"items": await views(found), "next": None}
         if preset is not None:
             found = await service.list_by_preset(workspace_id=who.workspace_id, user_id=who.user_id, preset=preset)
             return {"items": await views(found), "next": None}
@@ -421,7 +455,8 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
                 raise HTTPException(status_code=422, detail=f"一次最多取 {MAX_LOOKUP} 段对话")
             found = await service.list_by_ids(workspace_id=who.workspace_id, user_id=who.user_id, ids=wanted)
             return {"items": await views(found), "next": None}
-        page = await service.list_page(workspace_id=who.workspace_id, user_id=who.user_id, limit=limit, before=before)
+        page = await service.list_page(workspace_id=who.workspace_id, user_id=who.user_id, limit=limit, before=before,
+                                       archived=archived)
         return {"items": await views(page.items), "next": page.next.isoformat() if page.next else None}
 
     @router.get("/search")
@@ -465,6 +500,44 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             raise upstream_error(error, "delete conversation") from error
         return Response(status_code=204)
 
+    async def organized(conversation: Conversation) -> dict:
+        return (await views([conversation]))[0]
+
+    @router.put("/{conversation_id}/pin")
+    async def pin(conversation_id: str, who: Who):
+        """置顶对话
+        已经置顶的不动；已归档的不能置顶（409 conversation_archived，同官方）。"""
+        try:
+            return await organized(await service.set_pinned(await owned(conversation_id, who), True))
+        except ConversationArchived as error:
+            raise HTTPException(status_code=409, detail={"code": "conversation_archived",
+                                                         "message": "已归档的对话不能置顶，请先取消归档"}) from error
+
+    @router.delete("/{conversation_id}/pin")
+    async def unpin(conversation_id: str, who: Who):
+        """取消置顶"""
+        return await organized(await service.set_pinned(await owned(conversation_id, who), False))
+
+    @router.put("/{conversation_id}/archive")
+    async def archive(conversation_id: str, who: Who, stop: bool = False):
+        """归档对话
+        同时取消置顶；已经归档的不动。还有工作在跑（本轮回答、子智能体、后台任务、指向它的定时任务）时不归档，409
+        conversation_active 并在 activity 里列出来；stop=true 时先归档再停掉这些工作（同官方「停止并归档」）。"""
+        conversation = await owned(conversation_id, who)
+        try:
+            return await organized(await service.set_archived(conversation, True, stop=stop))
+        except ConversationActive as error:
+            raise HTTPException(status_code=409, detail={"code": "conversation_active",
+                                                         "message": "这段对话还有工作在进行，停止后才能归档",
+                                                         "activity": activity_view(error.activity)}) from error
+        except HOST_ERRORS as error:
+            raise upstream_error(error, "archive") from error
+
+    @router.delete("/{conversation_id}/archive")
+    async def unarchive(conversation_id: str, who: Who):
+        """取消归档"""
+        return await organized(await service.set_archived(await owned(conversation_id, who), False))
+
     @router.post("/{conversation_id}/messages", status_code=202)
     async def send(conversation_id: str, body: SendMessage, who: Who, request: Request):
         """发消息（提问或插话）"""
@@ -476,7 +549,7 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
                 raise HTTPException(status_code=429, detail=str(error)) from error
         try:
             message_id = await service.send(conversation, body.turn(), body.selection(),
-                                            tuple(body.attachments or ()))
+                                            tuple(body.attachments or ()), visitor=who.visitor)
         except RunsOnDevice as error:
             raise runs_on_device() from error
         except TURN_REJECTIONS as error:
@@ -650,6 +723,85 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
         except (httpx.HTTPError, OSError) as error:
             raise upstream_error(error, "answer question") from error
         return {"questionId": question_id}
+
+    @router.get("/{conversation_id}/queue")
+    async def queue(conversation_id: str, who: Who):
+        """排在下一轮的消息
+
+        一轮还在跑时「完成后发送」的消息排在这里，这一轮结束后按顺序发；排队栏在页面上列出、编辑、删除、插话。变化也随对话
+        事件流推出（kind 为 queue 的整列快照），这里给打开页面时补一次。"""
+        conversation = await owned(conversation_id, who)
+        try:
+            items = await service.queue(conversation)
+        except HOST_ERRORS as error:
+            raise upstream_error(error, "list queue") from error
+        return [{"id": item.id, "text": item.text} for item in items]
+
+    async def _queue_step(conversation_id: str, who, item_id: str, action, text: str | None = None) -> dict:
+        conversation = await owned(conversation_id, who)
+        try:
+            await service.update_queue(conversation, item_id, action, text)
+        except RunsOnDevice as error:
+            raise runs_on_device() from error
+        except KernelError as error:
+            if error.code in QUEUE_ERRORS:
+                status, message = QUEUE_ERRORS[error.code]
+                raise HTTPException(status_code=status, detail={"code": error.code, "message": message}) from error
+            raise upstream_error(error, "update queue") from error
+        except (httpx.HTTPError, OSError) as error:
+            raise upstream_error(error, "update queue") from error
+        return {"itemId": item_id}
+
+    @router.patch("/{conversation_id}/queue/{item_id}")
+    async def edit_queued(conversation_id: str, body: QueueEdit, who: Who, item_id: Annotated[str, QUESTION_ID]):
+        """改一条排着的消息
+
+        只改用户原话，跟着的附件、@ 照留；已经发出去的回 404。"""
+        return await _queue_step(conversation_id, who, item_id, "edit", body.text)
+
+    @router.delete("/{conversation_id}/queue/{item_id}")
+    async def remove_queued(conversation_id: str, who: Who, item_id: Annotated[str, QUESTION_ID]):
+        """删掉一条排着的消息"""
+        return await _queue_step(conversation_id, who, item_id, "remove")
+
+    @router.post("/{conversation_id}/queue/{item_id}/steer")
+    async def steer_queued(conversation_id: str, who: Who, item_id: Annotated[str, QUESTION_ID]):
+        """把一条排着的消息插话发送
+
+        交给正在跑的这一轮（同回答过程中按 Ctrl/⌘ + 回车）；这一轮已经结束回 409。"""
+        return await _queue_step(conversation_id, who, item_id, "steer")
+
+    async def _question_step(conversation_id: str, who, question_id: str, step, label: str) -> None:
+        """限时提问的认领与到时：题不在前台等了回 404（页面按对话状态收起），别的照作答处理。"""
+        conversation = await owned(conversation_id, who)
+        try:
+            await step(conversation, question_id)
+        except RunsOnDevice as error:
+            raise runs_on_device() from error
+        except KernelError as error:
+            if error.code in QUESTION_ERRORS:
+                status, message = QUESTION_ERRORS[error.code]
+                raise HTTPException(status_code=status, detail={"code": error.code, "message": message}) from error
+            raise upstream_error(error, label) from error
+        except (httpx.HTTPError, OSError) as error:
+            raise upstream_error(error, label) from error
+
+    @router.post("/{conversation_id}/questions/{question_id}/hold")
+    async def hold_question(conversation_id: str, who: Who, question_id: Annotated[str, QUESTION_ID]):
+        """开着一道限时提问：续约认领
+
+        页面开着这段对话、题还在前台等时每 15 秒调一次，宿主照官方「有客户端认领就不自己到期」，由页面倒数；停了 45 秒
+        没续（页面关了）就松开，按原截止时间接着计。"""
+        await _question_step(conversation_id, who, question_id, service.hold_question, "hold question")
+        return {"questionId": question_id, "state": "open"}
+
+    @router.post("/{conversation_id}/questions/{question_id}/timeout")
+    async def time_out_question(conversation_id: str, who: Who, question_id: Annotated[str, QUESTION_ID]):
+        """限时提问的倒计时到了：结束前台等待
+
+        智能体照官方先继续，问题仍可答（之后的回答会开新一轮送回）。"""
+        await _question_step(conversation_id, who, question_id, service.time_out_question, "time out question")
+        return {"questionId": question_id, "state": "continued"}
 
     @router.get("/{conversation_id}/events")
     async def events(conversation_id: str, who: Who, after: int = 0,

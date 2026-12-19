@@ -23,6 +23,9 @@ import { createHash, timingSafeEqual } from 'node:crypto'
 import { brandString } from '@deepseek-ai/dsh-brand'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { createAnswers } from './answers.mjs'
+import { createQueue } from './queue.mjs'
+import { sessionActivity, stopSessionActivity } from './session-activity.mjs'
+import { createWorkspaceFiles } from './workspace-files.mjs'
 import { createImAdmin } from './multi-user/im-admin.mjs'
 import { createScheduleAdmin } from './multi-user/schedule-admin.mjs'
 import { hostMount } from './workpath.mjs'
@@ -34,6 +37,7 @@ import { readLog, restoreLog } from './session-log-restore.mjs'
 import { deploymentTimeZone } from './message-source.mjs'
 import { liveFrame } from './live-frame.mjs'
 import { createModelCatalog, modelListOf } from './model-catalog.mjs'
+import { createTurnImages } from './turn-images.mjs'
 import { HostError as HttpError, checkSessionId, createTurnIntake, provision, requireString, sessionContractOf, toolTokenOf } from './intake.mjs'
 
 // DSH 版本号随 /health 一起报给业务服务，系统信息页显示（所有 @deepseek-ai 包锁在同一版本）
@@ -151,7 +155,9 @@ export function apply(ctx, config) {
     defaultModel: agentOptions.model,
   })
   // 收一轮（intake.mjs）：消息没带用户时区时用部署时区（见 message-source.mjs）
-  const receiveTurn = createTurnIntake({ models, provider: agentOptions.provider, fallbackTimeZone: deploymentTimeZone() })
+  const receiveTurn = createTurnIntake({
+    models, provider: agentOptions.provider, fallbackTimeZone: deploymentTimeZone(), showImages: createTurnImages(ctx, log),
+  })
 
   /** @type {Map<string, import('@deepseek-ai/dsh-agent').AgentHandle>} */
   const handles = new Map()
@@ -171,6 +177,7 @@ export function apply(ctx, config) {
   const uploadsSweepMs = Number(config.uploadsSweepMs ?? 5 * 60_000)
   // 用户的 / 命令（commands.mjs，官方 dsh-commands，环境层里挂着）
   const commands = createCommands(() => ctx.get('commands'))
+  const workspaceFiles = createWorkspaceFiles(ctx)
   const pluginTools = createPluginTools(ctx)
 
   // 官方会话日志里的事件（根会话的，和它的子 Agent 的）推给这段会话的订阅方：游标是官方序号，按来源各记各的
@@ -359,6 +366,20 @@ export function apply(ctx, config) {
   }
 
   /**
+   * 对话删了（业务服务删对话时调）：开着就收掉，再从属主账本里去掉这段会话的那一笔。dispose 只是释放（配置变了要重开、空闲
+   * 回收），会话还归这个人；这里宿主上没开着也照样答应。释放不等：dispose 同步的那一段（会话状态、句柄、空闲记录）当场做完，
+   * 之后等官方智能体退出、收拾上下文要一秒多，删对话用不着等（业务服务随后就删库）。
+   */
+  async function forget(sessionId) {
+    if (handles.has(sessionId) && !closing.has(sessionId)) {
+      dispose(sessionId).catch(error => log.warn('releasing deleted session %s failed: %s', sessionId,
+        error instanceof Error ? error.message : String(error)))
+    }
+    const released = await ctx.get('knowworkOwners')?.release('session', sessionId)
+    return { forgotten: released === true }
+  }
+
+  /**
    * 事件流：游标是官方会话日志的序号，按来源各记各的（根会话 host，子 Agent host:<子会话>），参数 after=<来源>:<序号> 可给多个。
    * 照官方会话控制器 follow 的拼法：先读位置之后的积压（官方会话的 snapshotEvents），再接实时事件，按序号去重，不断档；
    * 宿主重启后位置照旧有效。开头先给一帧 host/instance（宿主的实例号）：业务服务只用它判断要不要补发令牌；积压之后给一帧此刻的 Agent 状态。
@@ -448,6 +469,7 @@ export function apply(ctx, config) {
 
   // 审批与提问的决定经业务服务交来，收法和本机宿主经主进程收的是同一份（answers.mjs）
   const answers = createAnswers(ctx, { agentOf: liveAgent })
+  const queue = createQueue({ agentOf: liveAgent })
   // 个人助理的机器人管理（官方 IM 接入服务，按业务服务给的属主记账，multi-user/im-admin.mjs）
   const imAdmin = createImAdmin(ctx)
   // 定时任务的管理（官方 ScheduleService，按业务服务给的属主调，multi-user/schedule-admin.mjs）
@@ -502,11 +524,14 @@ export function apply(ctx, config) {
       return send(res, status, body)
     }
 
-    const match = /^\/v1\/sessions\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?$/.exec(path)
+    const match = /^\/v1\/sessions\/([^/]+)(?:\/([^/]+)(?:\/([^/]+)(?:\/([^/]+))?)?)?$/.exec(path)
     if (match === null) throw new HttpError(404, 'not_found', '路径不存在')
     const sessionId = sessionIdOf(match[1])
     const action = match[2]
     const sub = match[3]
+    const verb = match[4]
+    // 第四段只给提问的倒计时动作用（hold、timeout）；别的路由带了第四段照旧是不存在的路径
+    if (verb !== undefined && action !== 'questions') throw new HttpError(404, 'not_found', '路径不存在')
     // 业务服务定期续签令牌、查状态不算活动：否则会话永远不空闲
     if (handles.has(sessionId) && !CREDENTIAL_ACTIONS.has(action) && !(req.method === 'GET' && action === undefined)) {
       idle.touch(sessionId)
@@ -514,8 +539,23 @@ export function apply(ctx, config) {
 
     if (req.method === 'DELETE' && action === undefined) return send(res, 200, await dispose(sessionId))
     if (req.method === 'PUT' && action === 'log') return send(res, 201, await restoreSessionLog(sessionId, req))
+    if (req.method === 'POST' && action === 'forget') return send(res, 200, await forget(sessionId))
+    if (req.method === 'GET' && action === 'files' && sub === undefined) {
+      return send(res, 200, await workspaceFiles.list(sessionId, url.searchParams.get('path') ?? ''))
+    }
+    if (req.method === 'GET' && action === 'files' && sub === 'stat') {
+      return send(res, 200, await workspaceFiles.stat(sessionId, url.searchParams.get('path') ?? ''))
+    }
+    if (req.method === 'POST' && action === 'files' && sub === 'search') {
+      return send(res, 200, await workspaceFiles.search(sessionId, await readJson(req)))
+    }
+    if (req.method === 'GET' && action === 'activity') return send(res, 200, { activity: await sessionActivity(ctx, sessionId) })
+    if (req.method === 'POST' && action === 'stop-activity') {
+      await stopSessionActivity(ctx, sessionId)
+      return send(res, 200, { stopped: true })
+    }
     if (req.method === 'GET' && action === undefined) return send(res, 200, { sessionId, status: liveAgent(sessionId).status })
-    if (req.method === 'POST' && action === 'messages') return send(res, 202, sendMessage(sessionId, await readJson(req)))
+    if (req.method === 'POST' && action === 'messages') return send(res, 202, await sendMessage(sessionId, await readJson(req)))
     if (req.method === 'POST' && action === 'cancel') return send(res, 200, await cancel(sessionId))
     if (req.method === 'PUT' && action === 'title') return send(res, 200, retitle(sessionId, await readJson(req)))
     if (req.method === 'GET' && action === 'goal') return send(res, 200, goalState(sessionId))
@@ -536,8 +576,20 @@ export function apply(ctx, config) {
       return send(res, 200, await answers.decide(sessionId, segmentOf(sub), body?.outcome))
     }
     if (req.method === 'GET' && action === 'questions' && sub === undefined) return send(res, 200, answers.listQuestions(sessionId))
-    if (req.method === 'POST' && action === 'questions' && sub !== undefined) {
+    if (req.method === 'POST' && action === 'questions' && sub !== undefined && verb === undefined) {
       return send(res, 200, answers.answerQuestion(sessionId, segmentOf(sub), await readJson(req)))
+    }
+    // 排队（queue.mjs）：一轮还在跑时「完成后发送」的消息，页面的排队栏列出、编辑、删除、插话
+    if (req.method === 'GET' && action === 'queue' && sub === undefined) return send(res, 200, queue.listQueue(sessionId))
+    if (req.method === 'POST' && action === 'queue' && sub !== undefined && verb === undefined) {
+      return send(res, 200, queue.updateQueue(sessionId, segmentOf(sub), await readJson(req)))
+    }
+    // 提问的倒计时（question-broker.mjs）：页面开着这题时续约认领、倒数到零时结束前台等待
+    if (req.method === 'POST' && action === 'questions' && sub !== undefined && verb === 'hold') {
+      return send(res, 200, answers.holdQuestion(sessionId, segmentOf(sub)))
+    }
+    if (req.method === 'POST' && action === 'questions' && sub !== undefined && verb === 'timeout') {
+      return send(res, 200, answers.timeoutQuestion(sessionId, segmentOf(sub)))
     }
     throw new HttpError(404, 'not_found', '路径不存在')
   }

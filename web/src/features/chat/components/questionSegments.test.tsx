@@ -1,5 +1,5 @@
-import { describe, expect, it, vi } from 'vitest';
-import { screen } from '@testing-library/react';
+import { describe, expect, it } from 'vitest';
+import { screen, within } from '@testing-library/react';
 import userEvent from '../../../test/user';
 import { renderWithApp } from '../../../test/render';
 import { AssistantTurn } from './AssistantTurn';
@@ -28,7 +28,7 @@ const question = (patch: Partial<QuestionView> = {}): QuestionView => ({
     { id: 'cols', question: '包含哪些列？', header: '列', options: [], multiSelect: true },
   ],
   answers: [
-    { id: 'fmt', selected: ['Excel (Recommended)'] },
+    { id: 'fmt', selected: ['Excel'] },
     { id: 'cols', selected: [] },
   ],
   ...patch,
@@ -55,26 +55,17 @@ const run: RunView = {
 };
 
 function turn(view: RunView, questions: readonly QuestionView[]) {
-  return renderWithApp(
-    <AssistantTurn
-      run={view}
-      approvals={[]}
-      questions={questions}
-      onDecide={vi.fn()}
-      onAnswer={vi.fn(async () => true)}
-      busy={false}
-    />,
-  );
+  return renderWithApp(<AssistantTurn run={view} questions={questions} busy={false} />);
 }
 
-/** 一轮回答里各块的先后 */
+/** 一轮回答里各块的先后；答卷（官方气泡）记成「答卷」，内容另外断言 */
 function order(): string[] {
   const article = screen.getByRole('article', { name: '智能体回答' });
   return [
     ...article.querySelectorAll(
-      '.kw-process-toggle, .kw-question-reply, .kw-question, .kw-markdown, .kw-thinking-preview',
+      '.kw-process-toggle, [data-question-reply], .kw-question-waiting, .kw-markdown, .kw-thinking-preview',
     ),
-  ].map((el) => el.textContent?.trim() ?? '');
+  ].map((el) => (el.hasAttribute('data-question-reply') ? '答卷' : (el.textContent?.trim() ?? '')));
 }
 
 describe('一轮回答在提问处切成两段（照 ChatGPT「问一句 → 你答 → 接着做」）', () => {
@@ -86,19 +77,21 @@ describe('一轮回答在提问处切成两段（照 ChatGPT「问一句 → 你
     expect([after?.run.startedAt, after?.run.endedAt, after?.question]).toEqual([60_000, 75_000, undefined]);
   });
 
-  it('答完：提问之前一行过程，你的回答是一条用户气泡，后面另起一行过程，紧跟着最终回答', () => {
+  it('答完：提问之前一行过程，你的回答是官方答卷气泡（逐题题型、问题、回答，跳过的写明），后面另起一行过程，紧跟着最终回答', () => {
     turn(run, [question()]);
     expect(order()).toEqual([
       '已完成 1 个步骤 · 用时 10 秒',
-      '格式：Excel列：跳过',
+      '答卷',
       '已完成 2 个步骤 · 用时 15 秒',
       '导出好了',
     ]);
-    const reply = screen.getByLabelText('你的回答');
-    expect(reply.closest('.kw-user-row')).not.toBeNull();
+    const reply = screen.getByRole('group', { name: '问题与回答' });
+    for (const text of ['格式', '导出成什么格式？', 'Excel', '包含哪些列？', '已跳过']) {
+      expect(within(reply).getByText(text)).toBeInTheDocument();
+    }
   });
 
-  it('等你回答：这一轮停在提问卡片那里，下面不再转一行；智能体先继续了的照常显示进行中', () => {
+  it('等你回答：这一轮停在提问那里（卡片在输入框的位置，这里一行「等待你回答」），下面不再转一行；智能体先继续了的照常显示进行中', () => {
     const waiting: RunView = {
       ...run,
       status: 'waiting',
@@ -108,10 +101,7 @@ describe('一轮回答在提问处切成两段（照 ChatGPT「问一句 → 你
       steps: [step('c1', 1000, 3000)],
     };
     const view = turn(waiting, [question({ status: 'pending', answers: undefined, answeredAt: undefined })]);
-    expect(order()).toEqual([
-      expect.stringContaining('已完成 1 个步骤'),
-      expect.stringContaining('导出成什么格式？'),
-    ]);
+    expect(order()).toEqual([expect.stringContaining('已完成 1 个步骤'), '等待你回答 2 个问题']);
     expect(screen.queryByText('思考中')).toBeNull();
     view.unmount();
     turn({ ...waiting, status: 'running' }, [
@@ -134,15 +124,7 @@ describe('一轮回答在提问处切成两段（照 ChatGPT「问一句 → 你
       steps: [step('c1', 1000, 3000)],
     };
     const view = renderWithApp(
-      <AssistantTurn
-        run={working}
-        approvals={[]}
-        questions={[]}
-        onDecide={vi.fn()}
-        onAnswer={vi.fn(async () => true)}
-        busy={false}
-        liveText="找到了，接着整理"
-      />,
+      <AssistantTurn run={working} questions={[]} busy={false} liveText="找到了，接着整理" />,
     );
     expect(order()).toEqual(['思考中', '找到了，接着整理']);
     view.unmount();
@@ -171,17 +153,7 @@ describe('一轮回答在提问处切成两段（照 ChatGPT「问一句 → 你
       steps: [step('c1', 1000, 3000), step('c2', 4000, 6000)],
     };
     const workingTurn = (live: { liveReasoning?: string; liveText?: string }) =>
-      renderWithApp(
-        <AssistantTurn
-          run={working}
-          approvals={[]}
-          questions={[]}
-          onDecide={vi.fn()}
-          onAnswer={vi.fn(async () => true)}
-          busy={false}
-          {...live}
-        />,
-      );
+      renderWithApp(<AssistantTurn run={working} questions={[]} busy={false} {...live} />);
 
     it('思考在最上面，下面只留最新的一段说明，之前的收进过程', () => {
       workingTurn({ liveReasoning: '还是没有，要不要问用户' });

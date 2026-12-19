@@ -39,5 +39,8 @@ class UnavailableSandbox:
                            max_bytes: int, timeout_seconds: float) -> bytes:
         raise SandboxError(NOT_ENABLED)
 
+    async def started(self, workspace_id: str, session_id: str) -> bool:
+        return False
+
     async def destroy(self, workspace_id: str, session_id: str) -> None:
         return None

@@ -71,6 +71,8 @@
       name: '@knowwork/dsh-host/question-broker'
       config:
         timeoutMs: !!js Number(process.env.KNOWWORK_QUESTION_TIMEOUT_MS ?? 1800000)
+        # 页面认领限时提问的租约（question-broker.mjs）：页面每 15 秒续一次，过了这么久没续就当页面关了
+        leaseMs: !!js Number(process.env.KNOWWORK_QUESTION_LEASE_MS ?? 45000)
     # 上传插件用的两样（方案 tech-design-user-plugins）。插件数据（ctx.pluginData）存在业务服务，按「空间 + 人 + 插件」分开；
     # 令牌从哪来随执行环境：共享宿主按这次调用所在会话的工具令牌（按调用人存），本机宿主按插件从主进程换（它的环境层接）
     - id: knowwork-plugin-data

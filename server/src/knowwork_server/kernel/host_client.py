@@ -19,6 +19,7 @@ from pydantic import ValidationError
 
 from .contract import (
     INVALID_FRAME_KIND,
+    ActivityItem,
     BundledSkill,
     CancelResult,
     CommandOutcome,
@@ -46,14 +47,23 @@ from .contract import (
     Question,
     QuestionAnswer,
     QuestionOption,
+    QueueAction,
+    QueuedMessage,
     ScheduleBusy,
     ScheduleNotFound,
     ScheduleTask,
+    SessionActivity,
     SessionBusy,
     SessionLogExists,
     SessionNotFound,
     SessionSpec,
     TurnInput,
+    WorkspaceEntry,
+    WorkspaceFileStat,
+    WorkspaceListing,
+    WorkspaceMatch,
+    WorkspaceSearch,
+    WorkspaceSearchResult,
 )
 from .wire import models_body, session_body, turn_body
 
@@ -275,6 +285,46 @@ class HostKernel:
     async def dispose(self, session_id: str) -> None:
         _raise_for(await self._client.delete(f"/v1/sessions/{_segment(session_id)}"))
 
+    async def forget(self, session_id: str) -> None:
+        _raise_for(await self._client.post(f"/v1/sessions/{_segment(session_id)}/forget"))
+
+    async def activity(self, session_id: str) -> tuple[SessionActivity, ...]:
+        response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/activity")
+        _raise_for(response)
+        return tuple(SessionActivity(kind=entry["kind"],
+                                     items=tuple(ActivityItem(id=str(item["id"]), label=item.get("label"))
+                                                 for item in entry.get("items") or ()))
+                     for entry in response.json()["activity"])
+
+    async def stop_activity(self, session_id: str) -> None:
+        _raise_for(await self._client.post(f"/v1/sessions/{_segment(session_id)}/stop-activity"))
+
+    async def list_workspace(self, session_id: str, path: str) -> WorkspaceListing:
+        response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/files", params={"path": path})
+        _raise_for(response)
+        body = response.json()
+        return WorkspaceListing(path=body.get("path", ""), truncated=bool(body.get("truncated")),
+                                entries=tuple(WorkspaceEntry(name=entry["name"], type=entry["type"],
+                                                             size=entry.get("size"))
+                                              for entry in body.get("entries") or ()))
+
+    async def stat_workspace_file(self, session_id: str, path: str) -> WorkspaceFileStat:
+        response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/files/stat", params={"path": path})
+        _raise_for(response)
+        body = response.json()
+        return WorkspaceFileStat(version=body["version"], size=body.get("size"))
+
+    async def search_workspace(self, session_id: str, request: WorkspaceSearch) -> WorkspaceSearchResult:
+        response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/files/search", json={
+            "query": request.query, "excludedPaths": list(request.excluded_paths),
+            "includeHidden": request.include_hidden, "respectGitignore": request.respect_gitignore,
+        })
+        _raise_for(response)
+        body = response.json()
+        return WorkspaceSearchResult(truncated=bool(body.get("truncated")), incomplete=bool(body.get("incomplete")),
+                                     matches=tuple(WorkspaceMatch(path=match["path"], type=match["type"])
+                                                   for match in body.get("matches") or ()))
+
     async def pending_approvals(self, session_id: str) -> list[PendingApproval]:
         response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/approvals")
         _raise_for(response)
@@ -289,12 +339,30 @@ class HostKernel:
     async def pending_questions(self, session_id: str) -> list[PendingQuestion]:
         response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/questions")
         _raise_for(response)
-        return [PendingQuestion(id=str(q["id"]), state=q["state"], questions=tuple(_question(i) for i in q["questions"]))
+        return [PendingQuestion(id=str(q["id"]), state=q["state"], questions=tuple(_question(i) for i in q["questions"]),
+                                remaining_ms=q["remainingMs"] if isinstance(q.get("remainingMs"), int) else None)
                 for q in response.json()]
 
     async def answer_question(self, session_id: str, question_id: str, answer: QuestionAnswer) -> None:
         path = f"/v1/sessions/{_segment(session_id)}/questions/{_segment(question_id)}"
         _raise_for(await self._client.post(path, json=_answer_body(answer)))
+
+    async def list_queue(self, session_id: str) -> list[QueuedMessage]:
+        response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/queue")
+        _raise_for(response)
+        return [QueuedMessage(id=str(item["id"]), text=str(item.get("text", ""))) for item in response.json()]
+
+    async def update_queue(self, session_id: str, item_id: str, action: QueueAction, text: str | None = None) -> None:
+        path = f"/v1/sessions/{_segment(session_id)}/queue/{_segment(item_id)}"
+        _raise_for(await self._client.post(path, json={"kind": action, **({"text": text} if text is not None else {})}))
+
+    async def hold_question(self, session_id: str, question_id: str) -> None:
+        path = f"/v1/sessions/{_segment(session_id)}/questions/{_segment(question_id)}/hold"
+        _raise_for(await self._client.post(path))
+
+    async def time_out_question(self, session_id: str, question_id: str) -> None:
+        path = f"/v1/sessions/{_segment(session_id)}/questions/{_segment(question_id)}/timeout"
+        _raise_for(await self._client.post(path))
 
     async def rotate_model_credential(self, token: str) -> None:
         _raise_for(await self._client.put("/v1/model-credential", json={"token": token}))

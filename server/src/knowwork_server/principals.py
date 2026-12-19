@@ -93,13 +93,12 @@ def _member_of(access: AccessService, principal: Principal, workspace_id: str) -
                  visitor=principal.visitor)
 
 
-def conversation_actor(identity: Identity, access: AccessService, embedded: Embedded | None = None, *,
-                       visitors: bool = True):
+def conversation_actor(identity: Identity, access: AccessService, embedded: Embedded | None = None):
     """对话接口的调用者：已登录（API Key 须带 conversations:use 范围），且是路径里那个空间的成员。
 
     从网页嵌入进来的（channels/web.py）：路径里有会话 id 的，要是自己从这个渠道开的会话（公开访问按访客分：
-    渠道账号是所有访客共用的），这一处管住会话、引用、附件、产物、调试这些带会话 id 的接口。visitors=False 给不按会话分、
-    按人列的接口用（例如暂存附件）：公开访问的访客共用一个账号，放进来就能看到、删掉别人的。"""
+    渠道账号是所有访客共用的），这一处管住会话、引用、附件、产物、调试这些带会话 id 的接口。不按会话分、按人存的
+    （例如暂存附件）由各自的服务按 Actor 的账号 + 访客分开：公开访问的访客共用一个账号，只按账号分就会看到、删掉别人的。"""
     authenticate = identity.require_scopes(CONVERSATIONS_SCOPE)
 
     async def dependency(request: Request) -> Actor:
@@ -110,7 +109,7 @@ def conversation_actor(identity: Identity, access: AccessService, embedded: Embe
             raise HTTPException(status_code=404, detail="工作空间不存在") from error
         actor = _member_of(access, principal, workspace_id)
         if principal.is_embedded:
-            if embedded is None or (actor.visitor is not None and not visitors):
+            if embedded is None:
                 raise HTTPException(status_code=403, detail=EMBED_NOT_ALLOWED)
             conversation_id = request.path_params.get("conversation_id")
             if conversation_id is not None and not await embedded.owns(actor, conversation_id):

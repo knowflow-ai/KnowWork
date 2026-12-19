@@ -33,7 +33,7 @@ async def http(env):
         return Principal(user_id=x_user, auth_method="session")
 
     app = FastAPI()
-    app.include_router(build_router(env.channels.admin, principal))
+    app.include_router(build_router(env.channels.admin, principal, web=env.channels.web))
     app.include_router(build_web_router(env.channels.web))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kw") as client:
         yield client

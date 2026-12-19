@@ -2,7 +2,8 @@
  * 底部输入框，照 ChatGPT：大圆角白框，上面是待发的附件和 @ 的小标签，中间是会随内容长高的输入区，
  * 底部一行左边是附件与 @，右边是对话模型下拉（ModelSelect，聊天页才有）、停止与发送（深色圆形按钮）。附件可以点回形针选，
  * 也可以拖进来。
- * 运行中可以插话：回车 = 完成后发送（followup），Ctrl/⌘ + 回车 = 补充到当前任务（steer）；显示停止按钮。
+ * 运行中照官方：回车 = 排队发送（followup，排在下一轮，输入框上方的排队栏里看得到），Ctrl/⌘ + 回车 = 插话发送（steer，
+ * 交给正在跑的这一轮）；有排队消息时输入框空着按 Ctrl/⌘ + 回车，把排着的全部插话发送；显示停止按钮。
  * 打 @（或点 @ 按钮）弹出点名菜单（mentions/），选中的变成小标签；发出去以后小标签留着，这个对话后面每一问都带上，
  * 直到手动去掉。开头打 / 弹出技能与命令（mentions/slash.ts）：技能同样变成小标签；带参数的命令也变成带 × 的小标签
  * （同 ChatGPT 输入框里选中的工具），输入框里打参数，不带参数的选中就执行，回车执行都不发给模型（mentions/useCommandClaim）；
@@ -35,7 +36,8 @@ import { listMyPlugins } from '../../../api/plugins';
 import { currentWorkspaceId } from '../../../stores/workspace';
 import { myBuiltinKey } from '../../admin/plugins/queries';
 import type { AttachmentChip, SentAttachment } from '../../../api/attachments';
-import { mentionKey, skillTitle, type Mention, type MentionSkill } from '../../../api/mentions';
+import { mentionKey, type Mention, type MentionSkill } from '../../../api/mentions';
+import { skillTitle } from '../../../api/skills';
 import { effectiveAnswerMode, useAnswerMode } from '../../../stores/answerMode';
 import { slotItems } from '../../../slots/registry';
 import { cx } from '../../../ui/cx';
@@ -61,14 +63,23 @@ import {
 } from '../mentions/useMentionMenu';
 import { AnswerModeSelect, type PresetChoice } from './AnswerModeSelect';
 import type { PluginWithUi } from '../../../api/pluginUis';
-import type { PluginTarget } from '../hooks/fileTabs';
+import type { PluginTarget } from '../hooks/paneTargets';
 import { ModelSelect } from './ModelSelect';
 import { AttachmentChips } from './AttachmentChips';
 import { isEditableFormat } from '../../preview/previewKind';
 import { modeForKey } from './keys';
+import { zh as officialZh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/locales.ts';
+import { translator } from '../../../official/locale';
+
+// 回答中的发送按钮、插话键与排队提示用官方会话包的中文词典（同排队栏 composer-stack/QueueBar），不照抄字面量
+const official = translator(officialZh);
 
 interface Props {
   readonly running: boolean;
+  /** 排在下一轮的消息有几条（排队栏）：有的时候占位文字照官方提示「插话发送全部排队消息」 */
+  readonly queued?: number;
+  /** 输入框空着按 Ctrl/⌘ + 回车：把排着的全部插话发送（不给就不支持） */
+  readonly onSteerQueue?: () => void;
   readonly onSend: (
     text: string,
     mode: SendMode,
@@ -231,6 +242,8 @@ type MentionBatch = { readonly mentions: readonly string[]; readonly skipped: re
 
 export function Composer({
   running,
+  queued,
+  onSteerQueue,
   onSend,
   onStop,
   initialMentions = [],
@@ -297,8 +310,6 @@ export function Composer({
             : undefined;
         }
       : undefined;
-  // 网页嵌入页的访客不能带附件（embedMode.ts）
-  const { attachments: canAttach } = useEmbedMode();
   const chosen = useAnswerMode((s) => s.mode);
   const modes = useAnswerMode((s) => s.options);
   const setMode = useAnswerMode((s) => s.setMode);
@@ -464,7 +475,6 @@ export function Composer({
       if (files.length > 0) void insertMentions(() => dropFiles(files), '没能读出拖进来的文件');
       return;
     }
-    if (!canAttach) return;
     if (noFiles) toast.warning(noFiles.blocked);
     else addFiles(files);
   };
@@ -612,6 +622,11 @@ export function Composer({
     const mode = modeForKey({ ...event, isComposing: event.nativeEvent.isComposing }, running);
     if (!mode) return;
     event.preventDefault();
+    // 照官方：空着按插话键，把排队栏里的全部插话发送
+    if (mode === 'steer' && !value.trim() && !commandClaim.claim && (queued ?? 0) > 0 && onSteerQueue) {
+      onSteerQueue();
+      return;
+    }
     if (!sending) void submit(mode);
   };
 
@@ -657,7 +672,7 @@ export function Composer({
             className={cx('kw-composer-box', dragging && 'is-dragging', disabled && 'is-disabled')}
             onDragOver={(event) => {
               event.preventDefault();
-              if (canAttach || dropFiles) setDragging(true);
+              setDragging(true);
             }}
             onDragLeave={() => setDragging(false)}
             onDrop={onDrop}
@@ -704,7 +719,9 @@ export function Composer({
                 (commandClaim.claim
                   ? (commandClaim.claim.command.hint ?? '')
                   : running
-                    ? '补充要求或下一条消息'
+                    ? (queued ?? 0) > 0
+                      ? official('placeholder.steerQueue')
+                      : '补充要求或下一条消息'
                     : quick
                       ? '在知识库里查…'
                       : '有问题，尽管问')
@@ -728,37 +745,35 @@ export function Composer({
               onKeyDown={onKeyDown}
             />
             <div className="kw-composer-bar">
-              {canAttach ? (
-                <>
-                  {/* 快速问答没有读文件的工具，附件放进去也没人读；别处执行的对话由来源说明。来源给了 pickFiles（本机对话）时
+              <>
+                {/* 快速问答没有读文件的工具，附件放进去也没人读；别处执行的对话由来源说明。来源给了 pickFiles（本机对话）时
                       「+」是选这台电脑上的文件，写成 @路径。插件改到 @ 里了（界面规范第 11 条：「+」只管附件） */}
-                  <Tooltip content={choosesFromDisk ? PICK_TIP : noFiles ? noFiles.tip : '添加文件'} compact>
-                    <span>
-                      <Button
-                        color="secondary"
-                        variant="ghost"
-                        uniform
-                        aria-label="添加文件"
-                        disabled={disabled || (noFiles !== null && !choosesFromDisk)}
-                        onClick={chooseFiles}
-                      >
-                        <PlusComposer />
-                      </Button>
-                    </span>
-                  </Tooltip>
-                  <input
-                    ref={picker}
-                    type="file"
-                    multiple
-                    hidden
-                    aria-label="选择文件"
-                    onChange={(event) => {
-                      addFiles(Array.from(event.target.files ?? []));
-                      event.target.value = '';
-                    }}
-                  />
-                </>
-              ) : null}
+                <Tooltip content={choosesFromDisk ? PICK_TIP : noFiles ? noFiles.tip : '添加文件'} compact>
+                  <span>
+                    <Button
+                      color="secondary"
+                      variant="ghost"
+                      uniform
+                      aria-label="添加文件"
+                      disabled={disabled || (noFiles !== null && !choosesFromDisk)}
+                      onClick={chooseFiles}
+                    >
+                      <PlusComposer />
+                    </Button>
+                  </span>
+                </Tooltip>
+                <input
+                  ref={picker}
+                  type="file"
+                  multiple
+                  hidden
+                  aria-label="选择文件"
+                  onChange={(event) => {
+                    addFiles(Array.from(event.target.files ?? []));
+                    event.target.value = '';
+                  }}
+                />
+              </>
               <Tooltip
                 content={
                   limits?.mentions ??
@@ -815,11 +830,11 @@ export function Composer({
                   </Button>
                 </Tooltip>
               ) : null}
-              <Tooltip content={blocked ?? (running ? '完成后发送' : '发送')} compact>
+              <Tooltip content={blocked ?? (running ? official('input.send.queue') : '发送')} compact>
                 <Button
                   color="primary"
                   uniform
-                  aria-label="发送"
+                  aria-label={running ? official('input.send.queue') : '发送'}
                   loading={sending}
                   disabled={(!value.trim() && !commandClaim.claim) || disabled || blocked !== null}
                   onClick={() => void submit('followup')}
@@ -832,7 +847,9 @@ export function Composer({
         </div>
         {below ? <div className="kw-composer-below">{below}</div> : null}
         <div className="kw-composer-hint">
-          {running ? '回车：完成后发送 · Ctrl/⌘ + 回车：补充到当前任务 · ' : ''}
+          {running
+            ? `回车${official('input.send.queue')} · Ctrl/⌘ + 回车${official('input.send.steer')} · `
+            : ''}
           {footnote}
         </div>
       </div>

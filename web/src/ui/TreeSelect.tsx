@@ -4,8 +4,9 @@
  * 浮层放进 portal（Radix Popover，对话框的滚动区裁不掉）；打开时焦点交给搜索框（照 Combobox 自己管，
  * 组件库 Popover 的自动聚焦放在对话框里会被焦点陷阱拉回）。分组节点（selectable: false）只用来展开收起。
  * multiple 时可以选多个（「给谁用」挑部门、用户组、成员）：点一下选上或取消、浮层不收，框里列出选中项的名字。
- * 选上级即含下级：选了上级，下级显示「已包含」、不能再单独选；先选了下级再选上级，下级从已选里去掉。
- * 「全部知识库」这类项（coversSiblings）同理包含同组的其他项。
+ * 选上级即含下级：选了上级，下级显示「已包含」；点已包含的下级就改选它（包含它的上级取消，不用先手动取消上级）；
+ * 先选了下级再选上级，下级从已选里去掉。
+ * 「全部知识库」「全体成员」这类项（coversSiblings）同理包含同组的其他项：选着「全体成员」时点某个部门，就换成只给这个部门。
  * independent 时不算包含：上级、下级各选各的（带档位的「给谁用」要能「全体成员使用 + 财务部编辑」，见 TieredUsersDialog）。
  */
 import { useRef, useState, type ReactNode } from 'react';
@@ -114,10 +115,14 @@ export function coveredBy(nodes: readonly TreeSelectNode[], selected: readonly s
   return covered;
 }
 
-/** 多选点一下：已选的取消；没选的选上，并去掉被它包含了的已选项。 */
+/**
+ * 多选点一下：已选的取消；没选的选上，并去掉被它包含了的已选项。点的是被已选项包含了的（选着「全部…」或它的上级），
+ * 先去掉包含它的那几个再选它，即改选它。
+ */
 export function toggleKey(nodes: readonly TreeSelectNode[], value: readonly string[], key: string): string[] {
   if (value.includes(key)) return value.filter((k) => k !== key);
-  const next = [...value, key];
+  const covering = value.filter((k) => coveredBy(nodes, [k]).has(key));
+  const next = [...value.filter((k) => !covering.includes(k)), key];
   const covered = coveredBy(nodes, next);
   return next.filter((k) => !covered.has(k));
 }

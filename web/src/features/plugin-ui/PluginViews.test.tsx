@@ -12,7 +12,6 @@ import type { StreamHandlers } from '../../api/sse';
 import type { WireEvent } from '../chat/events/types';
 import { ev } from '../chat/events/fixtures';
 import { EmbedModeContext, VISITOR } from '../embed/embedMode';
-import { useFileTabsStore } from '../chat/hooks/fileTabs';
 
 const streams: StreamHandlers[] = [];
 vi.mock('../../api/sse', () => ({
@@ -107,7 +106,6 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   window.localStorage.clear();
-  useFileTabsStore.setState({ byConversation: {} });
 });
 
 const push = (event: WireEvent) => act(() => streams[streams.length - 1]?.onEvent(event));
@@ -149,7 +147,7 @@ describe('对话页里的插件界面', () => {
     // @ 的插件同时成了小标签：这一问优先用它的工具
     expect(screen.getByText('合同审查台')).toBeInTheDocument();
     const pane = await screen.findByRole('region', { name: '审查台' });
-    expect(within(pane).getByRole('tab', { name: /审查台/ })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: /审查台/ })).toBeInTheDocument();
     await waitFor(() => expect(pane.querySelector('iframe')).not.toBeNull());
     const frame = pane.querySelector('iframe')!;
     expect(frame.title).toBe('审查台');
@@ -278,7 +276,9 @@ describe('对话页里的插件界面', () => {
     await pickPlugin(/插件 审查台/);
     const pane = await screen.findByRole('region', { name: '审查台' });
     await waitFor(() => expect(pane.querySelector('iframe')).not.toBeNull());
-    await userEvent.click(within(pane).getByRole('button', { name: '关闭 审查台' }));
+    await userEvent.click(
+      within(screen.getByRole('tab', { name: /审查台/ })).getByRole('button', { name: '关闭' }),
+    );
     await waitFor(() => expect(screen.queryByRole('region', { name: '审查台' })).not.toBeInTheDocument());
     await pickPlugin(/插件 审查台/);
     const again = await screen.findByRole('region', { name: '审查台' });

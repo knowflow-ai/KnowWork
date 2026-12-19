@@ -136,6 +136,49 @@ test('前台等待到期：问题转入 continued，迟到回答以官方 user-q
   }
 })
 
+test('限时提问的倒计时：待答记录带剩余时长；页面认领时官方不自己到期，页面报到时转 continued；不续约就按原截止时间到期', async () => {
+  const pick = body => body.messages.some(m => m.role === 'tool')
+    ? { text: '先按默认格式准备' }
+    : { tool: 'ask_user_question', args: { questions: QUESTIONS, timeout: 2 } }
+  const env = await startQuestionHost(pick, { KNOWWORK_QUESTION_LEASE_MS: '1500' })
+  try {
+    const { host } = env
+    for (const id of ['q-hold', 'q-lease']) {
+      await host.call('POST', '/v1/sessions', { sessionId: id })
+      await host.call('POST', `/v1/sessions/${id}/messages`, { text: '导出报表' })
+      await collectEvents(host, id, isAsk)
+    }
+    const [listed] = await pendingQuestions(host, 'q-hold')
+    assert.ok(listed.remainingMs > 0 && listed.remainingMs <= 2000, `剩余时长应在 0～2 秒之间：${listed.remainingMs}`)
+    const [leased] = await pendingQuestions(host, 'q-lease')
+
+    // 两题都认领一次；q-hold 一直续，q-lease 不再续
+    const hold = () => host.call('POST', `/v1/sessions/q-hold/questions/${listed.id}/hold`)
+    assert.deepEqual((await hold()).body, { questionId: listed.id, state: 'open' })
+    assert.equal((await host.call('POST', `/v1/sessions/q-lease/questions/${leased.id}/hold`)).status, 200)
+
+    // 页面认领后过了截止时间也不到期（租约 1.5 秒内续着），倒数到零由页面报
+    for (let i = 0; i < 3; i++) {
+      await new Promise(resolve => setTimeout(resolve, 900))
+      assert.equal((await hold()).status, 200, '认领着的题不该到期')
+    }
+    assert.deepEqual((await host.call('GET', '/v1/sessions/q-hold/questions')).body.map(q => q.state), ['open'])
+    const timedOut = await host.call('POST', `/v1/sessions/q-hold/questions/${listed.id}/timeout`)
+    assert.deepEqual(timedOut.body, { questionId: listed.id, state: 'continued' })
+    const done = await collectEvents(host, 'q-hold', isTurnEnd)
+    assert.equal(resultOf(done, listed.id)?.body.pending, true, '页面报到时后工具结果是 pending，问题仍可答')
+
+    // 认领一次就不续（页面关了）：租约过了松开，官方按原截止时间接着计，不会一直等下去
+    const lapsed = await collectEvents(host, 'q-lease', isTurnEnd)
+    assert.equal(resultOf(lapsed, leased.id)?.body.pending, true)
+
+    assert.equal((await host.call('POST', '/v1/sessions/q-hold/questions/nope/hold')).status, 404)
+    assert.equal((await host.call('POST', '/v1/sessions/q-hold/approvals/x/hold')).status, 404, '只有提问能带第四段')
+  } finally {
+    await env.stop()
+  }
+})
+
 test('不限时的提问到等待上限按超时关闭；取消回合与释放会话时提问结算为取消', async () => {
   // 每个会话第一次请求提问，拿到工具结果后收尾
   const pick = body => body.messages.some(m => m.role === 'tool')

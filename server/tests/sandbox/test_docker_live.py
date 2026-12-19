@@ -189,22 +189,6 @@ async def test_session_root_links_to_the_workspace_for_host_paths(factory):
     assert result.exit_code == 0 and result.stdout == "hi\n", result.stderr
 
 
-async def test_stat_path_follows_links_only_when_asked(factory):
-    module, (ws, sid) = await factory()
-    sandbox = module.sandbox
-    root = await sandbox.stat_path(ws, sid, parse("/workspace"), follow=True)
-    assert root is not None and root.kind == "d" and root.version == "empty"  # 还没有容器时不为此新建
-    await _sh(sandbox, ws, sid, "printf abc > /workspace/f && ln -s /workspace/f /workspace/l && mkdir /workspace/d")
-    file = await sandbox.stat_path(ws, sid, parse("/workspace/l"), follow=True)
-    link = await sandbox.stat_path(ws, sid, parse("/workspace/l"), follow=False)
-    assert (file.kind, file.size) == ("f", 3) and link.kind == "l"
-    assert (await sandbox.stat_path(ws, sid, parse("/workspace/d"), follow=True)).kind == "d"
-    assert await sandbox.stat_path(ws, sid, parse("/workspace/missing"), follow=True) is None
-    before = file.version
-    await _sh(sandbox, ws, sid, "sleep 1.1; printf abcd > /workspace/f")
-    assert (await sandbox.stat_path(ws, sid, parse("/workspace/f"), follow=True)).version != before
-
-
 async def test_exec_takes_workdir_and_environment(factory):
     module, (ws, sid) = await factory()
     sandbox = module.sandbox

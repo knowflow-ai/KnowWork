@@ -35,6 +35,11 @@ export function embedSnippets(origin: string, key: string) {
   };
 }
 
+/** 预览页（features/embed/PreviewPage.tsx）：示意网页右下角挂真实的悬浮窗，不用登录，能发给客户看效果 */
+export function previewUrl(origin: string, key: string): string {
+  return `${origin}/preview/${encodeURIComponent(key)}`;
+}
+
 /** 认证访问的嵌入代码：悬浮窗带 data-token-url（接入方后端给当前登录用户签登录信息的地址）；App 整页打开时登录信息放在 # 后面 */
 export function identifiedSnippets(origin: string, key: string) {
   const encoded = encodeURIComponent(key);

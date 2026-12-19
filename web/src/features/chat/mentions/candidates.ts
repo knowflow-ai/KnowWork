@@ -11,6 +11,7 @@ import type {
   MentionService,
   MentionSkill,
 } from '../../../api/mentions';
+import { skillTitle } from '../../../api/skills';
 import { extensionGroup, type MentionGroup } from './kinds';
 
 /** 一个候选：选中后成为的 @，和名字下面那行小字（在哪里、是什么）。 */
@@ -101,7 +102,7 @@ function serviceCandidates(services: readonly MentionService[]): Candidate[] {
 
 function skillCandidates(skills: readonly MentionSkill[]): Candidate[] {
   return skills.map((skill) => ({
-    mention: { type: 'skill', id: skill.name, name: skill.name },
+    mention: { type: 'skill', id: skill.name, name: skillTitle(skill) },
     detail: skill.description,
   }));
 }

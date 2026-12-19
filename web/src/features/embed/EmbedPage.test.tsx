@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor } from '@testing-library/react';
+import { fireEvent, screen, waitFor } from '@testing-library/react';
 import { renderWithApp, jsonResponse } from '../../test/render';
 import type { StreamHandlers } from '../../api/sse';
 import { embedToken } from '../../api/embedAuth';
@@ -77,13 +77,13 @@ afterEach(() => {
 const render = (route = `/embed/${KEY}`) => renderWithApp(<EmbedPage />, { route, path: '/embed/:key' });
 
 describe('网页嵌入页', () => {
-  it('不登录：读配置、拿访客 id 换令牌，之后的请求带令牌不带 Cookie；访客看不到附件入口', async () => {
+  it('不登录：读配置、拿访客 id 换令牌，之后的请求带令牌不带 Cookie；访客也有附件入口', async () => {
     render();
     expect(await screen.findByText('你好，我能帮你查数')).toBeInTheDocument();
     expect(screen.getByText('AI 问数')).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '上月销售额' })).toBeInTheDocument();
     expect(screen.getByRole('button', { name: '新对话' })).toBeInTheDocument();
-    expect(screen.queryByLabelText('添加文件')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('添加文件')).toBeInTheDocument();
     const opened = calls.find((c) => c.url.endsWith('/sessions'));
     expect(JSON.parse(String(opened?.init?.body))).toEqual({
       visitor: expect.stringMatching(/^[A-Za-z0-9_-]{32}$/),
@@ -95,6 +95,21 @@ describe('网页嵌入页', () => {
     // 只设当前空间，不记成「上次用的空间」
     expect(useWorkspaceStore.getState().id).toBe('ws1');
     expect(window.localStorage.getItem('kw.workspace')).toBeNull();
+  });
+
+  it('访客选了文件就带着会话令牌传上去暂存（服务端按访客分开，见 attachments/api.py）', async () => {
+    render();
+    fireEvent.change(await screen.findByLabelText('选择文件'), {
+      target: { files: [new File(['ok'], '说明.txt', { type: 'text/plain' })] },
+    });
+    await waitFor(() =>
+      expect(calls.some((c) => c.url === '/api/workspaces/ws1/attachments' && c.method === 'POST')).toBe(
+        true,
+      ),
+    );
+    const staged = calls.find((c) => c.url === '/api/workspaces/ws1/attachments' && c.method === 'POST');
+    expect(staged?.init?.credentials).toBe('omit');
+    expect((staged?.init?.headers as Record<string, string>).Authorization).toBe('Bearer emb_tok.sig');
   });
 
   it('有上次的会话就接着', async () => {

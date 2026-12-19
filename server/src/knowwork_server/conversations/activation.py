@@ -97,12 +97,13 @@ def build_activation_router(service: ConversationService, host_token: str, *, me
 
 
 async def _new_assistant(service: ConversationService, body: ActivationBody):
-    """个人助理第一次收到消息：按官方分派会话的 ID 在主人名下新建对话（建好就开着宿主会话）。同时来了两条、另一条先建了的，
-    取那一段；ID 撞上别人的（不该发生）当没有。"""
+    """个人助理第一次收到消息：按官方分派会话的 ID 在主人名下新建对话（建好就开着宿主会话），默认置顶（侧栏不单列一组，
+    用户能取消置顶）。同时来了两条、另一条先建了的，取那一段、不再动置顶；ID 撞上别人的（不该发生）当没有。"""
     workspace_id, user_id = body.owner.workspace_id, body.owner.user_id
     try:
-        return await service.create(workspace_id=workspace_id, user_id=user_id, title=ASSISTANT_TITLE,
-                                    conversation_id=body.session_id, source="feishu", preset=IM_ASSISTANT_PRESET)
+        created = await service.create(workspace_id=workspace_id, user_id=user_id, title=ASSISTANT_TITLE,
+                                       conversation_id=body.session_id, source="feishu", preset=IM_ASSISTANT_PRESET)
+        return await service.set_pinned(created, True)
     except ConversationExists:
         try:
             return await service.get(conversation_id=body.session_id, workspace_id=workspace_id, user_id=user_id)

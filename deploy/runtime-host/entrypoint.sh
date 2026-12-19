@@ -37,9 +37,12 @@ done
 ln -s "$APP_DIR/plugins/dsh-host" "$staging/node_modules/@knowwork/dsh-host"
 ln -s "$APP_DIR/plugins/host-bundle" "$staging/node_modules/@knowwork/dsh-host-bundle"
 # 宿主另装、配置补丁按包名引用的官方包（官方 IM）：加载器按配置档的位置解析包名，找不到 $APP_DIR/node_modules，也链进来。
-# 清单在 host-bundle/package.json 的 knowwork.profilePackages（同 server 的 hosts/launcher.py profile_packages）
-for name in $(node -e 'for (const n of require(process.argv[1]).knowwork?.profilePackages ?? []) console.log(n)' \
-    "$APP_DIR/plugins/host-bundle/package.json"); do
+# 清单在 host-bundle/package.json 的 knowwork.profilePackages（同 server 的 hosts/launcher.py profile_packages）。
+# 先读进变量再循环：直接写在 for 的 $(...) 里时读失败不会让脚本停下，宿主一个官方包都不链照样起来，个人助理到用时才坏
+bundle_manifest="$APP_DIR/plugins/host-bundle/package.json"
+profile_packages="$(node -e 'for (const n of require(process.argv[1]).knowwork?.profilePackages ?? []) console.log(n)' \
+    "$bundle_manifest")" || fail "读不了 $bundle_manifest 里的官方包清单（knowwork.profilePackages）"
+for name in $profile_packages; do
   [ -d "$APP_DIR/node_modules/$name" ] || fail "找不到官方包 $name，镜像里没装"
   mkdir -p "$staging/node_modules/$(dirname "$name")"
   ln -s "$APP_DIR/node_modules/$name" "$staging/node_modules/$name"

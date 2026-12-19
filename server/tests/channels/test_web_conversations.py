@@ -3,7 +3,8 @@
 
 - 访客开的会话记下渠道与来源，会话位置按访客记；两个访客互相碰不到（带会话 id 的接口一处管住，404），列表只列自己的；
 - 发消息前限次（429）；
-- 管理接口（要别的范围）403，运行详情这类不给嵌入的 403，暂存附件这类按人列的不给访客；
+- 管理接口（要别的范围）403，运行详情这类不给嵌入的 403；
+- 附件：访客也能传，按账号 + 访客分开（同一个渠道账号的别的访客查不到、删不了、带不走），传得太快 429；
 - 不带令牌、令牌作废了一律 401；
 - 扩展里嵌入也能用的接口（例如问数卡片上的下载，路径里没有会话 id）经 EmbedGuard 核对：是自己的会话、按访客限次。"""
 
@@ -13,6 +14,9 @@ import httpx
 import pytest
 from fastapi import Depends, FastAPI, Request
 
+from knowwork_server.attachments import build_attachments
+from knowwork_server.attachments import build_router as attachments_router
+from knowwork_server.attachments.turns import TurnAttachments
 from knowwork_server.auth.principal import Principal
 from knowwork_server.channels import build_router as channels_router
 from knowwork_server.channels import build_web_router
@@ -34,7 +38,11 @@ from knowwork_server.principals import (
     path_workspace,
     scoped_principal,
 )
+from knowwork_server.sessionfiles import local_session_stores
 
+from ..attachments.test_attachments import CONFIGURED
+from ..fake_parsers import EnvParsers
+from ..fake_sandbox import FakeSandbox
 from ..fakes import FakeKernel
 from .test_web import ALICE, BOB, WEB
 
@@ -42,30 +50,29 @@ pytestmark = pytest.mark.anyio
 
 
 @pytest.fixture
-async def app(env):
+async def app(env, tmp_path):
     identity = build_identity(env.global_sessionmaker, IdentityConfig(public_base_url="https://kw.example.com"))
     web = env.channels.web
     identity.embed.set(web.resolve)
     kernel = FakeKernel()
     writer, broadcaster = BatchWriter(env.scoped), Broadcaster()
     pump = EventPump(kernel, env.scoped, writer, broadcaster)
+    attachments = build_attachments(env.scoped, local_session_stores(tmp_path), FakeSandbox(), CONFIGURED,
+                                    parsers=EnvParsers(CONFIGURED))
     service = ConversationService(kernel, env.scoped, pump, EventFeed(env.scoped, writer, broadcaster,
-                                                                      pump.produced_upto))
+                                                                      pump.produced_upto),
+                                  attachments=TurnAttachments(attachments.service))
     actor = conversation_actor(identity, env.access, web)
     no_embed = conversation_actor(identity, env.access)
-    no_visitor = conversation_actor(identity, env.access, web, visitors=False)
     application = FastAPI(dependencies=[Depends(path_workspace)])
     application.include_router(conversation_router(service, actor, embedded=web))
+    application.include_router(attachments_router(attachments.service, service, actor, admit_upload=web.admit_upload))
     application.include_router(channels_router(env.channels.admin, scoped_principal(identity, WORKSPACE_SCOPE)))
     application.include_router(build_web_router(web))
 
     @application.get("/api/workspaces/{workspace_id}/conversations/{conversation_id}/debug/turns")
     async def debug(conversation_id: str, who: Annotated[Actor, Depends(no_embed)]):
         return {"ok": True}
-
-    @application.get("/api/workspaces/{workspace_id}/attachments")
-    async def staged(who: Annotated[Actor, Depends(no_visitor)]):
-        return {"items": []}
 
     # 扩展的卡片操作（按查询编号来，这里直接拿会话 id 代替）：嵌入也能用，碰会话前过 EmbedGuard
     guard = EmbedGuard(env.access)
@@ -87,6 +94,7 @@ async def app(env):
         yield application, service
     finally:
         await pump.close()
+        await attachments.aclose()
 
 
 @pytest.fixture
@@ -161,9 +169,46 @@ async def test_embedded_callers_stay_out_of_everything_else(env, http):
     assert (await http.get(f"/api/workspaces/{env.ws}/channels", headers=alice)).status_code == 403
     debug = f"/api/workspaces/{env.ws}/conversations/{conversation_id}/debug/turns"
     assert (await http.get(debug, headers=alice)).status_code == 403
-    assert (await http.get(f"/api/workspaces/{env.ws}/attachments", headers=alice)).status_code == 403
     # 别的空间：令牌绑着渠道所在的空间
     assert (await http.get("/api/workspaces/other/conversations", headers=alice)).status_code == 403
+
+
+async def test_visitors_attach_files_only_they_can_see_and_send(env, http):
+    """公开访问的访客共用渠道账号：附件按账号 + 访客分开，别的访客查不到、删不了、发消息也带不走。"""
+    channel = await web_channel(env)
+    alice, bob = await token(http, channel["key"], ALICE), await token(http, channel["key"], BOB)
+    base = f"/api/workspaces/{env.ws}/attachments"
+    staged = await http.post(base, files=[("files", ("说明.txt", b"ok"))], headers=alice)
+    assert staged.status_code == 200, staged.text
+    [item] = staged.json()["items"]
+    assert (await http.get(base, params={"ids": item["id"]}, headers=bob)).json()["items"] == []
+    assert (await http.delete(f"{base}/{item['id']}", headers=bob)).status_code == 404
+    conversations = f"/api/workspaces/{env.ws}/conversations"
+    theirs = (await http.post(conversations, json={}, headers=bob)).json()["id"]
+    taken = await http.post(f"{conversations}/{theirs}/messages", json={"text": "看看", "attachments": [item["id"]]},
+                            headers=bob)
+    assert taken.status_code == 409, "别的访客带不走"
+    mine = (await http.post(conversations, json={}, headers=alice)).json()["id"]
+    sent = await http.post(f"{conversations}/{mine}/messages", json={"text": "看看这个", "attachments": [item["id"]]},
+                           headers=alice)
+    assert sent.status_code == 202, sent.text
+    [state] = (await http.get(base, params={"ids": item["id"]}, headers=alice)).json()["items"]
+    assert state["status"] == "ready", "认领进自己的对话、放进了沙箱"
+
+
+async def test_uploading_too_fast_is_429(env, http):
+    """每传一次都要存文件、可能还要解析：按访客限次，输入框一个文件传一次，所以是能问的 5 倍（提问每分钟 2 次，传 10 次），
+    不占提问的次数。"""
+    channel = await web_channel(env)
+    alice = await token(http, channel["key"], ALICE)
+    base = f"/api/workspaces/{env.ws}/attachments"
+    statuses = [(await http.post(base, files=[("files", ("a.txt", b"ok"))], headers=alice)).status_code
+                for _ in range(11)]
+    assert statuses == [200] * 10 + [429]
+    conversations = f"/api/workspaces/{env.ws}/conversations"
+    conversation_id = (await http.post(conversations, json={}, headers=alice)).json()["id"]
+    assert (await http.post(f"{conversations}/{conversation_id}/messages", json={"text": "hi"},
+                            headers=alice)).status_code == 202
 
 
 async def test_missing_or_revoked_tokens_are_401(env, http):

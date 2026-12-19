@@ -46,12 +46,14 @@ describe('路由', () => {
       '/setup',
       '/embed/:key',
       '/s/:key',
+      '/preview/:key',
       '/oauth/authorize',
       '/',
       '/admin',
     ]);
+    // 外壳下面先是一层出错兜底（errorElement，没有路径），页面挂在它下面
     const children = (path: string) =>
-      routes.find((r) => r.path === path)?.children?.map((r) => r.path ?? 'index') ?? [];
+      routes.find((r) => r.path === path)?.children?.[0]?.children?.map((r) => r.path ?? 'index') ?? [];
     const app = children('/');
     for (const path of ['chat', 'chat/:conversationId', 'settings']) expect(app).toContain(path);
     expect(app.some((path) => path.startsWith('admin'))).toBe(false);

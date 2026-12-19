@@ -11,10 +11,14 @@ Markdown 路径。还在解析时也给，并标明现在还没有：
 
 工作目录根上已经有同名文件的（人在编辑器里打开过这个附件，documents/editing.py 的 working_copy），另给它的路径：
 宿主告诉模型要改文档就改那份，别照只读原件另起一份，把人手改的盖掉。
+
+图片（PNG、JPEG）：这一轮的模型能看图时照官方 dsh-attachment 直接给它看（image_media_type，宿主读出原图作为图片放进消息），
+识别出的文字不再整篇放进来；看不了图的照旧给识别出的文字（配了 MinerU 时）。能不能看图和运行配置收不收 read_image
+是同一个判断（模型勾没勾「看图」，profile/facts.py）。
 """
 
 import logging
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 
 from ..conversations.models import Conversation
 from ..conversations.service import AttachmentUnavailable
@@ -25,6 +29,11 @@ from .service import AttachmentService, AttachmentView
 from .types import AttachmentRejected
 
 log = logging.getLogger(__name__)
+
+# 能直接给模型看的图片附件：附件种类 → 媒体类型（官方附件存储收 PNG、JPEG、WebP、GIF，我们的附件只收前两种）
+IMAGE_MEDIA: Mapping[str, str] = {"png": "image/png", "jpeg": "image/jpeg"}
+# (空间, 这一轮的模型别名；None 按 default) → 这个模型能不能看图
+SeesImages = Callable[[str, str | None], Awaitable[bool]]
 
 
 def _input(name: str) -> str:
@@ -43,8 +52,10 @@ def turn_attachment(item: AttachmentView) -> TurnAttachment:
 
 
 class TurnAttachments:
-    def __init__(self, service: AttachmentService) -> None:
+    def __init__(self, service: AttachmentService, *, sees_images: SeesImages | None = None) -> None:
+        """sees_images：这一轮的模型能不能看图；不给时图片一律按看不了图的给。"""
         self._service = service
+        self._sees_images = sees_images
         self._working_copy: Callable[[Conversation, str], Awaitable[bool]] | None = None
 
     def check_working_copies(self, exists: Callable[[Conversation, str], Awaitable[bool]]) -> None:
@@ -56,18 +67,25 @@ class TurnAttachments:
     def checks_working_copies(self) -> bool:
         return self._working_copy is not None
 
-    async def for_turn(self, conversation: Conversation, ids: Sequence[str]) -> tuple[TurnAttachment, ...]:
-        """还没发出去的（输入框里暂存的）这时认领进会话、放进沙箱。"""
+    async def for_turn(self, conversation: Conversation, ids: Sequence[str], *, visitor: str | None = None,
+                       model: str | None = None) -> tuple[TurnAttachment, ...]:
+        """还没发出去的（输入框里暂存的）这时认领进会话、放进沙箱。visitor：网页嵌入公开访问的访客（只认他自己暂存的）；
+        model：这一轮选的模型别名（None 按 default），能看图时图片直接给它看。"""
         try:
-            items = await self._service.claim(conversation, ids)
+            items = await self._service.claim(conversation, ids, visitor=visitor)
         except AttachmentRejected as error:
             raise AttachmentUnavailable(error.message) from error
+        shows_images = (self._sees_images is not None and any(item.kind in IMAGE_MEDIA for item in items)
+                        and await self._sees_images(conversation.workspace_id, model))
         inline_limit, budget = self._service.inline_limits
         files = []
         for item in items:
             file = turn_attachment(item)
             if await self._has_working_copy(conversation, item.input_name):
                 file = file.model_copy(update={"working_copy_path": ROOT.child(item.input_name).relative})
+            if shows_images and item.kind in IMAGE_MEDIA:
+                files.append(file.model_copy(update={"image_media_type": IMAGE_MEDIA[item.kind]}))
+                continue
             text = await self._service.readable_text(conversation.workspace_id, item)
             if text is None:
                 files.append(file)

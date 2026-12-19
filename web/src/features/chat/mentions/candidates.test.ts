@@ -91,6 +91,23 @@ describe('候选', () => {
     expect(sections(OPTIONS, [], 'git', null).map((s) => s.group)).toEqual(['services']);
   });
 
+  it('技能组：id 是内部名（宿主按它加载），胶囊写给人看的名字；没有标题的写内部名；按看到的名字搜得到', () => {
+    const options = {
+      ...OPTIONS,
+      skills: [
+        { name: 'sop-6933caea', description: '按步骤处理报销单', kindLabel: 'SOP', title: '报销审核' },
+        { name: 'weekly-report', description: '写周报' },
+      ],
+    };
+    expect(groupCandidates('skills', options, []).map((c) => c.mention)).toEqual([
+      { type: 'skill', id: 'sop-6933caea', name: '报销审核' },
+      { type: 'skill', id: 'weekly-report', name: 'weekly-report' },
+    ]);
+    expect(sections(options, [], '审核', 'skills')[0]?.items.map((c) => c.mention.id)).toEqual([
+      'sop-6933caea',
+    ]);
+  });
+
   it('直接输入时跨组查，每组露前几项；进了组就是这一组的全部；文件用服务端搜到的，不再筛', () => {
     const many: MentionOptions = {
       ...OPTIONS,

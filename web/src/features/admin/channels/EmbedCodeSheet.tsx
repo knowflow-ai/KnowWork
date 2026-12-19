@@ -4,6 +4,7 @@
  * 认证访问：先生成认证密钥（明文只显示这一次，放进接入方后端），接入方后端给当前登录用户签登录信息（JWT），悬浮窗按
  * data-token-url 去取；手机 App 整页打开时把登录信息放在地址 # 后面。附各语言签名的示例。
  * 悬浮窗与整页只在「允许嵌入的网站」里能用（网关按它放行）。发布令牌、认证密钥泄露了或不想让旧的再用，就重置。
+ * 最上面是预览（PreviewPage）：示意网页右下角挂真实的悬浮窗，自己调试、发给客户看效果都用它。
  */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -18,7 +19,7 @@ import { Tabs } from '../../../ui/Tabs';
 import { toast } from '../../../ui/toastStore';
 import { KEYS } from '../queries';
 import { useAction } from '../useAction';
-import { embedSnippets, identifiedSnippets, SIGNING_SAMPLES } from './webOptions';
+import { embedSnippets, identifiedSnippets, previewUrl, SIGNING_SAMPLES } from './webOptions';
 
 async function copy(text: string) {
   try {
@@ -56,6 +57,36 @@ function Snippet({
       </div>
       <p className="kw-secondary">{help}</p>
       <Code code={code} />
+    </section>
+  );
+}
+
+/** 预览：在新标签打开示意网页（右下角是真实的悬浮窗），链接能复制给客户 */
+function PreviewSection({ webKey, identified }: { readonly webKey: string; readonly identified: boolean }) {
+  const url = previewUrl(publicOrigin(), webKey);
+  return (
+    <section className="kw-embed-snippet">
+      <div className="kw-embed-snippet-head">
+        <h3>预览</h3>
+        <div className="flex items-center gap-2">
+          <Button color="secondary" variant="outline" size="sm" onClick={() => void copy(url)}>
+            复制链接
+          </Button>
+          <Button
+            color="secondary"
+            variant="outline"
+            size="sm"
+            onClick={() => window.open(url, '_blank', 'noopener')}
+          >
+            打开预览
+          </Button>
+        </div>
+      </div>
+      <p className="kw-secondary">
+        {identified
+          ? '一张示意网页，右下角是访客看到的悬浮窗。认证访问：你登录着 KnowWork 时点开会按你本人打开、能直接问；客户拿到链接没登录，只能看样子。'
+          : '一张示意网页，右下角是访客看到的悬浮窗，点开就能问、能传附件。链接不用登录，可以直接发给客户看效果。'}
+      </p>
     </section>
   );
 }
@@ -199,6 +230,7 @@ export function EmbedCodeSheet({
             : '还没有允许嵌入的网站，现在只能用分享链接打开。要嵌进你们的网站，先在「修改」里填上它的地址。'}
         {channel.enabled ? '' : ' 这个入口已停用，启用后才能打开。'}
       </p>
+      <PreviewSection webKey={web.webKey} identified={identified} />
       {identified ? (
         <IdentifiedCode channel={channel} webKey={web.webKey} />
       ) : (

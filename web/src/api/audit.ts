@@ -22,6 +22,8 @@ export interface AuditEntry {
   readonly sessionId: string | null;
   /** 所在对话的标题，取不到为空 */
   readonly sessionTitle: string | null;
+  /** 接口文档里这个接口的中文标题（没登记动作名的写接口靠它写句子），工具调用等不是经接口的为空 */
+  readonly operation: string | null;
   readonly category: string;
   readonly result: string;
   readonly statusCode: number | null;
@@ -54,6 +56,7 @@ function parseEntry(value: unknown): AuditEntry | undefined {
     resourceName: text(value.resourceName) ?? null,
     sessionId: text(value.sessionId) ?? null,
     sessionTitle: text(value.sessionTitle) ?? null,
+    operation: text(value.operation) ?? null,
     category: str(value.category) ?? 'config',
     result: str(value.result) ?? '',
     statusCode: num(value.statusCode) ?? null,

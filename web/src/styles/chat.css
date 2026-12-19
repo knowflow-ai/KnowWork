@@ -4,16 +4,15 @@
 .kw-chat-split {
   display: flex;
   height: 100%;
+  /* 嵌在侧边面板里（问数、工作流、网页嵌入页，面板头下面是这一栏）：竖排的面板里要能收到面板头下面剩的高度。
+     不写的话最小高度按「100%」算、收不了，整栏比面板高出面板头那么多，最底下被裁掉：平时裁的是输入框下的留白看不出来，
+     审批、提问卡片接管输入框后，按钮正好在最底下，就被挤没了 */
+  min-height: 0;
 }
 
 .kw-chat-split > .kw-chat {
   flex: 1;
   min-width: 0;
-}
-
-.kw-chat-split.is-open > .kw-chat {
-  flex: 0 0 clamp(320px, 28%, 480px);
-  border-right: 1px solid var(--color-border-subtle);
 }
 
 .kw-chat {
@@ -33,72 +32,12 @@
   gap: 4px;
 }
 
-/* 只开文件面板时：对话栏不收窄，右边一栏目录树（照官方的工作区文件） */
-.kw-chat-split.is-files > .kw-chat {
-  flex: 1;
-  border-right: 1px solid var(--color-border-subtle);
-}
-
-.kw-files-pane {
-  display: flex;
-  flex: 0 0 320px;
-  flex-direction: column;
-  min-width: 0;
-  background: var(--color-surface);
-}
-
-/* 工作文件夹的位置：太长保留末尾、省略号在左边，悬停看全 */
-.kw-files-root {
-  padding: 8px 16px 4px;
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: var(--font-text-sm-size);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  direction: rtl;
-}
-
-.kw-files-root > span {
-  unicode-bidi: plaintext;
-}
-
-.kw-files-body {
-  flex: 1;
-  min-height: 0;
-  padding: 4px 8px 16px;
-  overflow-y: auto;
-}
-
-.kw-file-tree-name {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-}
-
-.kw-file-tree-name > span:last-child {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-
-.kw-file-tree-icon {
+/* 嵌在侧边窄面板里的对话（ConversationView 的 compact）：消息铺满整宽，按钮浮着会压住字，单独占一行靠右 */
+.kw-chat-compact > .kw-chat-tools {
+  position: static;
   flex: none;
-  width: 16px;
-  height: 16px;
-  color: var(--color-text-secondary);
-}
-
-.kw-file-tree .kw-tree-row.is-hidden .kw-tree-title {
-  color: var(--color-text-tertiary);
-}
-
-.kw-file-tree-note {
-  padding-top: 4px;
-  padding-bottom: 4px;
-  color: var(--color-text-secondary);
-  font-size: var(--font-text-sm-size);
-  list-style: none;
+  justify-content: flex-end;
+  padding: 6px 8px 0;
 }
 
 .kw-chat-scroll {
@@ -395,83 +334,56 @@
   line-height: 1.75;
 }
 
-/* 不属于哪一轮的审批、提问直接挂在消息列表里，自己隔开上下 */
-.kw-chat-column > .kw-approval,
-.kw-chat-column > .kw-question {
-  margin: 12px 0;
+/* 正文排版是官方 MarkdownText（components/Markdown.tsx），这里只留我们自己接进去的：引用上标、出处气泡的定位块、mermaid 图 */
+.kw-markdown {
+  position: relative;
 }
 
-/* 正文排版用组件库的 Markdown（ChatGPT 的段落、列表、标题、表格间距，代码块），这里只留产品自己的：
-   链接色、知识库图片、mermaid 图、表格的横向滚动 */
-.kw-markdown a {
-  color: var(--kw-link);
+/* 官方正文的列表靠浏览器默认的圆点、序号（官方样式只给 li::marker 上色），我们的 Tailwind 基础样式把列表符号清掉了，
+   这里补回；用 :where 不抬优先级，官方对嵌套列表的规则照样生效 */
+:where(.kw-markdown) ul {
+  list-style-type: disc;
 }
 
-/* 回答里的文件链接（照 DSH 官方）：和链接同色，平时不带下划线，悬停、键盘聚焦时虚线下划线；是按钮，点了在右侧预览 */
-.kw-markdown .kw-file-link {
-  margin: 0;
-  padding: 0;
-  border: none;
-  background: none;
-  font: inherit;
-  color: var(--kw-link);
-  text-align: inherit;
+:where(.kw-markdown) ol {
+  list-style-type: decimal;
+}
+
+:where(.kw-markdown) :where(ul, ol) ul {
+  list-style-type: circle;
+}
+
+/* 引用上标：官方把 [n] 画成链接（kw-cite:n），去掉链接前的小图标，画成灰色小数字；点开出处气泡（Citation.tsx） */
+.kw-markdown a[href^='kw-cite:'] {
+  display: inline-block;
+  margin: 0 2px;
+  padding: 0 5px;
+  border-radius: var(--radius-md);
+  background: var(--kw-chip-bg);
+  color: var(--color-text-secondary);
+  font-size: var(--font-text-xs-size);
+  line-height: 16px;
+  text-decoration: none;
+  vertical-align: super;
   cursor: pointer;
 }
 
-.kw-markdown .kw-file-link:hover,
-.kw-markdown .kw-file-link:focus-visible {
-  text-decoration: underline dotted;
-  text-underline-offset: 3px;
+.kw-markdown a[href^='kw-cite:'] > svg {
+  display: none;
 }
 
-/* 行内代码照 ChatGPT（组件库 Markdown 的 InlineCode 原样的数值：透明灰底、1px 内描边、小圆角、0.875 倍字、500 字重）。
-   这里自己画是因为反引号里点到这一轮改过、交付的文件时要包成文件链接，字用链接色 */
-.kw-markdown .kw-inline-code {
-  padding: 1px 0.3rem;
-  border-radius: 0.25rem;
-  background-color: var(--alpha-04);
-  box-shadow: inset 0 0 0 1px var(--alpha-08);
-  color: inherit;
-  font-size: 0.875em;
-  font-weight: var(--font-weight-medium);
+.kw-markdown a[href^='kw-cite:']:hover {
+  background: var(--kw-hover-bg);
 }
 
-:where([data-theme='dark']) .kw-markdown .kw-inline-code {
-  background-color: var(--alpha-10);
+/* 出处气泡的触发器：盖在被点的上标上的透明块，气泡贴着它弹出 */
+.kw-citation-anchor {
+  position: absolute;
+  pointer-events: none;
 }
 
-.kw-markdown .kw-file-link .kw-inline-code {
-  color: var(--kw-link);
-}
-
-.kw-markdown img {
-  display: inline-block;
-}
-
-/* 回答里的知识库图片（[IMG:n:j]）：单独占一行，不超过正文宽，点开看原图 */
-.kw-markdown .kw-answer-image {
-  display: block;
-  width: fit-content;
-  max-width: 100%;
-  margin: 8px 0;
-  padding: 0;
-  border: none;
-  background: none;
-  cursor: zoom-in;
-}
-
-.kw-answer-image img {
-  display: block;
-  max-width: 100%;
-  max-height: 420px;
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-}
-
-/* 回答里的 mermaid 图：宽了横向滚动；画好之前或画不出来时显示原文 */
+/* 回答里的 mermaid 图（官方代码块委托画的）：宽了横向滚动；画好之前或画不出来时显示原文；间距由官方代码块位给 */
 .kw-markdown .kw-mermaid {
-  margin: 12px 0;
   overflow-x: auto;
 }
 
@@ -485,46 +397,6 @@
   margin: 12px 0 4px;
   color: var(--color-text-secondary);
   font-size: var(--font-text-xs-size);
-}
-
-/* 正文里的表格：样式照组件库（不画竖线、表头下一条线、行间细线）；外面套一层（Markdown.tsx 的 Table），
-   宽了在这层里横向滚动，上下间距也挪到这层（组件库给表格的是上下各 2em）。组件库的样式在 CSS 层里，
-   这里的写法优先级更高，开头、结尾那块的间距要自己清掉 */
-.kw-markdown .kw-markdown-table {
-  margin: 2em 0;
-  overflow-x: auto;
-}
-
-.kw-markdown .kw-markdown-table:first-child {
-  margin-top: 0;
-}
-
-.kw-markdown .kw-markdown-table:last-child {
-  margin-bottom: 0;
-}
-
-.kw-markdown .kw-markdown-table > table {
-  margin: 0;
-  overflow-wrap: normal;
-  font-variant-numeric: tabular-nums;
-}
-
-.kw-citation {
-  display: inline-block;
-  margin: 0 2px;
-  padding: 0 5px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: var(--kw-chip-bg);
-  color: var(--color-text-secondary);
-  font-size: var(--font-text-xs-size);
-  line-height: 16px;
-  vertical-align: super;
-  cursor: pointer;
-}
-
-.kw-citation:hover {
-  background: var(--kw-hover-bg);
 }
 
 .kw-citation-source {
@@ -881,262 +753,31 @@ a.kw-source-item:hover {
   word-break: break-word;
 }
 
-.kw-approval {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  padding: 14px 16px;
+/* 提问卡片（官方）的选项当列表选择框用（interaction/optionKeys.ts，2026-12-17 用户试用后定）：停在哪一行，那一行就和
+   鼠标悬停一样整行浅灰（官方悬停的同一个底色），不画全局的蓝色焦点框；停在别的行上时，已选那行不再另外亮着，
+   画面上只有一行高亮，就是 Enter 会选的那一行 */
+.kw-question-seat [data-option-row]:has([role='radio']:focus, [role='checkbox']:focus) {
+  background: var(--dsw-alias-interactive-bg-hover);
 }
 
-.kw-approval-head {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
+.kw-question-seat [role='radiogroup']:has(:focus) [data-option-row]:not(:has(:focus), :hover) {
+  background: transparent;
+  border-color: transparent;
 }
 
-.kw-approval-icon {
-  flex: none;
-  width: 20px;
-  height: 20px;
-  margin-top: 1px;
+.kw-question-seat [data-option-row] [role='radio']:focus-visible,
+.kw-question-seat [data-option-row] [role='checkbox']:focus-visible {
+  outline: none;
 }
 
-.kw-approval-actions {
-  display: flex;
-  gap: 8px;
-  /* 没有「不再询问」时也靠右 */
-  margin-left: auto;
-}
-
-.kw-approval-title {
-  font-size: var(--font-text-sm-size);
-  font-weight: var(--font-weight-semibold);
-}
-
-.kw-approval-desc {
-  font-size: var(--font-text-sm-size);
-  color: var(--color-text-secondary);
-  word-break: break-all;
-}
-
-/* 扩展工具画的明细（例如要发布的改动清单） */
-.kw-approval-details {
-  margin-top: 12px;
-}
-
-/* 处理过的审批收成一行小字，不占卡片 */
-.kw-approval-resolved {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  font-size: var(--font-text-sm-size);
-  color: var(--color-text-secondary);
-}
-
-.kw-approval-foot {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 12px;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-.kw-question {
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-xl);
-  padding: 14px 16px;
-}
-
-.kw-question-head {
-  display: flex;
-  gap: 10px;
-  align-items: flex-start;
-}
-
-.kw-question-body {
-  flex: 1;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 14px;
-}
-
-/* 题目下面一行的右边：跳过（照官方网页客户端每题都能跳过），跳过了左边写一句 */
-.kw-question-skip {
-  display: flex;
-  align-items: center;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.kw-question-item {
-  margin: 0;
-  padding: 0;
-  border: 0;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.kw-question-title {
-  padding: 0;
-  font-size: var(--font-text-sm-size);
-  font-weight: var(--font-weight-semibold);
-  color: var(--color-text);
-}
-
-.kw-question-header {
-  display: block;
-  margin-bottom: 2px;
-  font-size: var(--font-text-xs-size);
-  font-weight: var(--font-weight-normal);
-  color: var(--color-text-secondary);
-}
-
-.kw-question-desc {
-  font-size: var(--font-text-sm-size);
-  color: var(--color-text-secondary);
-  word-break: break-word;
-}
-
-.kw-question-options {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.kw-question-option {
-  display: inline-flex;
-  flex-direction: column;
-  line-height: 1.5;
-}
-
-.kw-question-tag {
-  margin-left: 6px;
-  padding: 0 6px;
-  border-radius: var(--radius-md);
-  background: var(--kw-chip-bg);
-  color: var(--color-text-secondary);
-  font-size: var(--font-text-xs-size);
-}
-
-.kw-question-reply {
-  font-size: var(--font-text-sm-size);
-  color: var(--kw-user-bubble-fg);
-  word-break: break-word;
-}
-
-.kw-question-foot {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-top: 12px;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-
-/* 计划卡片（components/TodoList，官方 todo_write）：细边框圆角卡片，头一行标题与进度，下面进度条和每一步 */
-.kw-plan {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  margin: 4px 0;
-  padding: 12px 16px;
-  border: 1px solid var(--color-border-subtle);
-  border-radius: var(--radius-xl);
-}
-
-.kw-plan-head {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  padding: 0;
-  border: 0;
-  background: none;
-  color: var(--color-text);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
-}
-
-.kw-plan-title {
-  font-size: var(--font-text-sm-size);
-  font-weight: var(--font-weight-semibold);
-}
-
-.kw-plan-progress {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  color: var(--color-text-secondary);
-  font-size: var(--font-text-xs-size);
-  text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.kw-plan-head svg {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--color-text-secondary);
-}
-
-.kw-plan-bar {
-  height: 4px;
-  overflow: hidden;
-  border-radius: var(--radius-full);
-  background: var(--gray-100);
-}
-
-.kw-plan-bar > div {
-  height: 100%;
-  border-radius: var(--radius-full);
-  background: var(--color-text);
-  transition: width 0.3s ease;
-}
-
-.kw-todo-list {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.kw-todo-done {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  color: var(--color-text);
-}
-
-.kw-todo-item {
+/* 对话里一次提问留下的一行（等待你回答、已失效）；卡片收起了，「查看问题」把它重新打开到输入框的位置 */
+.kw-question-waiting {
   display: flex;
   align-items: center;
   gap: 8px;
+  margin: 8px 0;
   font-size: var(--font-text-sm-size);
   color: var(--color-text-secondary);
-}
-
-.kw-todo-item.is-in_progress {
-  color: var(--color-text);
-  font-weight: var(--font-weight-semibold);
-}
-
-.kw-todo-item.is-completed {
-  color: var(--color-text-tertiary);
-}
-
-.kw-todo-dot {
-  width: 12px;
-  height: 12px;
-  flex: none;
-  border: 1px solid currentColor;
-  border-radius: var(--radius-full);
 }
 
 /* 交付的文件，排法照 DSH 官方交付卡片：多个两列（区域窄于 620 时一列）；外观用产品自己的，卡片最宽 360 */
@@ -1311,11 +952,53 @@ a.kw-source-item:hover {
 .kw-composer-dock {
   flex: none;
   padding: 0 16px 12px;
+  /* 官方输入框那组几何变量（dsh-client-ui-conversation 0.2.3-alpha.4 skeleton/ConversationRoot.module.css 的 .root、
+     .composerStack），输入框上方的停靠条（待办 TodoPanel、排队 QueueDock）和接管输入框的官方提问、审批卡片都按它算：
+     卡片最宽 = 我们输入框的最宽；左右留白已经由这一层的内边距给了（官方的 side-clearance 记 0），停靠条和接管卡片照官方都比
+     输入框每边窄 16（官方说法「input card - 32」）。不声明的话官方的 calc 失效：停靠条退回整行宽，接管卡片的内边距整条
+     不生效（12-18 前就是这样）。我们这一层不是官方那种弹性布局，没有统一的间隔（stack-gap 记 0）：排队栏照官方压到输入框
+     下面 3px（输入框外的 .kw-composer-main 有定位、排在后面，盖得住），待办条下面的间隔由 .kw-todo-bar 给 */
+  --dsh-composer-card-max-width: var(--kw-chat-max-width);
+  --dsh-composer-side-clearance: 0px;
+  --dsh-composer-dock-inset: 8px;
+  --dsh-composer-stack-gap: 0px;
 }
 
 .kw-composer {
   max-width: var(--kw-chat-max-width);
   margin: 0 auto;
+}
+
+/* 输入框的位置（interaction/ComposerSeat）：默认输入框照常排版，被卡片接管时它藏起来（行内 display:none，不卸载） */
+.kw-composer-fallback {
+  display: contents;
+}
+
+/* 待办条（composer-stack/TodoBar）和下面的目标条、排队栏、输入框隔开，间隔照官方 .composerStack 的 6px */
+.kw-todo-bar {
+  margin-bottom: 6px;
+}
+
+/*
+ * 官方审批卡片的按钮行（dsh-client-ui-approval 0.2.3-alpha.4 ApprovalPanel.module.css 的 actionRow）不换行，按钮会被压缩：
+ * 窄处（嵌在侧边面板里的对话）三个按钮放不下时字被截掉（「拒绝」只剩「拒」）。放不下就换行，按钮保持本来的宽度
+ */
+.kw-composer-takeover [class*='actionRow'] {
+  flex-wrap: wrap;
+}
+
+.kw-composer-takeover [class*='actionRow'] > button {
+  flex-shrink: 0;
+}
+
+/* 接管输入框的官方卡片（提问、审批）：和输入框同宽、居中，卡片本身的外观是官方的 */
+.kw-composer-takeover {
+  max-width: var(--kw-chat-max-width);
+  margin: 0 auto;
+  /* 接管卡片里会滚动的正文的上限，照官方输入框那一层（dsh-client-ui-conversation 0.2.3-alpha.4
+     skeleton/ConversationRoot.module.css 的 .composerSeat）：官方审批卡片的正文按它限高、超了在卡片里滚，按钮一直在。
+     不声明的话正文不限高，改动明细一多卡片就比面板还高，按钮被挤出去 */
+  --dsh-composer-text-max-height: 336px;
 }
 
 .kw-composer-box {

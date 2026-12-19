@@ -2,7 +2,7 @@
  * 一个会话的视图：消息列表、运行详情与底部输入框。对话页（ChatPage）和嵌在别的页面里的会话（EmbeddedChat）共用；
  * 给了 answerMode 就按它发消息、不显示回答方式下拉。
  */
-import type { PluginTarget } from './hooks/fileTabs';
+import type { PluginTarget } from './hooks/paneTargets';
 import { rememberPluginConversation } from '../plugins/recent';
 import type { ChatPresetItem } from '../../slots/registry';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -16,19 +16,30 @@ import {
 import type { SentAttachment } from '../../api/attachments';
 import type { Mention } from '../../api/mentions';
 import { ownRun, turnOfRun } from '../../api/debug';
-import { readableError } from '../../api/http';
+import { ApiError, readableError } from '../../api/http';
 import { useEmbedMode } from '../embed/embedMode';
 import { toast } from '../../ui/toastStore';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
 import { useMarkRead } from '../conversations/reading';
 import { WaitingElsewhere } from '../conversations/WaitingElsewhere';
 import { GoalPanel } from './components/GoalPanel';
+import { InteractionProvider } from './interaction/context';
+import { ComposerSeat } from './interaction/ComposerSeat';
+import { QueueBar } from './composer-stack/QueueBar';
+import { TodoBar } from './composer-stack/TodoBar';
 import { Composer, type ComposerDraft } from './components/Composer';
 import { ReadOnlyBar } from './components/ReadOnlyBar';
 import { FileLinks } from './components/Markdown';
 import { JumpToLatest } from './components/JumpToLatest';
 import { MessageList } from './components/MessageList';
-import { selectEndedTurn, selectFileNames, selectLastUserMessage, selectRunState } from './events/selectors';
+import {
+  selectEndedTurn,
+  selectFileNames,
+  selectLastUserMessage,
+  selectCurrentTodos,
+  selectQueueSending,
+  selectRunState,
+} from './events/selectors';
 import { useConversation, type FirstMessage, type TurnExtras } from './hooks/useConversation';
 import { useDiscardedBack } from './hooks/useDiscardedBack';
 import { useFileLinks, type PaneViews } from './hooks/useFileLinks';
@@ -43,7 +54,6 @@ import { SERVER_SOURCE, type ConversationSource } from './sources';
 import { useGoalOwned } from './goalOwner';
 import { useGoalArmed } from './useGoalArmed';
 import { turnEnded } from './turnEnds';
-import { cx } from '../../ui/cx';
 import { slotItems } from '../../slots/registry';
 
 // 运行详情（运行调试视图）不常用，点开时才加载
@@ -90,6 +100,11 @@ interface Props {
   readonly openOnArrival?: string;
   /** 进来就在右边打开的插件界面（插件页的「打开」为它建好对话带过来） */
   readonly pluginOnArrival?: PluginTarget;
+  /**
+   * 嵌在别的页面侧边窄面板里（EmbeddedChat）：消息铺满整宽，右上角的按钮（文件页、展开右侧栏）浮着会压住字，
+   * 改成在消息上面单独占一行。聊天页的消息列居中、右边有空，照旧浮着
+   */
+  readonly compact?: boolean;
 }
 
 /**
@@ -136,6 +151,7 @@ export function ConversationView({
   initialDraft,
   openOnArrival,
   pluginOnArrival,
+  compact = false,
 }: Props) {
   const server = source.server;
   const feedback = useFeedback(conversationId);
@@ -192,6 +208,26 @@ export function ConversationView({
   // 排着队随停止一起取消的消息：原文放回输入框
   useDiscardedBack(conversationId, state);
   const running = selectRunState(state) !== 'idle';
+  // 排队栏里「发送中」的（本页排着发出、还没被宿主收进下一轮的）
+  const queueSending = useMemo(() => selectQueueSending(state), [state]);
+  const currentTodos = useMemo(() => selectCurrentTodos(state), [state]);
+  // 输入框空着按插话键：把排着的按顺序全部插话发送（照官方）；某条已经发出去的跳过，失败的提示一次
+  const queueActions = actions.queue;
+  const queuedIds = useMemo(() => state.queue.map((item) => item.id), [state.queue]);
+  const steerQueue = useCallback(() => {
+    if (queueActions === undefined) return;
+    void (async () => {
+      for (const id of queuedIds) {
+        try {
+          await queueActions.steer(conversationId, id);
+        } catch (error) {
+          if (error instanceof ApiError && error.status === 404) continue;
+          toast.error(readableError(error, '插话发送失败，请重试'));
+          return;
+        }
+      }
+    })();
+  }, [conversationId, queueActions, queuedIds]);
   const goalArmed = useGoalArmed(source.id, conversationId, state.goal, actions.goalArmed, running);
   const goalOwned = useGoalOwned(conversationId);
   const wasRunning = useRef(false);
@@ -274,15 +310,21 @@ export function ConversationView({
     },
     [answerAgain],
   );
+  // 审批卡片（官方，在输入框的位置）：失败时提示并抛出，卡片回到可点
   const onDecide = useCallback(
-    async (approvalId: string, allow: boolean, remember?: boolean) => {
+    async (approvalId: string, allow: boolean, remember: boolean) => {
       try {
         await decide(approvalId, allow, remember);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : '审批没能提交，请稍后重试');
+        throw error;
       }
     },
     [decide],
+  );
+  const interaction = useMemo(
+    () => ({ conversationId, interactive: readOnly === null }),
+    [conversationId, readOnly],
   );
   const onAnswer = useCallback(
     async (questionId: string, answers: readonly QuestionAnswer[]) => {
@@ -359,14 +401,12 @@ export function ConversationView({
   // 外面一层左右两栏：能编辑的文件打开时编辑区并排在右边、只开文件面板时右边是一栏目录树（useFileLinks 的 pane）。这层一直在，对话这一栏在树里的位置不变，
   // 开关编辑区时输入框不重新挂载（草稿不丢）
   return (
-    <div
-      className={cx(
-        'kw-chat-split',
-        fileLinks.paneMode === 'file' && 'is-open',
-        fileLinks.paneMode === 'files' && 'is-files',
-      )}
-    >
-      <div className={opening ? 'kw-chat kw-chat-intro' : 'kw-chat'}>
+    <div className="kw-chat-split">
+      <div
+        className={['kw-chat', opening ? 'kw-chat-intro' : '', compact ? 'kw-chat-compact' : '']
+          .filter(Boolean)
+          .join(' ')}
+      >
         {fileLinks.tools ? <div className="kw-chat-tools">{fileLinks.tools}</div> : null}
         {top}
         {/* 放在文件链接的范围里：扩展画的东西里提到这段对话的文件（例如扩展的运行里每一步的产出）也能点开预览 */}
@@ -380,19 +420,18 @@ export function ConversationView({
           {opening ? intro(ask) : null}
           <PluginSurfaceContext.Provider value={surface}>
             <FileLinks opener={fileLinks.opener}>
-              <MessageList
-                state={state}
-                onDecide={onDecide}
-                rememberable={actions.remembersApprovals === true}
-                onAnswer={onAnswer}
-                // 这里不能继续这段对话（在别的电脑上执行）：只能看，不给重新回答
-                onRegenerate={blocked === null ? onRegenerate : undefined}
-                onDropConditions={blocked === null ? onDropConditions : undefined}
-                onInspect={canInspect ? onInspect : undefined}
-                feedback={feedback}
-                onAsk={ask}
-                follow={atLatest}
-              />
+              <InteractionProvider value={interaction}>
+                <MessageList
+                  state={state}
+                  // 这里不能继续这段对话（在别的电脑上执行）：只能看，不给重新回答
+                  onRegenerate={blocked === null ? onRegenerate : undefined}
+                  onDropConditions={blocked === null ? onDropConditions : undefined}
+                  onInspect={canInspect ? onInspect : undefined}
+                  feedback={feedback}
+                  onAsk={ask}
+                  follow={atLatest}
+                />
+              </InteractionProvider>
             </FileLinks>
           </PluginSurfaceContext.Provider>
         </div>
@@ -410,51 +449,76 @@ export function ConversationView({
           {atLatest ? null : <JumpToLatest onClick={toLatest} />}
           {embedInspect ? <WaitingElsewhere currentId={conversationId} /> : null}
           {above}
-          {/* 长任务目标的进度（照官方：进行中、已暂停、受阻才显示，做完收起）：按钮执行的是 /goal 命令，能在这里继续这段对话时才给；
+          {/* 输入框的位置：有等你回应的提问、审批时，照官方由卡片接管（输入框和上方的目标条隐藏不卸载） */}
+          <ComposerSeat
+            conversationId={conversationId}
+            state={state}
+            interactive={readOnly === null}
+            rememberable={actions.remembersApprovals === true}
+            onAnswer={onAnswer}
+            countdown={actions.questionCountdown}
+            decide={onDecide}
+          >
+            {/* 输入框上方照官方从上到下：待办 → 目标 → 排队。待办条是这段对话当前的计划（官方 TodoPanel） */}
+            <TodoBar todos={currentTodos} />
+            {/* 长任务目标的进度（照官方：进行中、已暂停、受阻才显示，做完收起）：按钮执行的是 /goal 命令，能在这里继续这段对话时才给；
               扩展接管了这段对话的进度显示（插槽 chat.goal）的不显示 */}
-          {state.goal && state.goal.phase !== 'complete' && !goalOwned ? (
-            <GoalPanel
-              goal={goalArmed === undefined ? state.goal : { ...state.goal, armed: goalArmed }}
-              run={commands?.run}
-            />
-          ) : null}
-          {readOnly !== null ? (
-            <ReadOnlyBar reason={readOnly} footnote={footnote ?? source.footnote} />
-          ) : (
-            <Composer
-              running={running}
-              onSend={onSend}
-              onStop={cancel}
-              initialMentions={initialDraft?.mentions ?? firstMessage?.mentions}
-              initialDraft={initialDraft}
-              onOpenDraft={blocked === null ? onOpenDraft : undefined}
-              disabled={connection === 'failed' || blocked !== null}
-              answerMode={answerMode}
-              limits={source.limits}
-              {...(preset ? { preset: { items: [preset], value: preset.key } } : {})}
-              {...(surface ? { plugins: surface } : {})}
-              below={
-                server ? undefined : (
-                  <div className="kw-place-row">
-                    <PlaceLabel source={source} />
-                    {source.Controls && blocked === null ? (
-                      <source.Controls conversationId={conversationId} />
-                    ) : null}
-                  </div>
-                )
-              }
-              placeholder={blocked ?? (running ? undefined : placeholder)}
-              footnote={footnote ?? source.footnote}
-              conversationId={conversationId}
-              mentionScope={scoped ? { conversationId } : undefined}
-              fileReferences={references}
-              dropFiles={blocked === null ? dropFiles : undefined}
-              pickFiles={blocked === null ? pickFiles : undefined}
-              commands={commands}
-              onAttach={onAttach}
-              chooseModel={chooseModel}
-            />
-          )}
+            {state.goal && state.goal.phase !== 'complete' && !goalOwned ? (
+              <GoalPanel
+                goal={goalArmed === undefined ? state.goal : { ...state.goal, armed: goalArmed }}
+                run={commands?.run}
+              />
+            ) : null}
+            {/* 排队栏（照官方 QueueDock）：回答过程中「完成后发送」排在下一轮的消息，能改、能删、能插话发送 */}
+            {readOnly === null && actions.queue ? (
+              <QueueBar
+                conversationId={conversationId}
+                queue={state.queue}
+                sending={queueSending}
+                running={running}
+                actions={actions.queue}
+              />
+            ) : null}
+            {readOnly !== null ? (
+              <ReadOnlyBar reason={readOnly} footnote={footnote ?? source.footnote} />
+            ) : (
+              <Composer
+                running={running}
+                queued={actions.queue ? state.queue.length : 0}
+                onSteerQueue={actions.queue ? steerQueue : undefined}
+                onSend={onSend}
+                onStop={cancel}
+                initialMentions={initialDraft?.mentions ?? firstMessage?.mentions}
+                initialDraft={initialDraft}
+                onOpenDraft={blocked === null ? onOpenDraft : undefined}
+                disabled={connection === 'failed' || blocked !== null}
+                answerMode={answerMode}
+                limits={source.limits}
+                {...(preset ? { preset: { items: [preset], value: preset.key } } : {})}
+                {...(surface ? { plugins: surface } : {})}
+                below={
+                  server ? undefined : (
+                    <div className="kw-place-row">
+                      <PlaceLabel source={source} />
+                      {source.Controls && blocked === null ? (
+                        <source.Controls conversationId={conversationId} />
+                      ) : null}
+                    </div>
+                  )
+                }
+                placeholder={blocked ?? (running ? undefined : placeholder)}
+                footnote={footnote ?? source.footnote}
+                conversationId={conversationId}
+                mentionScope={scoped ? { conversationId } : undefined}
+                fileReferences={references}
+                dropFiles={blocked === null ? dropFiles : undefined}
+                pickFiles={blocked === null ? pickFiles : undefined}
+                commands={commands}
+                onAttach={onAttach}
+                chooseModel={chooseModel}
+              />
+            )}
+          </ComposerSeat>
         </div>
       </div>
       {fileLinks.pane}

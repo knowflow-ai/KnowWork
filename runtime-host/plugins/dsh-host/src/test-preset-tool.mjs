@@ -7,7 +7,7 @@ export const inject = ['tools']
 /** @param {import('@deepseek-ai/cordis').Context} ctx */
 export function apply(ctx) {
   ctx.tools.register(defineTool({
-    // 在宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
     environment: 'independent',
     name: 'kw_preset_probe',
     description: '原样返回输入的文字（预设测试用）。',

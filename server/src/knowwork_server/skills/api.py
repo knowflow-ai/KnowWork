@@ -204,7 +204,7 @@ def _items(router: APIRouter, service: SkillService, base: str, scope: str, perm
     async def set_env(workspace_id: IdPath, skill_id: IdPath, body: EnvBody, who: Owner):
         """填写技能的环境变量
         值只写不读，接口只回已经填了哪些名字（envFilled）；空串或 null 是清掉。填了允许发往的域名（或技能作者写了）的凭据
-        不进沙箱，由出网代理往这些域名代填；其余的在技能加载以后注入它跑的命令、输出打码。"""
+        不进沙箱，由出网代理往这些域名代填；其余的在技能加载以后把真值注入它跑的命令（输出不打码）。"""
         annotate(resource_id=skill_id, envNames=sorted(body.values))  # 只记名字，不记值
         view = await call_service(service.set_env(actor_of(who, workspace_id, write=True), skill_id, body.values,
                                                   hosts=body.hosts, scope=scope))

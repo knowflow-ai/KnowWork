@@ -61,7 +61,7 @@ class SandboxModule:
     backend_name: str = DOCKER  # KNOWWORK_SANDBOX_BACKEND
     provider: SandboxBackendProvider | None = None  # 后端是扩展提供的时候是它（插件试装也起在它上面）
     egress: EgressEnv | None = None  # 出网代理（KNOWWORK_SANDBOX_EGRESS_PROXY）没配时为空
-    environment: EnvironmentPipes | None = None  # 官方执行环境的守护进程管道；没配出网代理或关掉时为空
+    environment: EnvironmentPipes | None = None  # 会话沙箱的守护进程管道（宿主读写文件、跑命令的唯一的路）
 
     def eraser(self) -> Callable[[ConversationRef], Awaitable[None]]:
         return sandbox_eraser(self.sandbox)
@@ -132,8 +132,7 @@ def build_sandbox(settings: SandboxSettings, *, factory: ClientFactory | None = 
     ssh = SshPipes(backend, containers, exec_user=settings.exec_user, max_pipes=settings.ssh_max_pipes) \
         if settings.ssh_enabled else None
     environment = EnvironmentPipes(backend, containers, exec_user=settings.exec_user,
-                                   max_pipes=settings.environment_max_pipes) \
-        if settings.environment_enabled else None
+                                   max_pipes=settings.environment_max_pipes)
     return SandboxModule(sandbox=sandbox, containers=containers, sweeper=sweeper, backend=backend, egress=egress,
                          environment=environment,
                          orphan_grace_seconds=settings.orphan_grace_seconds,

@@ -150,6 +150,12 @@ async def lock_session(session: AsyncSession, conversation_id: str) -> None:
                           {"key": f"attachment:{conversation_id}"})
 
 
+def _owned_by(user_id: str, visitor: str | None) -> tuple:
+    """附件归谁：账号，加上网页嵌入公开访问的访客（共用渠道账号，见 models.py）；不是访客的只认 visitor 为空的。"""
+    return (Attachment.user_id == user_id,
+            Attachment.visitor.is_(None) if visitor is None else Attachment.visitor == visitor)
+
+
 class AttachmentService:
     def __init__(self, sessionmaker: async_sessionmaker, stores: SessionStores, sandbox: SessionSandbox,
                  settings: AttachmentSettings, parse_kind: JobKind, expire_kind: JobKind, digest_kind: JobKind, *,
@@ -178,21 +184,24 @@ class AttachmentService:
     def max_files(self) -> int:
         return self._settings.attachment_max_files_per_request
 
-    async def stage(self, workspace_id: str, user_id: str, files: Sequence[IncomingFile]) -> UploadResult:
-        """传上来先挂在这个人名下（还没有会话），要解析的马上排解析；发消息时 claim 认领进会话。"""
+    async def stage(self, workspace_id: str, user_id: str, files: Sequence[IncomingFile], *,
+                    visitor: str | None = None) -> UploadResult:
+        """传上来先挂在这个人名下（还没有会话），要解析的马上排解析；发消息时 claim 认领进会话。
+        visitor：网页嵌入公开访问的访客（共用渠道账号，归属要再加上访客，见 models.py）。"""
         items: list[AttachmentView] = []
         failures: list[FileFailure] = []
         for incoming in files:
             try:
-                items.append(view(await self._accept(workspace_id, user_id, incoming)))
+                items.append(view(await self._accept(workspace_id, user_id, incoming, visitor)))
             except AttachmentRejected as error:
                 failures.append(FileFailure(_display(incoming.filename), error.code, error.message))
         return UploadResult(items=tuple(items), failures=tuple(failures))
 
-    async def upload(self, conversation: Conversation, files: Sequence[IncomingFile]) -> UploadResult:
+    async def upload(self, conversation: Conversation, files: Sequence[IncomingFile], *,
+                     visitor: str | None = None) -> UploadResult:
         """按会话上传（接口调用方用）：暂存后马上认领进这个会话，和网页发消息时同一条路。"""
-        staged = await self.stage(conversation.workspace_id, conversation.user_id, files)
-        claimed, failures = await self._claim(conversation, [item.id for item in staged.items])
+        staged = await self.stage(conversation.workspace_id, conversation.user_id, files, visitor=visitor)
+        claimed, failures = await self._claim(conversation, [item.id for item in staged.items], visitor=visitor)
         return UploadResult(items=claimed, failures=staged.failures + failures)
 
     def _validate(self, incoming: IncomingFile) -> tuple[str, Kind, str]:
@@ -206,7 +215,8 @@ class AttachmentService:
         detected = detect(name, incoming.data)
         return name, detected.kind, detected.mime
 
-    async def _accept(self, workspace_id: str, user_id: str, incoming: IncomingFile) -> Attachment:
+    async def _accept(self, workspace_id: str, user_id: str, incoming: IncomingFile,
+                      visitor: str | None) -> Attachment:
         name, kind, mime = self._validate(incoming)
         attachment_id = f"att_{uuid.uuid4().hex}"
         try:
@@ -224,7 +234,7 @@ class AttachmentService:
                      and len(decode_text(incoming.data) or "") > self._settings.attachment_inline_chars)
         async with self._tx(workspace_id) as session:
             row = Attachment(id=attachment_id, workspace_id=workspace_id, conversation_id=None, user_id=user_id,
-                             store_scope=attachment_id, filename=name, input_name=name,
+                             visitor=visitor, store_scope=attachment_id, filename=name, input_name=name,
                              parsed_name=replace_extension(name, "md") if parsed else None, kind=kind.value, mime=mime,
                              size=len(incoming.data), digest=digest, status=STAGED,
                              parse_status="parsing" if parsed else None, created_at=datetime.now(UTC),
@@ -238,13 +248,14 @@ class AttachmentService:
                           delay=self._settings.attachment_staged_ttl_hours * 3600)
         return row
 
-    async def claim(self, conversation: Conversation, ids: Sequence[str]) -> tuple[AttachmentView, ...]:
-        """本轮消息带的附件：这个人还没发出去的认领进这个会话、放进沙箱；已在这个会话里的照用。
+    async def claim(self, conversation: Conversation, ids: Sequence[str], *,
+                    visitor: str | None = None) -> tuple[AttachmentView, ...]:
+        """本轮消息带的附件：这个人（网页嵌入的访客是这个访客）还没发出去的认领进这个会话、放进沙箱；已在这个会话里的照用。
         缺一个、放不进沙箱都整轮拒绝，免得模型以为有文件其实没有。"""
         wanted = list(dict.fromkeys(ids))
         if not wanted:
             return ()
-        views, _ = await self._claim(conversation, wanted)
+        views, _ = await self._claim(conversation, wanted, visitor=visitor)
         found = {item.id: item for item in views}
         if any(i not in found or found[i].status != "ready" for i in wanted):
             raise AttachmentRejected(*UNAVAILABLE)
@@ -264,11 +275,11 @@ class AttachmentService:
             return None
         return claimed.input_name
 
-    async def _claim(self, conversation: Conversation,
-                     ids: Sequence[str]) -> tuple[tuple[AttachmentView, ...], tuple[FileFailure, ...]]:
+    async def _claim(self, conversation: Conversation, ids: Sequence[str], *,
+                     visitor: str | None = None) -> tuple[tuple[AttachmentView, ...], tuple[FileFailure, ...]]:
         if not ids:
             return (), ()
-        claimed = await self._take(conversation, ids)
+        claimed = await self._take(conversation, ids, visitor)
         views: list[AttachmentView] = []
         failures: list[FileFailure] = []
         for item in claimed:
@@ -281,7 +292,7 @@ class AttachmentService:
                 failures.append(failure)
         return tuple(views), tuple(failures)
 
-    async def _take(self, conversation: Conversation, ids: Sequence[str]) -> list[_Claimed]:
+    async def _take(self, conversation: Conversation, ids: Sequence[str], visitor: str | None) -> list[_Claimed]:
         """在一个事务里把还没发出去的认领进来：定沙箱里的名字（和会话里已有的错开）、填上会话。行锁住，和解析任务存结果互斥。
 
         要解析的文档这时就把导读的名字也定下：多长要解析完才知道，那时（queue_digest）已经在会话里，再起名就得另外
@@ -292,7 +303,8 @@ class AttachmentService:
             rows = (await session.scalars(select(Attachment).where(Attachment.id.in_(list(ids)))
                                           .with_for_update())).all()
             mine = sorted((row for row in rows if row.conversation_id == conversation.id or (
-                row.conversation_id is None and row.status == STAGED and row.user_id == conversation.user_id)),
+                row.conversation_id is None and row.status == STAGED and row.user_id == conversation.user_id
+                and row.visitor == visitor)),
                 key=lambda row: order[row.id])
             fresh = {row.id for row in mine if row.conversation_id is None}
             if fresh:
@@ -358,20 +370,22 @@ class AttachmentService:
             return None
         return decode_text(data)
 
-    async def states(self, workspace_id: str, user_id: str, ids: Sequence[str]) -> tuple[AttachmentView, ...]:
-        """本人的这几个附件现在怎样（输入框等解析时查）；别人的、不存在的不返回。"""
+    async def states(self, workspace_id: str, user_id: str, ids: Sequence[str], *,
+                     visitor: str | None = None) -> tuple[AttachmentView, ...]:
+        """本人（网页嵌入的访客是这个访客）的这几个附件现在怎样（输入框等解析时查）；别人的、不存在的不返回。"""
         if not ids:
             return ()
         async with self._tx(workspace_id) as session:
             rows = (await session.scalars(select(Attachment).where(
-                Attachment.id.in_(list(ids)), Attachment.user_id == user_id))).all()
+                Attachment.id.in_(list(ids)), *_owned_by(user_id, visitor)))).all()
         return tuple(view(row) for row in rows)
 
-    async def discard(self, workspace_id: str, user_id: str, attachment_id: str) -> None:
+    async def discard(self, workspace_id: str, user_id: str, attachment_id: str, *,
+                      visitor: str | None = None) -> None:
         """输入框里移除了一个还没发出去的附件：取消它的任务，删行和文件。已经发出去的随会话一起删。"""
         async with self._tx(workspace_id) as session:
             row = await session.get(Attachment, attachment_id, with_for_update=True)
-            if row is None or row.user_id != user_id:
+            if row is None or row.user_id != user_id or row.visitor != visitor:
                 raise AttachmentRejected(*NOT_FOUND)
             if row.conversation_id is not None:
                 raise AttachmentRejected(*ALREADY_SENT)

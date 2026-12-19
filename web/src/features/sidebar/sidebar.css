@@ -1,0 +1,93 @@
+/*
+ * 左栏会话区（官方 WorkspaceBrowser）放进我们的侧栏：官方外壳（dsh-client-ui-sidebar 的 SidebarRoot）在根节点给行设的
+ * 几个变量这里补上（3.3 节桌面端实测值）。会话区放在外壳的共用滚动区里（layout/shell.css 的 .kw-sidebar-sessions）。
+ */
+.kw-sidebar {
+  --dsh-sidebar-inline-padding: 8px;
+  --dsh-sidebar-row-padding: 12px;
+  --dsh-sidebar-label-gap: 6px;
+  --dsh-sidebar-paint-inset: 3px;
+}
+
+/* 分页用的外层（RecentSessions 在这层接住列表的滚动）：不参与布局，官方会话区照旧是会话区的直接子项 */
+.kw-sidebar-pager {
+  display: contents;
+}
+
+/* 行尾的来源小字（企业微信、本机、创造模式）：同行里相对时间的灰 */
+.kw-session-source {
+  flex: none;
+  font-size: var(--font-text-xs-size);
+  color: var(--dsw-alias-label-tertiary);
+  margin-inline-start: 4px;
+}
+
+/*
+ * 行首的定时任务时钟与悬浮卡片里的任务（照官方 dsh-client-ui-schedule 0.2.3-alpha.4 的 SessionScheduleMark.module.css，
+ * 登记在 runtime-host/official-copies.json）：时钟占状态点那一格（16 宽），标题对得齐；卡片里用卡片自己的文字颜色
+ */
+.kw-session-schedule-mark {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 20px;
+  color: var(--dsw-alias-label-tertiary);
+}
+
+.kw-session-schedule-label {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}
+
+.kw-session-schedule-tasks {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.kw-session-schedule-task {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-width: 0;
+}
+
+.kw-session-schedule-task-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  height: 16px;
+  color: var(--dsw-alias-hovercard-label-secondary);
+}
+
+.kw-session-schedule-task-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kw-session-schedule-task-name {
+  color: var(--dsw-alias-hovercard-label-primary);
+  font-size: var(--font-text-xs-size);
+  line-height: 16px;
+  overflow-wrap: break-word;
+}
+
+.kw-session-schedule-task-timing {
+  color: var(--dsw-alias-hovercard-label-secondary);
+  font-size: var(--font-text-xs-size);
+  line-height: 16px;
+}
+
+.kw-session-schedule-omitted {
+  color: var(--dsw-alias-hovercard-label-tertiary);
+  font-size: var(--font-text-xs-size);
+  line-height: 16px;
+}

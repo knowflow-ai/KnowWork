@@ -44,7 +44,7 @@ export function ProviderDialog({
   const action = useAction(
     (input: ProviderInput) => (provider ? updateProvider(provider.id, input) : createProvider(input)),
     {
-      invalidate: [KEYS.providers],
+      invalidate: [KEYS.providers, KEYS.modelDefaults],
       success: editing ? '已保存' : '已添加厂商',
       failure: '没能保存，请检查后重试',
     },

@@ -29,19 +29,16 @@ import { ConversationView } from './ConversationView';
 import { chatReducer, initialChatState } from './events/reducer';
 import type { ChatState } from './events/types';
 import type { FirstMessage } from './hooks/useConversation';
-import type { PluginTarget } from './hooks/fileTabs';
+import type { PluginTarget } from './hooks/paneTargets';
 import { useFileLinks } from './hooks/useFileLinks';
 import { useStartDraft, useStartPlace } from './hooks/useStartPlace';
 import { useChatPresets } from './presets';
 import { SERVER_SOURCE, sourceOf, type ConversationSource } from './sources';
-import { cx } from '../../ui/cx';
 
 // 对话还在建时那条消息底下没有审批、提问、重新生成可点
 const noop = () => undefined;
 /** 没有空白对话时文件面板那套的占位编号（来源的文件也不给，什么都不列） */
 const NO_DRAFT = '';
-const idle = async () => undefined;
-const unanswered = async () => false;
 
 interface NavigationState {
   readonly firstMessage?: FirstMessage;
@@ -275,19 +272,13 @@ function NewChat() {
   // 不会被重新挂载：发送失败时它还能把文字和附件放回来
   // 外面一层左右两栏同会话页：有空白对话时右上角「文件」开文件面板，点文件在右边打开
   return (
-    <div
-      className={cx(
-        'kw-chat-split',
-        fileLinks.paneMode === 'file' && 'is-open',
-        fileLinks.paneMode === 'files' && 'is-files',
-      )}
-    >
+    <div className="kw-chat-split">
       <div className="kw-chat">
         {fileLinks.tools ? <div className="kw-chat-tools">{fileLinks.tools}</div> : null}
         <div className={pending ? 'kw-chat-starting' : 'kw-chat-welcome'}>
           {pending ? (
             <div className="kw-chat-scroll">
-              <MessageList state={pending} onDecide={idle} onAnswer={unanswered} onRegenerate={noop} />
+              <MessageList state={pending} onRegenerate={noop} />
             </div>
           ) : (
             <h1>{source.welcome ?? '有什么可以帮你？'}</h1>

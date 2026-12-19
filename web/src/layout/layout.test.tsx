@@ -4,19 +4,25 @@ import userEvent from '../test/user';
 import { jsonResponse, ME, renderWithApp, routeFetch, type RecordedCall } from '../test/render';
 import { AdminLayout } from './AdminLayout';
 import { AppLayout } from './AppLayout';
-import { flattenPages } from '../features/conversations/queries';
 import { useReplyLanguage } from '../stores/replyLanguage';
-import { useSidebar } from '../stores/sidebar';
+import { NARROW_QUERY, useSidebar } from '../stores/sidebar';
 import { useWorkspaceStore } from '../stores/workspace';
 
 afterEach(() => {
   vi.unstubAllGlobals();
   window.localStorage.clear();
   useReplyLanguage.setState({ language: 'zh' });
-  useSidebar.setState({ collapsed: false, folded: false });
+  useSidebar.setState({ collapsed: false, folded: false, narrow: false, drawerOpen: false });
 });
 
-const IDLE = { running: false, waiting: null, unread: false, failed: false } as const;
+const IDLE = {
+  running: false,
+  waiting: null,
+  unread: false,
+  failed: false,
+  pinnedAt: null,
+  archivedAt: null,
+} as const;
 const page1 = {
   items: [
     { id: 'c1', title: '季度总结', source: '', preset: '', createdAt: null, updatedAt: null, ...IDLE },
@@ -24,7 +30,6 @@ const page1 = {
   ],
   next: '2026-10-18T00:00:00+00:00',
 };
-const LAYOUT_PRESET = { key: 'kw-layout-mode', label: '测试预设' };
 const page2 = {
   items: [
     { id: 'c2', title: '', source: '', preset: '', createdAt: null, updatedAt: null, ...IDLE },
@@ -162,10 +167,10 @@ describe('AppLayout 与侧栏', () => {
     expect(screen.queryByRole('button', { name: '全部标为已读' })).toBeNull();
   });
 
-  it('侧栏可以收起成只有图标的窄栏（照 ChatGPT）：入口名字放进悬停提示，最近会话不显示；记在本浏览器里；快捷键也能切换', async () => {
+  it('侧栏可以收起成只有图标的窄栏（照 ChatGPT）：入口名字放进悬停提示，会话行不显示；记在本浏览器里；快捷键也能切换', async () => {
     api(false);
     renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
-    expect(await screen.findByRole('link', { name: /季度总结/ })).toBeInTheDocument();
+    expect(await screen.findByRole('treeitem', { name: /季度总结/ })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '收起侧栏' }));
     const nav = screen.getByRole('navigation', { name: '主导航' });
     expect(nav).toHaveClass('is-collapsed');
@@ -173,15 +178,74 @@ describe('AppLayout 与侧栏', () => {
     // 提示组件包着入口时 className 不能是函数，不然样式全丢、挤成一团
     expect(within(nav).getByRole('link', { name: '新对话' })).toHaveClass('kw-sidebar-link', 'is-active');
     expect(within(nav).queryByText('新对话')).toBeNull();
-    expect(screen.queryByRole('link', { name: /季度总结/ })).toBeNull();
+    expect(screen.queryByRole('treeitem', { name: /季度总结/ })).toBeNull();
     expect(window.localStorage.getItem('kw.sidebarCollapsed')).toBe('1');
 
     await userEvent.click(screen.getByRole('button', { name: '展开侧栏' }));
-    expect(await screen.findByRole('link', { name: /季度总结/ })).toBeInTheDocument();
-    fireEvent.keyDown(window, { key: 'S', ctrlKey: true, shiftKey: true });
+    expect(await screen.findByRole('treeitem', { name: /季度总结/ })).toBeInTheDocument();
+    // 快捷键照官方网页端：⌥⌘B（Windows 上 Ctrl+Alt+B）；原来的 ⌘⇧S 不再认
+    fireEvent.keyDown(window, { key: 'S', code: 'KeyS', ctrlKey: true, shiftKey: true });
+    expect(nav).not.toHaveClass('is-collapsed');
+    fireEvent.keyDown(window, { key: '∫', code: 'KeyB', ctrlKey: true, altKey: true });
     await waitFor(() => expect(nav).toHaveClass('is-collapsed'));
-    fireEvent.keyDown(window, { key: 's', metaKey: true, shiftKey: true });
+    fireEvent.keyDown(window, { key: '∫', code: 'KeyB', metaKey: true, altKey: true });
     await waitFor(() => expect(nav).not.toHaveClass('is-collapsed'));
+  });
+
+  it('新对话照官方：键位在入口右边（悬停、聚焦才显示），Ctrl/⌘ + Alt + N 新开对话', async () => {
+    api(false);
+    renderWithApp(<AppLayout />, { route: '/chat/c1', path: '*' });
+    const link = screen.getByRole('link', { name: /新对话/ });
+    expect(link).not.toHaveClass('is-active');
+    expect(link).toHaveAttribute('aria-keyshortcuts', 'Control+Alt+N');
+    expect(within(link).getByText('Alt')).toBeInTheDocument();
+    fireEvent.keyDown(window, { code: 'KeyN', key: 'n', ctrlKey: true, altKey: true });
+    await waitFor(() => expect(screen.getByRole('link', { name: /新对话/ })).toHaveClass('is-active'));
+  });
+
+  it('窄于 768px 时左栏是抽屉：左上角打开，Esc、点遮罩、换页面都关；快捷键开关抽屉，不改宽屏的收起选择', async () => {
+    const original = window.matchMedia;
+    window.matchMedia = ((query: string) => ({
+      ...original(query),
+      matches: query === NARROW_QUERY,
+    })) as typeof window.matchMedia;
+    try {
+      api(false);
+      const { container } = renderWithApp(<AppLayout />, { route: '/chat/c1', path: '*' });
+      const shell = container.querySelector('.kw-shell')!;
+      const nav = container.querySelector('nav.kw-sidebar')!;
+      await waitFor(() => expect(shell).toHaveClass('is-drawer'));
+      expect(shell).not.toHaveClass('is-drawer-open');
+      expect(nav).toHaveAttribute('inert');
+
+      await userEvent.click(screen.getByRole('button', { name: '打开侧栏' }));
+      expect(shell).toHaveClass('is-drawer-open');
+      expect(nav).toHaveAttribute('role', 'dialog');
+      expect(nav).toHaveAttribute('aria-modal', 'true');
+      expect(container.querySelector('main')).toHaveAttribute('inert');
+      // 抽屉里总是展开的
+      expect(nav).not.toHaveClass('is-collapsed');
+      // 打开时焦点在「新对话」上（不是带悬停提示的「收起侧栏」：提示会先吃掉一次 Esc）
+      expect(document.activeElement).toBe(within(nav as HTMLElement).getByRole('link', { name: /新对话/ }));
+      fireEvent.keyDown(document, { key: 'Escape' });
+      await waitFor(() => expect(shell).not.toHaveClass('is-drawer-open'));
+
+      await userEvent.click(screen.getByRole('button', { name: '打开侧栏' }));
+      await userEvent.click(within(nav as HTMLElement).getByRole('link', { name: '技能' }));
+      await waitFor(() => expect(shell).not.toHaveClass('is-drawer-open'));
+
+      await userEvent.click(screen.getByRole('button', { name: '打开侧栏' }));
+      fireEvent.click(container.querySelector('.kw-drawer-mask')!);
+      expect(shell).not.toHaveClass('is-drawer-open');
+
+      fireEvent.keyDown(window, { key: 'b', code: 'KeyB', ctrlKey: true, altKey: true });
+      expect(shell).toHaveClass('is-drawer-open');
+      fireEvent.keyDown(window, { key: 'b', code: 'KeyB', ctrlKey: true, altKey: true });
+      expect(shell).not.toHaveClass('is-drawer-open');
+      expect(window.localStorage.getItem('kw.sidebarCollapsed')).toBeNull();
+    } finally {
+      window.matchMedia = original;
+    }
   });
 
   it('文档并排打开时侧栏暂时收起：不改用户的选择；这时点展开只取消暂时收起', async () => {
@@ -197,36 +261,7 @@ describe('AppLayout 与侧栏', () => {
     act(() => useSidebar.getState().fold(false));
   });
 
-  it('个人助理的对话置顶：不在最近一页里也排在最上面，下面的列表不重复', async () => {
-    const assistant = {
-      id: 'im-1',
-      title: '个人助理（飞书）',
-      source: 'feishu',
-      preset: 'im-assistant',
-      createdAt: null,
-      updatedAt: null,
-    };
-    api(false, {
-      'GET /api/workspaces/default/conversations': (call: { query: URLSearchParams }) =>
-        jsonResponse(
-          call.query.get('preset') === 'im-assistant'
-            ? { items: [assistant], next: null }
-            : { items: [...page1.items, assistant], next: null },
-        ),
-    });
-    renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
-    const pinned = await screen.findByRole('link', { name: /个人助理（飞书）/ });
-    expect(pinned).toHaveAttribute('href', '/chat/im-1');
-    const links = screen
-      .getAllByRole('link')
-      .filter((link) => link.getAttribute('href')?.startsWith('/chat/'));
-    expect(links[0]).toBe(pinned);
-    expect(screen.getAllByRole('link', { name: /个人助理（飞书）/ })).toHaveLength(1);
-  });
-
-  it('显示新对话、分页的最近会话与用户；管理入口不在侧栏，在用户菜单里', async () => {
-    const { register } = await import('../slots/registry');
-    register('chat.presets', LAYOUT_PRESET);
+  it('显示新对话与用户；管理入口不在侧栏，在用户菜单里', async () => {
     api(true);
     renderWithApp(<AppLayout />, {
       route: '/chat',
@@ -234,22 +269,12 @@ describe('AppLayout 与侧栏', () => {
       extraRoutes: { '/login': <div>登录页</div>, '/admin': <div>管理后台页</div> },
     });
     expect(screen.getByRole('link', { name: /新对话/ })).toHaveAttribute('href', '/chat');
-    expect(await screen.findByRole('link', { name: /季度总结/ })).toHaveAttribute('href', '/chat/c1');
-    expect(screen.getByRole('link', { name: /未命名对话/ })).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '加载更多' }));
-    expect(await screen.findByRole('link', { name: /旧会话/ })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /我的报销额度/ })).toHaveTextContent('企业微信');
-    expect(screen.getByRole('link', { name: /旧会话/ })).not.toHaveTextContent('企业微信');
-    expect(screen.getByRole('link', { name: /做个报销登记/ })).toHaveTextContent('测试预设');
-    expect(screen.getAllByRole('link', { name: /未命名对话/ })).toHaveLength(1);
-    expect(screen.queryByRole('button', { name: '加载更多' })).not.toBeInTheDocument();
     expect(await screen.findByText('李雷')).toBeInTheDocument();
     expect(screen.queryByRole('link', { name: /^成员$/ })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '账号菜单' }));
     await userEvent.click(await screen.findByText('管理后台'));
     expect(await screen.findByText('管理后台页')).toBeInTheDocument();
   });
-
   it('管理后台：分组的管理导航、返回工作台；用户菜单里不再出现「管理后台」', async () => {
     api(true);
     renderWithApp(<AdminLayout />, { route: '/admin/members', path: '*' });
@@ -311,7 +336,7 @@ describe('AppLayout 与侧栏', () => {
   it('使用端提醒：普通成员不去取待处理，账号按钮照旧', async () => {
     const member = api(false);
     renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
-    await screen.findByRole('link', { name: /季度总结/ });
+    await screen.findByRole('treeitem', { name: /季度总结/ });
     expect(screen.getByRole('button', { name: '账号菜单' })).toBeInTheDocument();
     expect(member.find('GET', '/api/workspaces/default/skill-submissions')).toHaveLength(0);
     expect(member.find('GET', '/api/workspaces/default/plugins/uploads')).toHaveLength(0);
@@ -320,7 +345,7 @@ describe('AppLayout 与侧栏', () => {
   it('使用端的用户菜单里选回答语言，浏览器记住所选；管理后台的菜单里没有这一项', async () => {
     api(false);
     renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
-    await screen.findByRole('link', { name: /季度总结/ });
+    await screen.findByRole('treeitem', { name: /季度总结/ });
     await userEvent.click(screen.getByRole('button', { name: '账号菜单' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: /回答语言/ }));
     // 子菜单靠指针移动的方向判断要不要保持展开，jsdom 没有布局，直接点选项，不模拟指针移过去
@@ -339,16 +364,16 @@ describe('AppLayout 与侧栏', () => {
       'GET /api/workspaces/ws2/conversations': jsonResponse({ items: [], next: null }),
     });
     renderWithApp(<AppLayout />, { route: '/chat', path: '*' });
-    await screen.findByRole('link', { name: /季度总结/ });
+    await screen.findByRole('treeitem', { name: /季度总结/ });
     await userEvent.click(screen.getByRole('button', { name: '账号菜单' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: /工作空间/ }));
     fireEvent.click(await screen.findByRole('menuitemradio', { name: '财务部' }));
     await waitFor(() => expect(useWorkspaceStore.getState().id).toBe('ws2'));
     expect(window.localStorage.getItem('kw.workspace')).toBe('ws2');
-    // 分页的最近会话只取一次（置顶的个人助理对话另带 preset 取，不算在内）
+    // 分页的列表只取一次（置顶的另带 pinned 取，不算在内）
     await waitFor(() =>
       expect(
-        calls.find('GET', '/api/workspaces/ws2/conversations').filter((call) => !call.query.has('preset')),
+        calls.find('GET', '/api/workspaces/ws2/conversations').filter((call) => !call.query.has('pinned')),
       ).toHaveLength(1),
     );
   });
@@ -380,7 +405,7 @@ describe('AppLayout 与侧栏', () => {
   it('普通成员看不到管理菜单；退出登录回到登录页', async () => {
     const calls = api(false);
     renderWithApp(<AppLayout />, { route: '/chat', path: '*', extraRoutes: { '/login': <div>登录页</div> } });
-    await screen.findByRole('link', { name: /季度总结/ });
+    await screen.findByRole('treeitem', { name: /季度总结/ });
     await waitFor(() => expect(calls.find('GET', '/api/workspaces/default/me/check')).toHaveLength(1));
     await userEvent.click(screen.getByRole('button', { name: '账号菜单' }));
     expect(await screen.findByText('个人设置')).toBeInTheDocument();
@@ -388,56 +413,6 @@ describe('AppLayout 与侧栏', () => {
     await userEvent.click(await screen.findByText('退出登录'));
     expect(await screen.findByText('登录页')).toBeInTheDocument();
     expect(calls.find('POST', '/api/auth/logout')).toHaveLength(1);
-  });
-
-  it('没有会话时显示提示；列表失败时说明', async () => {
-    routeFetch({
-      'GET /api/workspaces/default/conversations': jsonResponse({ items: [], next: null }),
-      'GET /api/auth/me': jsonResponse(ME),
-      'GET /api/workspaces/default/me/check': jsonResponse({ allowed: false }),
-    });
-    renderWithApp(<AppLayout />);
-    expect(await screen.findByText('还没有会话')).toBeInTheDocument();
-  });
-
-  it('会话可以改名与删除（删除需确认，删掉当前会话回到新对话）', async () => {
-    const calls = api(false, {
-      'PATCH /api/workspaces/default/conversations/*': jsonResponse({
-        id: 'c1',
-        title: '年度总结',
-        createdAt: null,
-        updatedAt: null,
-      }),
-      'DELETE /api/workspaces/default/conversations/*': new Response(null, { status: 204 }),
-    });
-    renderWithApp(<AppLayout />, { route: '/chat/c1', path: '*' });
-    await userEvent.click(await screen.findByRole('button', { name: '更多操作：季度总结' }));
-    await userEvent.click(await screen.findByText('重命名'));
-    const dialog = await screen.findByRole('dialog');
-    const input = within(dialog).getByRole('textbox');
-    await userEvent.clear(input);
-    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
-    expect(await within(dialog).findByText('请输入名称')).toBeInTheDocument();
-    await userEvent.type(input, '年度总结');
-    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
-    await waitFor(() =>
-      expect(calls.find('PATCH', '/api/workspaces/default/conversations/c1')[0]?.body).toEqual({
-        title: '年度总结',
-      }),
-    );
-
-    await userEvent.click(screen.getByRole('button', { name: '更多操作：季度总结' }));
-    await userEvent.click(await screen.findByText('删除'));
-    const confirmDialog = await screen.findByRole('dialog', { name: '删除对话「季度总结」？' });
-    await userEvent.click(within(confirmDialog).getByRole('button', { name: '删除' }));
-    await waitFor(() =>
-      expect(calls.find('DELETE', '/api/workspaces/default/conversations/c1')).toHaveLength(1),
-    );
-  });
-
-  it('flattenPages 去重并容忍空值', () => {
-    expect(flattenPages(undefined)).toEqual([]);
-    expect(flattenPages([page1, page2]).map((c) => c.id)).toEqual(['c1', 'c2', 'c3', 'c4', 'c5']);
   });
 });
 

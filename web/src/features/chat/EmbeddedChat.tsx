@@ -4,6 +4,7 @@
  * 已有会话时传 conversationId 接着聊。外层给了会话预设（preset）就在建会话时带上：建对话时定、之后不改，只给某类对话的
  * 工具跟着它走（例如扩展页面右栏那种对话专用的）。还没开始时可以摆几句现成的问题（starters，点了就照这句发出去）和外层给的一块内容
  * （extra，例如不走对话的后台任务按钮）。
+ * chooseModel 时输入框里有对话模型下拉（同聊天页）：开始前选的记在新对话上、第一句就用它，开始后按这段对话记。
  */
 import { useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
@@ -38,6 +39,8 @@ interface Props {
   readonly onCreated?: (conversationId: string) => Promise<void>;
   /** 每轮跑完时调（见 ConversationView） */
   readonly onTurnEnd?: () => void;
+  /** 输入框里给对话模型下拉（同聊天页，例如建模问答）；不给时用默认模型 */
+  readonly chooseModel?: boolean;
   /**
    * 页面上正在看的东西（例如指标页树里选中的字段）：输入框上方一个小标签写 label，可以点掉；下一条消息开头带上 text，
    * 这条消息里看得见。同一个 key 只附一次，换了 key 再附。
@@ -68,6 +71,7 @@ export function EmbeddedChat({
   extra,
   onCreated,
   onTurnEnd,
+  chooseModel = false,
   context,
 }: Props) {
   const client = useQueryClient();
@@ -109,6 +113,8 @@ export function EmbeddedChat({
         onTurnEnd={onTurnEnd}
         above={above}
         decorate={decorate}
+        chooseModel={chooseModel}
+        compact
       />
     );
   }
@@ -166,6 +172,7 @@ export function EmbeddedChat({
           answerMode={answerMode}
           placeholder={placeholder}
           footnote={footnote}
+          chooseModel={chooseModel}
           onSend={(text, _mode, attachments, mentions) => start(text, attachments, mentions)}
         />
       </div>

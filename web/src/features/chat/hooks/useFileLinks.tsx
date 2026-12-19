@@ -1,44 +1,33 @@
 /**
- * 回答里的文件链接点开以后（照 DSH 官方桌面版）：右侧预览这个文件，顶部是来源给得出的操作（FileActions）。
- * 文件在哪、怎么读、怎么转 PDF、怎么打开由对话的来源给（sources.ts 的 ConversationFiles），预览用共用的文件预览抽屉。
- * 来源列得出工作文件夹（本机对话）时还有文件面板（照官方的工作区文件，files/）：对话栏右上角「文件」或 ⌘P 打开，
- * 右边一栏是目录树；从里面点开的文件、面板开着时回答里点开的文件，都在右边这栏打开（能编辑的是编辑器，别的是预览），
- * 旁边可以留着目录树。
- * 右边这栏可以开好几个文件，一个一个标签排在上沿（照官方右侧栏的标签条）：已经有标签时，再点开的文件都进这栏（收起着就展开）；
- * 没有标签时，能编辑的、或文件面板开着时点开的进这栏，别的照旧开抽屉。标签按对话记着（fileTabs.ts）：标签条右端可以收起这栏、
- * 标签留着，收起后对话头上有展开按钮；切到别的对话再回来、刷新页面都还在；关掉最后一个标签才清空、这栏收起。
- * 插件界面也在这栏里开标签（features/plugin-ui）：入口在对话头上（这栏展开时在标签条右端），窗口窄了同文件一样改用抽屉。
+ * 回答里的文件链接点开以后（照 DSH 官方）：在右侧工作区（features/workspace-pane，官方停靠面板）开一个文件标签，
+ * 能编辑的是编辑器，别的是预览；同一个文件再点就聚焦已有的标签。文件在哪、怎么读、怎么转 PDF、怎么打开由对话的来源给
+ * （sources.ts 的 ConversationFiles）。来源列得出工作目录时还有文件页（官方文件页，对话头上「文件」，网页 ⌘⌥P、桌面端 ⌘P）。
+ * 插件界面、扩展登记的视图也在右侧工作区开标签。标签、分栏、浮窗、全屏、收起都由官方停靠面板管、按对话记在浏览器里；
+ * 窄于 768px 时官方自动全屏。收起后对话头上有官方的展开按钮。
  */
-import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
-import { FileEditPane, FilePreview, type PaneItem, type PreviewFile } from '../../preview/FilePreview';
+import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
+import { ViewTabBody, type PreviewFile } from '../../preview/FilePreview';
+import { FileTab } from '../../workspace-pane/FileTab';
 import { isEditableFormat } from '../../preview/previewKind';
-import { useSidebar } from '../../../stores/sidebar';
-import { useMediaQuery } from '../../../ui/useMediaQuery';
 import type { AttachmentSource, ConversationFiles } from '../sources';
 import { readableError } from '../../../api/http';
 import { toast } from '../../../ui/toastStore';
 import type { FileOpener } from '../components/fileLinkContext';
 import { fileNameOf, type FileTarget } from '../components/fileLinks';
 import { FileActions } from '../components/FileActions';
-import { PaneToggleButton } from '../components/PaneToggleButton';
 import { editRequestText, useComposerInbox } from '../editRequest';
-import { useQueryClient } from '@tanstack/react-query';
-import { Sheet } from '../../../ui/Sheet';
-import { filesKey } from '../files/useDirectory';
-import { FilesButton, FilesPane, ReloadButton } from '../files/FilesPane';
-import { workspacePathOf } from '../files/treePaths';
-import { useFilesPanel, useFilesShortcut } from '../files/useFilesPanel';
-import type { DirectoryListing } from '../sources';
 import { slotItems } from '../../../slots/registry';
+import { ExpandPaneButton } from '../../workspace-pane/ExpandPaneButton';
+import { FilesButton } from '../../workspace-pane/FilesButton';
+import { openFileIn, openPluginIn, openViewIn } from '../../workspace-pane/pane';
+import { bindWorkspaceFiles, displayPathOf } from '../../workspace-pane/workspaceFiles';
 import {
-  isExtensionTarget,
-  isFileTarget,
-  tabIdOf,
-  useFileTabs,
-  type ExtensionTarget,
-  type PaneTarget,
-  type PluginTarget,
-} from './fileTabs';
+  PaneContentProvider,
+  WorkspacePane,
+  type PaneContent,
+  type PanePresentation,
+} from '../../workspace-pane/WorkspacePane';
+import { isExtensionTarget, type ExtensionTarget, type PluginTarget } from './paneTargets';
 
 /** 右边这栏里的插件界面（features/plugin-ui 给）：标签的样子与内容 */
 export interface PaneViews {
@@ -54,18 +43,15 @@ export interface PaneViews {
 }
 
 /**
- * 窗口至少这么宽才把编辑区并排放在对话右边：侧栏收起成图标栏后，对话栏至少 320，编辑器要 860 左右工具栏才放得下
- * （窄了 GenOffice 的工具栏右边被截掉）
- */
-const SIDE_BY_SIDE = '(min-width: 1240px)';
-
-/** 只有目录树（没开文件）时，窗口至少这么宽就放在对话右边一栏（320 宽），窄了用抽屉 */
-const FILES_BESIDE = '(min-width: 960px)';
-
-/**
- * 这段对话里的文件：opener 交给回答正文与交付卡片（FileLinks），preview（抽屉）摆在页面里，pane（并排的编辑区）摆在对话右边。
+ * 这段对话里的文件：opener 交给回答正文与交付卡片（FileLinks），pane（右侧工作区）摆在对话右边，tools 放对话头上。
  * files 不给（还不知道在哪执行、别的电脑上看本机会话）时 opener 也不给，文件链接、卡片只显示文字。
  */
+/** 绝对路径（POSIX 的 /…、Windows 的盘符） */
+const ABSOLUTE = /^(\/|[A-Za-z]:[\\/])/;
+
+/** 相对路径所在的那一层（根是空串，同 list 的 path） */
+const folderOfPath = (path: string) => (path.includes('/') ? path.slice(0, path.lastIndexOf('/')) : '');
+
 export function useFileLinks(
   conversationId: string,
   files: ConversationFiles | undefined,
@@ -74,28 +60,24 @@ export function useFileLinks(
   readonly opener?: FileOpener;
   readonly preview: ReactNode;
   readonly pane: ReactNode;
-  /** 右边那栏放的是什么：文件（对话栏收窄）、只有目录树（对话栏不收窄）、没有 */
-  readonly paneMode: 'file' | 'files' | null;
-  /** 对话栏右上角的按钮（文件面板）；来源列不出工作文件夹时没有 */
+  /** 右侧工作区展开着、推挤对话栏（不是全屏）时让出的宽度；收起、全屏时为 0 */
+  readonly paneWidth: number;
+  /** 对话头上的按钮（文件页、收起后的展开按钮） */
   readonly tools: ReactNode;
-  /** 打开一个插件界面（宽屏在右侧标签，窄屏在抽屉）：回答下方的「打开」、输入框「+」里的插件用；没给 views 时没有 */
+  /** 打开一个插件界面（在右侧工作区开标签）：回答下方的「打开」、输入框「+」里的插件用；没给 views 时没有 */
   readonly openPlugin?: (target: PluginTarget) => void;
 } {
-  // 右边那栏的标签（按对话记着，fileTabs.ts），和没有标签时盖在对话上的抽屉里的那一个
-  const fileTabs = useFileTabs(conversationId);
-  const { tabs } = fileTabs;
-  const [sheet, setSheet] = useState<PaneTarget>();
   const offer = useComposerInbox((state) => state.offer);
-  const closeSheet = useCallback(() => setSheet(undefined), []);
   const fileOf = useCallback(
     (target: FileTarget): PreviewFile | undefined => {
       if (files === undefined) return undefined;
       const { path } = target;
-      const { pdf, save, open, edit, editorChanges, discardEdits, saved } = files;
+      const { pdf, save, open, edit, editorChanges, discardEdits, saved, stat, watch } = files;
       return {
         name: fileNameOf(path),
         id: `${conversationId}\n${path}`,
-        location: path,
+        // 标签头上显示工作文件夹里的完整写法（云端对话是 /workspace/…，同文件页），不显示宿主的内部路径
+        location: displayPathOf(conversationId, path),
         read: () => files.read(conversationId, path),
         ...(pdf ? { pdf: () => pdf(conversationId, path) } : {}),
         ...(edit
@@ -116,6 +98,15 @@ export function useFileLinks(
             }
           : {}),
         ...(discardEdits ? { discardEdits: () => discardEdits(conversationId, path) } : {}),
+        // 标签开着时跟着文件变：跟它所在的那一层，版本号变了才重新读（工作文件夹外的绝对路径跟不了）
+        ...(stat && watch && !ABSOLUTE.test(path)
+          ? {
+              freshness: {
+                version: () => stat(conversationId, path),
+                watch: (listener: () => void) => watch(conversationId, folderOfPath(path), listener),
+              },
+            }
+          : {}),
         ...(saved ? { saved: () => saved(conversationId, path) } : {}),
         // 执行环境里的文件可能刚被智能体或用户改过：每次打开重新读
         mutable: true,
@@ -133,28 +124,13 @@ export function useFileLinks(
     },
     [conversationId, files, offer],
   );
-  // 能编辑的文件、文件面板开着时的任何文件并排打开在对话右边（照 ChatGPT Canvas），侧栏暂时收起给两栏腾地方；
-  // 窗口太窄放不下两栏时照旧用抽屉
-  const browsable = files?.list !== undefined ? { ...files, list: files.list } : undefined;
-  const panel = useFilesPanel(browsable !== undefined);
-  const wide = useMediaQuery(SIDE_BY_SIDE);
-  const roomy = useMediaQuery(FILES_BESIDE);
-  const editable = files?.edit !== undefined;
-  const panelOpen = panel.open;
-  const hasTabs = tabs.items.length > 0;
-  const openTab = fileTabs.open;
-  const open = useCallback(
-    (target: FileTarget) => {
-      // 有标签（展开着、收起着都算）就都进标签、展开这栏；没有时能编辑的、文件面板开着时点开的进它，别的开抽屉
-      if (wide && (hasTabs || panelOpen || (editable && isEditableFormat(target.path)))) {
-        setSheet(undefined);
-        openTab(target);
-      } else {
-        setSheet(target);
-      }
-    },
-    [wide, hasTabs, panelOpen, editable, openTab],
+  const browsable = files?.list !== undefined;
+  // 文件页（官方）、文件标签的地址按这段对话的来源取数据与工作文件夹；在官方组件的 effect 之前登记好
+  useLayoutEffect(
+    () => (files === undefined ? undefined : bindWorkspaceFiles(conversationId, files)),
+    [conversationId, files],
   );
+  const open = useCallback((target: FileTarget) => openFileIn(conversationId, target.path), [conversationId]);
   const opener = useMemo<FileOpener | undefined>(() => {
     if (files === undefined) return undefined;
     const { save, edit, workingCopy } = files;
@@ -190,158 +166,68 @@ export function useFileLinks(
         : {}),
     };
   }, [conversationId, files, open]);
-  // 不是文件的标签：插件界面（插件停用了、界面没了的不显示）、扩展登记的视图（扩展卸了的不显示）；标签留在记录里，回来了照旧
-  const partsOf = useCallback(
-    (target: PluginTarget | ExtensionTarget) => {
-      if (!isExtensionTarget(target)) return views?.view(target);
-      const pane = slotItems('chat.pane').find((item) => item.key === target.pane);
-      if (pane === undefined) return undefined;
-      const { Icon, Component, Actions } = pane;
-      return {
-        name: target.title,
-        icon: <Icon />,
-        content: <Component conversationId={conversationId} id={target.id} />,
-        ...(Actions ? { actions: <Actions conversationId={conversationId} id={target.id} /> } : {}),
-      };
-    },
-    [views, conversationId],
-  );
-  const viewOf = useCallback(
-    (target: PluginTarget | ExtensionTarget): PaneItem | undefined => {
-      const parts = partsOf(target);
-      return parts ? { kind: 'view', id: `${conversationId}\n${tabIdOf(target)}`, ...parts } : undefined;
-    },
-    [partsOf, conversationId],
-  );
-  const itemOf = useCallback(
-    (target: PaneTarget): PaneItem | undefined => (isFileTarget(target) ? fileOf(target) : viewOf(target)),
-    [viewOf, fileOf],
-  );
-  const tabFiles = useMemo(
-    () => tabs.items.map(itemOf).filter((item): item is PaneItem => item !== undefined),
-    [tabs.items, itemOf],
-  );
-  const activeTab = tabs.items.find((item) => tabIdOf(item) === tabs.activeId);
-  const side = wide && tabFiles.length > 0 && tabs.expanded;
-  // 窗口窄到放不下两栏时，展开着的那栏的当前文件改到抽屉里看；关掉抽屉就是收起那一栏（标签留着）
-  const drawerTarget = side ? undefined : (sheet ?? (tabs.expanded ? activeTab : undefined));
-  const drawerFile = useMemo(
-    () => (drawerTarget !== undefined && isFileTarget(drawerTarget) ? fileOf(drawerTarget) : undefined),
-    [drawerTarget, fileOf],
-  );
-  const drawerView =
-    drawerTarget !== undefined && !isFileTarget(drawerTarget) ? partsOf(drawerTarget) : undefined;
-  const { collapse, expand, select: selectTab, close: closeTabs } = fileTabs;
-  const closeDrawer = useCallback(() => {
-    if (sheet !== undefined) closeSheet();
-    else collapse();
-  }, [sheet, closeSheet, collapse]);
-  const fold = useSidebar((state) => state.fold);
-  useEffect(() => {
-    if (!side) return;
-    fold(true);
-    return () => fold(false);
-  }, [side, fold]);
-  const client = useQueryClient();
-  const root = client.getQueryData<DirectoryListing>(filesKey(conversationId, ''))?.root ?? null;
-  const shown = side ? activeTab : drawerTarget;
-  const current = shown && isFileTarget(shown) ? (workspacePathOf(shown.path, root) ?? undefined) : undefined;
-  const { reveal } = panel;
-  useEffect(() => {
-    if (panel.open) reveal(current);
-  }, [panel.open, current, reveal]);
-  const toggle = useCallback(() => panel.toggle(side), [panel, side]);
-  // 插件界面、扩展的视图：窗口放得下两栏就进标签，放不下开抽屉（同文件）
+  // 插件界面、扩展的视图：在右侧工作区开标签（同文件）
   const openView = useCallback(
-    (target: PluginTarget | ExtensionTarget) => {
-      if (wide) {
-        setSheet(undefined);
-        openTab(target);
-      } else {
-        setSheet(target);
-      }
-    },
-    [wide, openTab],
+    (target: PluginTarget | ExtensionTarget) =>
+      isExtensionTarget(target)
+        ? openViewIn(conversationId, target.pane, target.id, target.title)
+        : openPluginIn(conversationId, target.plugin, target.ui, views?.view(target)?.name ?? ''),
+    [conversationId, views],
   );
-  // 交给回答与扩展组件的打开器带上打开扩展视图（openView 在上面打开器之后才定义，这里合进去）
   const openerWithPanes = useMemo<FileOpener | undefined>(
     () => (opener ? { ...opener, openPane: openView } : undefined),
     [opener, openView],
   );
-  useFilesShortcut(browsable !== undefined, toggle);
-  const tree = browsable
-    ? {
-        conversationId,
-        files: browsable,
-        expanded: panel.expanded,
-        onToggle: panel.toggleFolder,
-        onOpen: (path: string) => open({ path }),
-        onClose: panel.close,
-        current,
-      }
-    : undefined;
-  // 有标签就一直挂着编辑区（收起时 hidden），切回来、展开回来编辑器不用重开
-  const editPane =
-    wide && tabs.activeId !== undefined && tabFiles.length > 0 ? (
-      <FileEditPane
-        files={tabFiles}
-        activeId={`${conversationId}\n${tabs.activeId}`}
-        hidden={!side}
-        onSelect={(id) => selectTab(id.slice(conversationId.length + 1))}
-        onClose={(ids) => closeTabs(ids.map((id) => id.slice(conversationId.length + 1)))}
-        tools={
-          <>
-            {tree ? <FilesButton pressed={panel.open && panel.beside} onClick={toggle} /> : null}
-            <PaneToggleButton expanded count={tabs.items.length} onClick={collapse} />
-          </>
-        }
-        aside={tree && panel.open && panel.beside ? <FilesPane {...tree} bare /> : undefined}
-      />
-    ) : null;
-  const filesPane = !side && tree && panel.open && roomy ? <FilesPane {...tree} /> : null;
-  const pane =
-    editPane || filesPane ? (
-      <>
-        {editPane}
-        {filesPane}
-      </>
-    ) : null;
-  const preview =
-    drawerFile !== undefined ? (
-      <FilePreview file={drawerFile} onClose={closeDrawer} />
-    ) : drawerView !== undefined ? (
-      <Sheet title={drawerView.name} onClose={closeDrawer} flush extra={drawerView.actions}>
-        {drawerView.content}
-      </Sheet>
-    ) : tree && panel.open && !roomy ? (
-      <Sheet
-        title="文件"
-        width={360}
-        extra={
-          <ReloadButton
-            onClick={() => void client.invalidateQueries({ queryKey: filesKey(conversationId) })}
+  const content = useMemo<PaneContent>(
+    () => ({
+      fileBody: (path, useTabInfo) => {
+        const file = fileOf({ path });
+        // 按文件换实例：在目录树上点别的文件就在这个标签里换过去，看法、换行随之复位
+        return file ? (
+          <FileTab key={file.id} conversationId={conversationId} file={file} useTabInfo={useTabInfo} />
+        ) : null;
+      },
+      pluginBody: (plugin, ui) => {
+        const parts = views?.view({ plugin, ui });
+        return parts ? (
+          <ViewTabBody name={parts.name} content={parts.content} actions={parts.actions} />
+        ) : null;
+      },
+      viewBody: (pane, id, title) => {
+        const item = slotItems('chat.pane').find((candidate) => candidate.key === pane);
+        if (item === undefined) return null;
+        const { Component, Actions } = item;
+        return (
+          <ViewTabBody
+            name={title}
+            content={<Component conversationId={conversationId} id={id} />}
+            actions={Actions ? <Actions conversationId={conversationId} id={id} /> : undefined}
           />
-        }
-        onClose={panel.close}
-      >
-        <FilesPane {...tree} bare />
-      </Sheet>
-    ) : null;
-  // 收起着、还有标签：对话头上给展开按钮（照官方：右侧栏收起后会话头角上的展开按钮）
-  const reopen = hasTabs && !side && drawerTarget === undefined;
-  const headerTools =
-    (tree && !side) || reopen ? (
-      <>
-        {tree && !side ? <FilesButton pressed={panel.open} onClick={toggle} /> : null}
-        {reopen ? <PaneToggleButton expanded={false} count={tabs.items.length} onClick={expand} /> : null}
-      </>
-    ) : null;
+        );
+      },
+      pluginTitle: (plugin, ui) => views?.view({ plugin, ui })?.name,
+    }),
+    [fileOf, views, conversationId],
+  );
+  const [presentation, setPresentation] = useState<PanePresentation>({ track: 0, fullscreen: false });
+  const hasPane = files !== undefined || views !== undefined;
+  const pane = hasPane ? (
+    <PaneContentProvider value={content}>
+      <WorkspacePane conversationId={conversationId} hasFiles={browsable} onPresentation={setPresentation} />
+    </PaneContentProvider>
+  ) : null;
+  const tools = hasPane ? (
+    <>
+      {browsable ? <FilesButton conversationId={conversationId} /> : null}
+      <ExpandPaneButton conversationId={conversationId} />
+    </>
+  ) : null;
   return {
     opener: openerWithPanes,
-    preview,
+    preview: null,
     pane,
-    paneMode: side ? 'file' : filesPane ? 'files' : null,
-    tools: headerTools,
+    paneWidth: presentation.track,
+    tools,
     ...(views ? { openPlugin: openView } : {}),
   };
 }

@@ -54,7 +54,10 @@ function cssFiles(dir: string): string[] {
   return readdirSync(dir).flatMap((name) => {
     const path = join(dir, name);
     if (statSync(path).isDirectory()) return name === 'node_modules' ? [] : cssFiles(path);
-    return name.endsWith('.css') && name !== 'tokens.css' ? [path] : [];
+    // tokens.css 放写死的取值；official/theme.css 是从 DSH 官方主题生成的变量表（scripts/gen-official-theme.mjs），原样带官方的取值
+    return name.endsWith('.css') && name !== 'tokens.css' && !path.endsWith(join('official', 'theme.css'))
+      ? [path]
+      : [];
   });
 }
 

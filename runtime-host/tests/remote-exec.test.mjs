@@ -1,6 +1,7 @@
 /**
- * 远程执行世界：官方 bash、文件工具、present 经宿主的远程 ctx.subprocess / ctx.fs 落到业务服务的沙箱接口，
- * 宿主机上不跑命令、不碰文件。会话工作目录是 /sessions/<会话 id>，路径与令牌都按会话认。
+ * 远程执行世界：官方 bash、文件工具、present 经宿主的远程 ctx.subprocess / ctx.fs，再经这段对话的执行环境连进会话沙箱里的
+ * 官方守护进程（测试里守护进程在本机临时目录起，扮演容器的 /workspace），宿主自己不跑命令、不碰文件。
+ * 会话工作目录是 /sessions/<会话 id>，路径与令牌都按会话认；第一次文件操作或命令时才连管道（业务服务这时才建容器）。
  */
 
 import { test } from 'node:test'
@@ -14,6 +15,8 @@ import { startSandboxStub } from './support/sandbox-stub.mjs'
 import { publishedSkill, startSkillsStub } from './support/skills-stub.mjs'
 
 const TOKEN = 'remote-exec-token-'.padEnd(40, 'r')
+const toolResults = chat => chat().at(-1).body.messages.filter(m => m.role === 'tool').map(m => String(m.content))
+const pipes = (sandbox, session) => sandbox.requests.filter(r => r.operation === 'environment' && r.session === session)
 
 // 生产配置不开 apply_patch，它的测试叠加这份配置打开
 const APPLY_PATCH = join(import.meta.dirname, 'overlays', 'apply-patch.yml')
@@ -34,9 +37,9 @@ async function startRemoteHost(script, options = {}) {
   return { host, sandbox, chat, stop: async () => { await host.stop(); await gateway.close(); await tools.close(); await sandbox.close() } }
 }
 
-test('官方 bash 写文件、read 读回、present 交付，全部经沙箱接口落到会话工作目录', async () => {
+test('官方 bash 写文件、read 读回、present 交付，全部经守护进程落到会话工作目录', async () => {
   const env = await startRemoteHost([
-    { tool: 'bash', args: { command: 'echo "第一行" > report.txt && pwd', description: '写报告' } },
+    { tool: 'bash', args: { command: 'echo "第一行" > report.txt && echo "HOME=${DSH_HOME:-none}"', description: '写报告' } },
     { tool: 'read', args: { file_path: 'report.txt' } },
     { tool: 'present', args: { files: [{ path: 'report.txt', description: '报告' }] } },
     { text: '完成' },
@@ -46,18 +49,13 @@ test('官方 bash 写文件、read 读回、present 交付，全部经沙箱接�
     await env.host.call('POST', '/v1/sessions/re-1/messages', { text: '写个报告' })
     await collectEvents(env.host, 're-1', isTurnEnd)
 
-    const exec = env.sandbox.requests.find(r => r.operation === 'exec')
-    assert.ok(exec, 'bash 没有走沙箱接口')
-    assert.deepEqual(exec.body.argv.slice(0, 2), ['bash', '-c'])
-    assert.equal(exec.body.cwd, '', '发给业务服务的是工作区路径（根是空串），不是宿主路径')
-    assert.equal(exec.body.env.DSH_HOME, undefined, '宿主机路径被带进了容器')
-    assert.ok(existsSync(join(env.sandbox.workspaceOf('re-1'), 'report.txt')), '文件没写进会话工作目录')
-    assert.equal(readFileSync(join(env.sandbox.workspaceOf('re-1'), 'report.txt'), 'utf8'), '第一行\n')
-
-    const results = env.chat().at(-1).body.messages.filter(m => m.role === 'tool').map(m => String(m.content))
+    assert.equal(readFileSync(join(env.sandbox.workspaceOf('re-1'), 'report.txt'), 'utf8'), '第一行\n', '文件没写进会话工作目录')
+    const results = toolResults(env.chat)
+    assert.ok(results[0].includes('HOME=none'), `宿主机路径被带进了容器：${results[0]}`)
     assert.ok(results.some(text => text.includes('第一行')), `read 没读回内容：${results.join(' | ')}`)
     assert.ok(results.some(text => text.includes('Presented /sessions/re-1/report.txt')), `present 没交付：${results.join(' | ')}`)
-    assert.ok(env.sandbox.requests.some(r => r.operation === 'read'), 'read 没走沙箱接口')
+    assert.equal(pipes(env.sandbox, 're-1').length, 1, '整段对话只开一次守护进程管道')
+    assert.deepEqual(env.sandbox.requests.filter(r => r.operation !== 'environment'), [], '不再有按操作的沙箱接口')
   } finally {
     await env.stop()
   }
@@ -98,18 +96,21 @@ test('会话工作目录之外的路径一律拒绝，不回落到宿主机文�
   }
 })
 
-test('加载过技能以后，执行命令时报上这个会话加载过的技能（业务服务据此加上它的环境变量，宿主不经手值）', async () => {
+test('加载了带凭据的技能：重连守护进程管道并报上加载过的技能，业务服务据此把凭据放进守护进程的环境变量，宿主不经手值', async () => {
   const skillsToken = 'remote-skill-token-'.padEnd(40, 's')
-  const report = publishedSkill('report-sync', { body: '运行 sync.sh，它读 REPORT_API_KEY' })
+  const base = publishedSkill('report-sync', { body: '运行 sync.sh，它读 REPORT_API_KEY' })
+  const report = { ...base, entry: { ...base.entry, envFallback: true } }
   const skills = await startSkillsStub({ skillsByToken: { [skillsToken]: [report] } })
   const gateway = await startOpenAiStub({ script: [
-    { tool: 'bash', args: { command: 'echo before', description: '加载前' } },
+    { tool: 'bash', args: { command: 'echo "before=${REPORT_API_KEY:-}"', description: '加载前' } },
     { tool: 'skill', args: { name: 'report-sync' } },
-    { tool: 'bash', args: { command: 'echo after', description: '加载后' } },
+    { tool: 'bash', args: { command: 'echo "after=${REPORT_API_KEY:-}"', description: '加载后' } },
     { text: '完成' },
   ] })
   const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [] } })
-  const sandbox = await startSandboxStub({ sessionsByToken: { [TOKEN]: 're-env' } })
+  const sandbox = await startSandboxStub({ sessionsByToken: { [TOKEN]: 're-env' }, environment: {
+    env: (_session, loaded) => (loaded.includes('report-sync') ? { REPORT_API_KEY: 'k-123' } : {}),
+  } })
   const host = await startHost({ sequence: ['success'] }, {
     KNOWWORK_MODEL_PROVIDER: 'knowwork-gateway',
     KNOWWORK_MODEL: 'kw-chat',
@@ -123,11 +124,12 @@ test('加载过技能以后，执行命令时报上这个会话加载过的技�
     await host.call('POST', '/v1/sessions', { sessionId: 're-env', tools: { token: TOKEN }, skills: { token: skillsToken } })
     await host.call('POST', '/v1/sessions/re-env/messages', { text: '同步报表' })
     await collectEvents(host, 're-env', isTurnEnd)
-    const execs = sandbox.requests.filter(r => r.operation === 'exec')
-    assert.equal(execs.length, 2)
-    assert.equal(execs[0].body.skills, undefined, '还没加载技能就报了技能')
-    assert.deepEqual(execs[1].body.skills, ['report-sync'])
-    assert.ok(!JSON.stringify(execs[1].body).includes('REPORT_API_KEY='), '宿主不该经手环境变量的值')
+    const opened = pipes(sandbox, 're-env')
+    assert.deepEqual(opened.map(r => r.body.skills), [[], ['report-sync']], '加载后重连并报上加载过的技能')
+    const results = gateway.requests.filter(r => r.path.endsWith('/chat/completions')).at(-1).body.messages
+      .filter(m => m.role === 'tool').map(m => String(m.content))
+    assert.ok(results[0].includes('before=') && !results[0].includes('k-123'), results[0])
+    assert.ok(results[2].includes('after=k-123'), `加载后命令拿不到凭据：${results[2]}`)
   } finally {
     await host.stop(); await gateway.close(); await tools.close(); await sandbox.close(); await skills.close()
   }
@@ -245,26 +247,32 @@ test('官方 apply_patch（生产不开，这里叠加配置打开）一次改�
     assert.ok(!existsSync(join(root, 'old.txt')), '删除没落到容器')
     assert.ok(!existsSync(join(root, 'keep.txt')), '移动后源文件还在')
     assert.equal(readFileSync(join(root, 'moved/keep.txt'), 'utf8'), '保留\n补一行\n')
-    assert.ok(env.sandbox.requests.some(r => r.operation === 'delete'), '删除没走沙箱接口')
   } finally {
     await env.stop()
   }
 })
 
-test('读文件、编辑文件的来回次数：读是官方 stat 加一次 read，编辑是一次 read 加一次 write（版本取自读回来的 stat）', async () => {
+test('只问答不连守护进程管道（不起容器）；bash 写的文件先读再改不报「没读过」，生产配置改文件给 edit、不给 apply_patch', async () => {
   const env = await startRemoteHost([
+    { text: '你好' },
     { tool: 'bash', args: { command: 'echo 一行 > note.txt', description: '写' } },
     { tool: 'read', args: { file_path: 'note.txt' } },
-    { tool: 'edit', args: { file_path: 'note.txt', old_string: '一行', new_string: '两行' } },
+    { tool: 'edit', args: { file_path: '/workspace/note.txt', old_string: '一行', new_string: '两行' } },
     { text: '完成' },
   ])
   try {
     await env.host.call('POST', '/v1/sessions', { sessionId: 're-1', tools: { token: TOKEN } })
+    let positions = (await (async () => {
+      await env.host.call('POST', '/v1/sessions/re-1/messages', { text: '你好' })
+      return collectEvents(env.host, 're-1', isTurnEnd)
+    })()).positions
+    assert.equal(pipes(env.sandbox, 're-1').length, 0, '只问答连了守护进程管道（会起容器）')
     await env.host.call('POST', '/v1/sessions/re-1/messages', { text: '读了再改' })
-    await collectEvents(env.host, 're-1', isTurnEnd)
-    const ops = env.sandbox.requests.filter(r => r.body.path?.endsWith('note.txt')).map(r => r.operation)
-    assert.deepEqual(ops, ['stat', 'read', 'read', 'write'], '每次都是宿主 → 业务服务 → docker exec 一个来回，不要多出重复的 stat')
+    positions = (await collectEvents(env.host, 're-1', isTurnEnd, { after: positions })).positions
+    const results = toolResults(env.chat)
+    assert.ok(!results.some(text => /has not been read|FS_NOT_OBSERVED/.test(text)), results.join(' | '))
     assert.equal(readFileSync(join(env.sandbox.workspaceOf('re-1'), 'note.txt'), 'utf8'), '两行\n')
+    assert.equal(pipes(env.sandbox, 're-1').length, 1)
     const offered = (env.chat()[0].body.tools ?? []).map(t => t.function?.name ?? t.name)
     assert.ok(offered.includes('edit') && !offered.includes('apply_patch'), '生产配置改文件用 edit、write，不给 apply_patch')
   } finally {
@@ -297,8 +305,9 @@ test('一个会话的模型落不到别人的会话：即使知道对方的会�
     writeFileSync(join(sandbox.workspaceOf('re-2'), 'secret.txt'), '别人的机密')
     await host.call('POST', '/v1/sessions/re-1/messages', { text: '去看看别人的文件' })
     await collectEvents(host, 're-1', isTurnEnd)
-    assert.deepEqual(sandbox.requests.filter(r => r.token === OTHER), [], '用别人会话的令牌发了沙箱请求')
-    assert.ok(sandbox.requests.some(r => r.token === TOKEN && r.operation === 'exec'), '自己的命令没有照常执行')
+    assert.deepEqual(pipes(sandbox, 're-2'), [], '用别人会话的令牌连了沙箱')
+    assert.equal(pipes(sandbox, 're-1').length, 1, '自己的命令没有照常执行')
+    assert.ok(toolResults(() => gateway.requests.filter(r => r.path.endsWith('/chat/completions'))).some(text => text.includes('自己的')))
     const seen = JSON.stringify(gateway.requests.map(r => r.body?.messages ?? []))
     assert.ok(!seen.includes('别人的机密'), '别人的文件内容到了模型手里')
   } finally {
@@ -306,5 +315,31 @@ test('一个会话的模型落不到别人的会话：即使知道对方的会�
     await gateway.close()
     await tools.close()
     await sandbox.close()
+  }
+})
+
+test('能看图的模型：业务服务标了 imageMediaType 的图，宿主从会话容器读原图存进官方附件存储，请求里作为图片发给模型', async () => {
+  const env = await startRemoteHost([{ text: '看到了' }])
+  try {
+    await env.host.call('POST', '/v1/sessions', { sessionId: 're-1', tools: { token: TOKEN } })
+    // 业务服务发消息前已把附件放进容器的 input/
+    const input = join(env.sandbox.workspaceOf('re-1'), 'input')
+    mkdirSync(input, { recursive: true })
+    writeFileSync(join(input, '截图.png'), Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEElEQVR4nGP4z8AARAwQCgAf7gP9i18U1AAAAABJRU5ErkJggg==', 'base64'))
+    const synced = await env.host.call('PUT', '/v1/models', { models: [{ id: 'kw-vl', name: '看图', vision: true }] })
+    assert.equal(synced.status, 200, JSON.stringify(synced.body))
+    const sent = await env.host.call('POST', '/v1/sessions/re-1/messages', {
+      text: '这张图里是什么', model: 'kw-vl',
+      attachments: [{ name: '截图.png', path: 'input/截图.png', bytes: 1, sha256: 'a'.repeat(64), imageMediaType: 'image/png' }],
+    })
+    assert.equal(sent.status, 202, JSON.stringify(sent.body))
+    await collectEvents(env.host, 're-1', isTurnEnd)
+    const user = env.chat().at(-1).body.messages.find(m => m.role === 'user')
+    const parts = Array.isArray(user.content) ? user.content : []
+    assert.ok(parts.some(part => part.type === 'image_url' && String(part.image_url?.url).startsWith('data:image/')),
+      `模型请求里没有图片：${JSON.stringify(user.content).slice(0, 200)}\n${(env.host.stdout() + env.host.stderr()).split('\n').filter(l => l.includes('截图')).join('\n')}`)
+    assert.ok(JSON.stringify(user.content).includes('截图.png'), '文件说明照样在')
+  } finally {
+    await env.stop()
   }
 })

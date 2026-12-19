@@ -15,6 +15,7 @@ from knowwork_server.auth.principal import Principal
 pytestmark = pytest.mark.anyio
 T0 = datetime(2026, 10, 1, tzinfo=UTC)
 URL = "/api/workspaces/ws1/audit-logs"
+CANCEL = "/api/workspaces/{workspace_id}/jobs/{job_id}/cancel"
 
 
 async def seed(sessionmaker) -> None:
@@ -41,6 +42,11 @@ async def client(app_sessionmaker, access):
 
     app = FastAPI()
     app.include_router(build_router(AuditQuery(app_sessionmaker), access, principal))
+
+    @app.post(CANCEL, summary="取消后台任务")
+    async def cancel(workspace_id: str, job_id: str) -> None:  # 只为接口文档里有这一条
+        return None
+
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kw") as http:
         yield http
 
@@ -199,3 +205,19 @@ async def test_extensions_name_their_own_resources(app_sessionmaker, access):
     page = await AuditQuery(app_sessionmaker, names).page("ws1", AuditFilter(since=T0 + timedelta(days=3)))
     assert page.resource_names == {("knowledge_base", "kb1"): "差旅与报销"}
     assert calls == [["kb1", "kb2"]]
+
+
+async def test_operation_title_of_unnamed_write_routes(client, app_sessionmaker):
+    """没登记动作名的写接口（动作名按路由推出，cancel.create）带上接口文档里的中文标题，页面拿它写句子；
+    detail 里没记路由的（工具调用、老格式）和文档里已经没有的接口给空"""
+    writer = AuditWriter(app_sessionmaker)
+    writer.start()
+    details = [{"method": "POST", "route": CANCEL}, {"method": "DELETE", "route": "/api/gone/{id}"}, {}]
+    for i, detail in enumerate(details):
+        writer.put(AuditEvent(workspace_id="ws1", actor_type="human", actor_id="alice", action="cancel.create",
+                              result="success", occurred_at=T0 + timedelta(days=3, hours=i), detail={"n": 30 + i, **detail}))
+    await writer.flush()
+    await writer.close()
+    body = (await client.get(URL, params={"since": (T0 + timedelta(days=3)).isoformat()},
+                             headers={"x-user": "alice"})).json()
+    assert {item["detail"]["n"]: item["operation"] for item in body["items"]} == {30: "取消后台任务", 31: None, 32: None}

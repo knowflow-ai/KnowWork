@@ -39,6 +39,8 @@ from ..kernel.contract import (
     PluginsUnavailable,
     PluginToolResult,
     QuestionAnswer,
+    QueueAction,
+    QueuedMessage,
     SessionBusy,
     SessionNotFound,
     SessionOwner,
@@ -47,8 +49,13 @@ from ..kernel.contract import (
     TurnAttachment,
     TurnInput,
     UploadRef,
+    WorkspaceFileStat,
+    WorkspaceListing,
+    WorkspaceSearch,
+    WorkspaceSearchResult,
 )
 from ..profile.snapshot import NO_SELECTION, RuntimeProfile, TurnSelection
+from . import organize
 from .answer_modes import AnswerModes, ModeContext
 from .constants import DEVICE_SOURCE
 from .host_log import HostSessionLog
@@ -142,7 +149,8 @@ class TurnModels(Protocol):
 class AttachmentSource(Protocol):
     """本轮消息带的附件（实现见 attachments.turns.TurnAttachments），不可用时抛 AttachmentUnavailable。"""
 
-    async def for_turn(self, conversation: Conversation, ids: tuple[str, ...]) -> tuple[TurnAttachment, ...]: ...
+    async def for_turn(self, conversation: Conversation, ids: tuple[str, ...], *, visitor: str | None = None,
+                       model: str | None = None) -> tuple[TurnAttachment, ...]: ...
 
 
 class GrantRecorder(Protocol):
@@ -381,12 +389,15 @@ class ConversationService:
         return lock
 
     async def send(self, conversation: Conversation, turn: TurnInput,
-                   selection: TurnSelection = NO_SELECTION, attachment_ids: tuple[str, ...] = ()) -> str:
-        """发一轮：准备（和设备上执行的对话共用，见 prepare_on_device）再送给我们的宿主。"""
+                   selection: TurnSelection = NO_SELECTION, attachment_ids: tuple[str, ...] = (), *,
+                   visitor: str | None = None) -> str:
+        """发一轮：准备（和设备上执行的对话共用，见 prepare_on_device）再送给我们的宿主。
+        visitor：网页嵌入公开访问的访客，附件只认他自己暂存的（访客共用渠道账号）。"""
         self._host(conversation)  # 设备上执行的对话在这里就拒绝，后面的步骤都在宿主上
         # 额度最先判：认领附件会把附件挂进这段对话、放进沙箱，额度用完被拦的一轮不该先占掉附件
         await self._within_quota(conversation)
-        turn = await self._checked(conversation, turn, await self._attached(conversation, attachment_ids))
+        turn = await self._checked(conversation, turn,
+                                   await self._attached(conversation, attachment_ids, visitor, turn.model))
         async with self._lock(conversation.id):
             profile = await self._profile(conversation, selection)
             # 插话（steer）发生在进行中的回合里，重开或改绑定都会打断它：新配置留到下一轮生效，执行时的重判照样拦得住
@@ -458,12 +469,13 @@ class ConversationService:
         await self._quota.before_turn(TurnStart(workspace_id=conversation.workspace_id, user_id=conversation.user_id,
                                                 conversation_id=conversation.id, trigger=trigger))
 
-    async def _attached(self, conversation: Conversation, ids: tuple[str, ...]) -> tuple[TurnAttachment, ...]:
+    async def _attached(self, conversation: Conversation, ids: tuple[str, ...], visitor: str | None,
+                        model: str | None) -> tuple[TurnAttachment, ...]:
         if not ids:
             return ()
         if self._attachments is None:
             raise AttachmentUnavailable("附件功能没有开启")
-        return await self._attachments.for_turn(conversation, ids)
+        return await self._attachments.for_turn(conversation, ids, visitor=visitor, model=model)
 
     async def _checked(self, conversation: Conversation, turn: TurnInput,
                        attachments: tuple[TurnAttachment, ...]) -> TurnInput:
@@ -498,6 +510,27 @@ class ConversationService:
         await self._ensure_open(conversation)
         await self._touch(conversation.id)
         self._pump.ensure(conversation.id, conversation.workspace_id)
+
+    async def list_workspace(self, conversation: Conversation, path: str) -> WorkspaceListing:
+        """云端对话的文件页列目录：问宿主上的官方工作区文件（读会话容器）。容器在不在由调用方先查（documents/workspace.py），
+        这里不管；会话被空闲释放了先恢复打开再问（同插件工具）。在设备上执行的对话抛 RunsOnDevice。"""
+        return await self._on_host(conversation, lambda host: host.list_workspace(conversation.id, path))
+
+    async def search_workspace(self, conversation: Conversation, request: WorkspaceSearch) -> WorkspaceSearchResult:
+        """云端对话的文件页全工作区搜，同 list_workspace。"""
+        return await self._on_host(conversation, lambda host: host.search_workspace(conversation.id, request))
+
+    async def stat_workspace_file(self, conversation: Conversation, path: str) -> WorkspaceFileStat:
+        """云端对话的文件标签看文件变没变（官方 stat 的版本号），同 list_workspace。"""
+        return await self._on_host(conversation, lambda host: host.stat_workspace_file(conversation.id, path))
+
+    async def _on_host[T](self, conversation: Conversation, call: Callable[[AgentKernel], Awaitable[T]]) -> T:
+        host = self._host(conversation)
+        try:
+            return await call(host)
+        except SessionNotFound:
+            await self._ensure_open(conversation)
+        return await call(host)
 
     async def warm(self, conversation: Conversation) -> None:
         """用户要发消息了（输入框里加了附件）：先把宿主上的对话和沙箱容器备好。两样空闲 30 分钟都会被回收，冷着发一条
@@ -607,13 +640,18 @@ class ConversationService:
             await session.commit()
 
     async def list_page(self, *, workspace_id: str, user_id: str, limit: int = 30,
-                   before: datetime | None = None) -> ConversationPage:
-        """本人的会话，最近有动静的在前；next 交回给 before 取下一页。后台会话（background.py）不列。"""
+                        before: datetime | None = None, archived: str = "hide") -> ConversationPage:
+        """本人的会话，最近有动静的在前；next 交回给 before 取下一页。后台会话（background.py）不列。
+        archived：hide 不列已归档的（默认）、only 只列已归档的、all 都列（左栏的归档筛选，照官方三选一）。"""
         limit = max(1, min(limit, MAX_PAGE))
         query = (select(Conversation)
                  .where(Conversation.workspace_id == workspace_id, Conversation.user_id == user_id,
                         Conversation.background.is_(False))
                  .order_by(Conversation.updated_at.desc(), Conversation.id.desc()).limit(limit + 1))
+        if archived == "hide":
+            query = query.where(Conversation.archived_at.is_(None))
+        elif archived == "only":
+            query = query.where(Conversation.archived_at.is_not(None))
         if before is not None:
             query = query.where(Conversation.updated_at < before)
         async with self._sessionmaker() as session:
@@ -643,6 +681,20 @@ class ConversationService:
         async with self._sessionmaker() as session:
             return tuple((await session.execute(query)).scalars().all())
 
+    async def list_pinned(self, *, workspace_id: str, user_id: str) -> tuple[Conversation, ...]:
+        """本人置顶的对话，最近置顶的在前，不分页（organize.py）。"""
+        return await organize.list_pinned(self._sessionmaker, workspace_id=workspace_id, user_id=user_id)
+
+    async def set_pinned(self, conversation: Conversation, pinned: bool) -> Conversation:
+        """置顶或取消置顶（organize.py）；已归档的置顶抛 organize.ConversationArchived。"""
+        return await organize.set_pinned(self._sessionmaker, conversation, pinned)
+
+    async def set_archived(self, conversation: Conversation, archived: bool, *, stop: bool = False) -> Conversation:
+        """归档或取消归档（organize.py）；还有工作在跑、又没说停的抛 organize.ConversationActive。在设备上执行的对话宿主上
+        没有：在跑的工作由那台设备上的页面问它自己的宿主、自己停，这里直接记。"""
+        kernel = None if self._on_device(conversation) else self._host(conversation)
+        return await organize.set_archived(self._sessionmaker, kernel, conversation, archived, stop=stop)
+
     async def search(self, *, workspace_id: str, user_id: str, query: str) -> tuple[SearchHit, ...]:
         """搜本人的对话：标题与每轮问的话（search.py）。"""
         return await search_conversations(self._sessionmaker, workspace_id=workspace_id, user_id=user_id, query=query)
@@ -664,13 +716,10 @@ class ConversationService:
                               user_id=conversation.user_id)
 
     async def delete(self, conversation: Conversation) -> None:
-        """释放宿主会话、停泵、停止续期，再删事件、关联数据与会话本身。宿主上已不在也照删；在设备上执行的对话宿主上本来就没有，
-        设备那边的本机会话由设备自己删。"""
+        """请宿主忘掉这段会话（开着就收掉、从属主账本里去掉，不等智能体拆完）、停泵、停止续期，再删事件、关联数据与会话本身。
+        宿主上已不在也照删；在设备上执行的对话宿主上本来就没有，设备那边的本机会话由设备自己删。"""
         if not self._on_device(conversation):
-            try:
-                await self._host(conversation).dispose(conversation.id)
-            except SessionNotFound:
-                pass
+            await self._host(conversation).forget(conversation.id)
         await self._pump.stop(conversation.id)
         if self._tool_credentials is not None:
             self._tool_credentials.forget(conversation.id)
@@ -811,6 +860,41 @@ class ConversationService:
         await self._touch(conversation.id)
         self._pump.ensure(conversation.id, conversation.workspace_id)
         return outcome
+
+    async def queue(self, conversation: Conversation) -> list[QueuedMessage]:
+        """排在下一轮的消息（一轮还在跑时「完成后发送」的），排队栏用。宿主上不开着这段会话就没有排着的，不为看一眼恢复。"""
+        if self._on_device(conversation):
+            return []
+        try:
+            return await self._host(conversation).list_queue(conversation.id)
+        except SessionNotFound:
+            return []
+
+    async def update_queue(self, conversation: Conversation, item_id: str, action: QueueAction,
+                           text: str | None = None) -> None:
+        """改一条排着的消息：编辑原话、删除、插话（交给正在跑的这一轮），规则照官方（宿主 queue.mjs）。宿主上不开着这段
+        会话就是已经发出去了，按找不到报。"""
+        try:
+            await self._host(conversation).update_queue(conversation.id, item_id, action, text)
+        except SessionNotFound as error:
+            raise KernelError("queue_item_not_found", "排队的消息已经发出或不在了", 404) from error
+        self._pump.ensure(conversation.id, conversation.workspace_id)
+
+    async def hold_question(self, conversation: Conversation, question_id: str) -> None:
+        """页面开着一道限时提问：续一次认领的租约（宿主 question-broker.mjs），官方就不自己到期。页面每 15 秒调一次，
+        不占会话锁（不排在发送后面）；宿主上不开着这段会话就是题早已不在前台等，不为续约把会话恢复起来，按题不在了报。"""
+        try:
+            await self._host(conversation).hold_question(conversation.id, question_id)
+        except SessionNotFound as error:
+            raise KernelError("question_not_found", "问题不存在或已结束", 404) from error
+
+    async def time_out_question(self, conversation: Conversation, question_id: str) -> None:
+        """限时提问的倒计时到了（页面倒数到零）：结束前台等待，智能体照官方先继续，问题仍可答。"""
+        try:
+            await self._host(conversation).time_out_question(conversation.id, question_id)
+        except SessionNotFound as error:
+            raise KernelError("question_not_found", "问题不存在或已结束", 404) from error
+        self._pump.ensure(conversation.id, conversation.workspace_id)
 
     async def answer(self, conversation: Conversation, question_id: str, answer: QuestionAnswer) -> None:
         """交回用户对一次提问的回答。与发送共用会话锁，宿主恢复会话时不会和发送撞上。"""

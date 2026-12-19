@@ -5,9 +5,12 @@
  */
 import { slotItems } from '../../../slots/registry';
 import { describeArguments } from '../../../utils/format';
+import { zh as officialZh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/locales.ts';
 import type { StepView } from './types';
 
 const LABELS: Readonly<Record<string, string>> = {
+  // 官方待办工具那一行的说法（官方会话包词典的 todo.rowTitle）
+  todo_write: officialZh['todo.rowTitle'],
   knowledge_search: '检索知识库',
   knowledge_read: '阅读文档',
   knowledge_bases: '查看能用的知识库',

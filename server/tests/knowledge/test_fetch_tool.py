@@ -107,6 +107,8 @@ async def test_an_image_from_the_results_goes_into_the_workspace(env, library):
     result = await call(found["knowledge_fetch"], carol, {"image": "IMG:1:0"})
     assert result["files"] == [{"path": "/workspace/input/知识库-接线图.png", "type": "image/png", "size": 3}]
     assert "read_image" in result["notes"][0] and "看不了图" in result["notes"][0]
+    assert "[IMG:" in result["notes"][0] and "不要把 path 写进回答" in result["notes"][0], \
+        "path 只在工作区里、用户看不到：回答里放图照检索、阅读工具的规矩写图的 id"
     assert sandbox.files[("ws1", "conv-9", "知识库-接线图.png")] == b"png"
     assert (library.requests[0].doc_ref, library.requests[0].image_ref) == ("kb1/d1", "digest-1")
     with pytest.raises(ToolFailure, match="只能取这个会话检索、阅读结果里出现过的图"):

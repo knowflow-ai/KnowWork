@@ -51,7 +51,7 @@ const SKILL_TOOL = 'skill'
  * 带脚本的技能正文末尾追加的一段，按执行环境选（意思照官方 dsh-skill-office 的两段 Python environment，加上云端沙箱那种）：
  * - workspace-dependencies：桌面端有随包运行时（挂着 load_workspace_dependencies）；
  * - user：桌面端没有随包运行时（开发机），用这台电脑上已有的，缺库告诉用户、不擅自装；
- * - sandbox：服务端，脚本在会话沙箱里跑，库在沙箱镜像里（同一份清单：deploy/docker/sandbox.Dockerfile）。
+ * - sandbox：服务端，脚本在会话沙箱里跑，库在沙箱镜像里（同一份清单与锁文件：deploy/docker/sandbox/）。
  */
 export const SCRIPT_ENVIRONMENTS = Object.freeze({
   'workspace-dependencies': '用户或项目（AGENTS.md）明确要求用哪个环境的，先照办。否则先调一次 `load_workspace_dependencies`：'

@@ -199,87 +199,6 @@ body {
   font-size: var(--font-text-sm-size);
 }
 
-/* 收起：只有图标的窄栏（照 ChatGPT），宽度变化带一点过渡 */
-.kw-sidebar {
-  transition: width 160ms ease;
-}
-
-.kw-sidebar.is-collapsed {
-  width: 60px;
-  padding: 12px 10px;
-  align-items: center;
-  gap: 4px;
-}
-
-.kw-sidebar.is-collapsed .kw-sidebar-link {
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  padding: 0;
-}
-
-.kw-sidebar.is-collapsed .kw-sidebar-link > svg {
-  width: 20px;
-  height: 20px;
-}
-
-.kw-sidebar.is-collapsed .kw-sidebar-footer {
-  width: 100%;
-  display: flex;
-  justify-content: center;
-}
-
-.kw-sidebar-spacer {
-  flex: 1;
-}
-
-/* 窄栏顶上：产品图标，悬停换成「展开侧栏」图标 */
-.kw-sidebar-open {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: 8px;
-  border: none;
-  border-radius: var(--radius-md);
-  background: transparent;
-  color: var(--color-text-secondary);
-  cursor: pointer;
-}
-
-.kw-sidebar-open:hover {
-  background: var(--kw-hover-bg);
-}
-
-.kw-sidebar-open-mark {
-  width: 24px;
-  height: 24px;
-  object-fit: contain;
-}
-
-.kw-sidebar-open-icon {
-  display: none;
-  width: 20px;
-  height: 20px;
-}
-
-.kw-sidebar-open:hover .kw-sidebar-open-mark,
-.kw-sidebar-open:focus-visible .kw-sidebar-open-mark {
-  display: none;
-}
-
-.kw-sidebar-open:hover .kw-sidebar-open-icon,
-.kw-sidebar-open:focus-visible .kw-sidebar-open-icon {
-  display: block;
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .kw-sidebar {
-    transition: none;
-  }
-}
-
 /* 管理后台侧栏顶部：品牌加一个「管理后台」小标签 */
 .kw-admin-brand {
   display: flex;
@@ -346,12 +265,6 @@ body {
   white-space: nowrap;
 }
 
-.kw-sidebar-empty {
-  padding: 4px 12px;
-  font-size: var(--font-text-sm-size);
-  color: var(--color-text-secondary);
-}
-
 .kw-sidebar-footer {
   border-top: 1px solid var(--color-border-subtle);
   padding-top: 8px;
@@ -390,108 +303,14 @@ body {
   color: var(--color-text-secondary);
 }
 
-/* ---------- 侧栏会话项 ---------- */
-.kw-conversation-item {
-  position: relative;
-}
-
-.kw-conversation-item .kw-sidebar-link {
-  padding-right: 36px;
-}
-
-/* IM 机器人里私聊来的对话：标题后面的平台小字（「企业微信」） */
-.kw-conversation-source {
-  flex-shrink: 0;
-  margin-left: 6px;
-  color: var(--color-text-tertiary);
-  font-size: var(--font-text-xs-size);
-}
-
 /* 会话状态（设计稿，ConversationItem 的 StatusMark）：靠右，单色，只有失败用错误色；和标题、来源小字之间至少留 8px */
 .kw-sidebar-link.is-unread {
   font-weight: var(--font-weight-semibold);
 }
 
-.kw-conversation-spinner {
-  flex: none;
-  width: 14px;
-  height: 14px;
-  margin-left: auto;
-  fill: none;
-  stroke-width: 3;
-  stroke-linecap: round;
-  animation: kw-spin 0.9s linear infinite;
-}
-
-.kw-conversation-spinner circle {
-  stroke: var(--gray-200);
-}
-
-.kw-conversation-spinner path {
-  stroke: var(--color-text);
-}
-
-@keyframes kw-spin {
-  to {
-    transform: rotate(360deg);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .kw-conversation-spinner {
-    animation: none;
-  }
-}
-
-.kw-conversation-waiting {
-  flex: none;
-  margin-left: auto;
-  padding: 1px 6px;
-  border-radius: var(--radius-xs);
-  background: var(--gray-100);
-  color: var(--color-text);
-  font-size: var(--font-text-xs-size);
-  font-weight: var(--font-weight-regular, 400);
-}
-
-.kw-conversation-dot {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-left: auto;
-  border-radius: var(--radius-full);
-  background: var(--color-text);
-}
-
-.kw-conversation-dot.is-failed {
-  background: var(--red-500);
-}
-
-.kw-conversation-item .kw-conversation-more {
-  position: absolute;
-  top: 50%;
-  right: 6px;
-  transform: translateY(-50%);
-  opacity: 0;
-}
-
-.kw-conversation-item:hover .kw-conversation-more,
-.kw-conversation-item .kw-conversation-more:focus-visible,
-.kw-conversation-item .kw-conversation-more[data-state='open'] {
-  opacity: 1;
-}
-
 /* 菜单里的删除这类操作用危险色（ChatGPT 会话菜单的「删除」同款） */
 .kw-menu-danger {
   color: var(--color-text-danger);
-}
-
-.kw-sidebar-skeleton {
-  padding: 4px 12px;
-}
-
-.kw-sidebar-more {
-  margin: 4px 0 0 4px;
 }
 
 /* 整页的加载、无权限、出错：在内容区居中 */

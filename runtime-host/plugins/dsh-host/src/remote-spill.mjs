@@ -1,19 +1,18 @@
 /**
  * 服务端的溢出存储（官方 dsh-spill 的 SpillStore）：官方大输出溢出策略（dsh-spill-policy）把超出预算的工具结果完整存一份，
  * 给模型留开头和结尾、加一句「完整结果在某个路径」。官方的本机后端 dsh-spill-local 写在宿主机上，只适合「智能体和文件在
- * 同一台机器」的组合；服务端的模型只能读会话容器里的文件（remote-fs），所以换成这一份：完整内容写进会话工作区的
- * tmp/tool-results/ 下，返回模型在会话里看到的写法（/workspace/...），模型照官方提示用 read、grep 去读。
+ * 同一台机器」的组合；服务端的模型只能读会话容器里的文件，所以换成这一份：经宿主的 ctx.fs（remote-fs.mjs，就是会话容器）
+ * 写进会话工作区的 tmp/tool-results/ 下，返回模型在会话里看到的写法（/workspace/...），模型照官方提示用 read、grep 去读。
  *
  * - 存储按会话：子 Agent 的结果写进根会话的容器（同一个工作区，子 Agent 读得到）；
  * - 名字照官方：随机前缀加调用方建议名字的安全写法，不等于建议名字；
- * - 写不进去（会话已释放、沙箱不可用、超过单个文件的写入上限）就报错，官方策略按「尽力而为」保留原结果。
+ * - 写不进去（会话已释放、沙箱不可用）就报错，官方策略按「尽力而为」保留原结果。
  */
 
 import { randomBytes } from 'node:crypto'
 import SpillStore, { SpillLocator } from '@deepseek-ai/dsh-spill'
-import { createSandboxClient } from './sandbox-client.mjs'
 import { rootSessionIdOf } from './state.mjs'
-import { SANDBOX } from './workpath.mjs'
+import { SANDBOX, hostMount } from './workpath.mjs'
 
 export const name = 'knowwork-remote-spill'
 
@@ -29,17 +28,15 @@ export function safeName(suggested) {
 }
 
 export default class RemoteSpillStore extends SpillStore {
-  constructor(ctx, config = {}) {
-    super(ctx)
-    this.client = createSandboxClient({ baseUrl: config.baseUrl })
-  }
+  static inject = ['fs']
 
   async saveText(input) {
     const sessionId = rootSessionIdOf(String(input.owner.sessionId))
     if (sessionId === undefined) throw new Error(`会话 ${input.owner.sessionId} 不在宿主上，溢出结果没地方存`)
     const relative = `${FOLDER}/${randomBytes(6).toString('hex')}-${safeName(input.suggestedName)}`
     const data = Buffer.from(input.content, 'utf8')
-    await this.client.request('write', sessionId, { path: relative, data: data.toString('base64') })
+    const target = await this.ctx.fs.resolve(hostMount(sessionId).at(relative))
+    await this.ctx.fs.writeBytes(target, data, { kind: 'createIfAbsent' })
     return { locator: SpillLocator(SANDBOX.at(relative)), bytes: data.byteLength, retrievalHint: RETRIEVAL_HINT }
   }
 }

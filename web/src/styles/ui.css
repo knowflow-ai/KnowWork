@@ -838,10 +838,10 @@
   margin-right: 6px;
 }
 
-/* 多选时被已选项包含了的（选了目录，它下面的知识库）：说明色、点不了，行尾写「已包含」 */
+/* 多选时被已选项包含了的（选了目录，它下面的知识库；选了「全体成员」，各部门、成员）：说明色，行尾写「已包含」；
+   点它会改选它，照常可点 */
 .kw-tree-title.is-covered {
   color: var(--color-text-secondary);
-  cursor: default;
 }
 
 .kw-tree-covered {

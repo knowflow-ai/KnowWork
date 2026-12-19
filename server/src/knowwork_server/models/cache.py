@@ -9,14 +9,14 @@
 import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from decimal import Decimal
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .tables import Model, ModelProvider
+from .tables import Model, ModelDefault, ModelProvider
 
 DEFAULT_TTL_SECONDS = 10.0
 
@@ -51,11 +51,21 @@ class ModelEntry:
 class CatalogSnapshot:
     models: tuple[ModelEntry, ...]  # 按 (created_at, id) 排好
     providers: Mapping[str, ProviderEntry]
+    defaults: Mapping[str, str] = field(default_factory=dict)  # 用途 → 模型 id（defaults.py）
 
     def by_alias(self, alias: str) -> tuple[ModelEntry, ProviderEntry] | None:
         """别名精确匹配（停用的也找得到，由调用方判）。"""
         model = next((m for m in self.models if m.alias == alias), None)
         return None if model is None else self._with_provider(model)
+
+    def picked(self, purpose: str) -> tuple[ModelEntry, ProviderEntry] | None:
+        """这个用途选的模型，能用（模型与厂商都启用、是对话模型）才算；没选、停用了都是 None。"""
+        model_id = self.defaults.get(purpose)
+        model = next((m for m in self.models if m.id == model_id), None)
+        found = None if model is None else self._with_provider(model)
+        if found is None or not (model.enabled and found[1].enabled and "chat" in model.capabilities):
+            return None
+        return found
 
     def first_enabled_chat(self) -> tuple[ModelEntry, ProviderEntry] | None:
         """最早添加、模型与厂商都启用的对话模型。"""
@@ -74,6 +84,7 @@ async def load_snapshot(session: AsyncSession) -> CatalogSnapshot:
     """在已声明平台空间的事务里读整份目录。"""
     providers = (await session.scalars(select(ModelProvider))).all()
     models = (await session.scalars(select(Model).order_by(Model.created_at, Model.id))).all()
+    defaults = (await session.scalars(select(ModelDefault))).all()
     return CatalogSnapshot(
         models=tuple(ModelEntry(
             id=m.id, provider_id=m.provider_id, alias=m.alias, name=m.name, capabilities=tuple(m.capabilities or ()),
@@ -83,7 +94,8 @@ async def load_snapshot(session: AsyncSession) -> CatalogSnapshot:
             enabled=m.enabled, created_at=m.created_at) for m in models),
         providers={p.id: ProviderEntry(id=p.id, workspace_id=p.workspace_id, base_url=p.base_url,
                                        api_key_ciphertext=p.api_key_ciphertext, enabled=p.enabled)
-                   for p in providers})
+                   for p in providers},
+        defaults={d.purpose: d.model_id for d in defaults})
 
 
 class SnapshotCache:

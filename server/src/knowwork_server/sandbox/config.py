@@ -12,7 +12,7 @@
   和宿主同一 DSH 版本的 dsh-ssh 辅助程序；打开后容器多加 SYS_CHROOT（sshd 的权限分离必须 chroot）。
 - 出网代理代填凭据（egress_proxy，默认不配，sandbox/egress/）：配了代理地址，会话容器的
   HTTP(S)_PROXY 指向它（带这个容器的口令），技能凭据在容器里只是占位符，代理往绑定的域名代填真值；容器启动后把部署的
-  出网 CA（egress_ca_file）装进系统信任库。没配就和以前一样（凭据真值注入命令、输出打码）。
+  出网 CA（egress_ca_file）装进系统信任库。没配时凭据真值注入命令环境（输出不打码）。
 """
 
 import hashlib
@@ -79,10 +79,8 @@ class SandboxSettings(BaseSettings):
     direct_egress: bool = True
     # Docker 上只通出网代理的那张内部网络（compose 里 internal: true 的那张，代理也接在上面）
     egress_network: str = "knowwork_sandbox-egress"
-    # 官方执行环境（读写文件与命令经容器里的官方守护进程，environment_pipe.py）：默认提供，
-    # 和出网代理无关（12-07 解绑）。要注入真值、输出打码的凭据只有老路做得到：没开代理时加载了填过值的技能的对话、开了代理时
-    # 加载了带后备凭据的技能的对话，宿主切回老路。同时开着的守护进程管道上限，一段活跃会话一条
-    environment_enabled: bool = True
+    # 会话沙箱的守护进程管道（宿主读写文件与跑命令都经容器里的官方守护进程，environment_pipe.py，是唯一的路）：
+    # 同时开着的上限，一段活跃会话一条
     environment_max_pipes: int = Field(default=256, ge=1, le=4096)
     # 同时开着的流式执行管道上限：每条占两个读写线程，一个打开的执行环境用一条
     ssh_max_pipes: int = Field(default=64, ge=1, le=1024)

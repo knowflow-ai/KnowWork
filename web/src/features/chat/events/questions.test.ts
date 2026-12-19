@@ -1,7 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { chatReducer, initialChatState, rebuild, reduceWire } from './reducer';
 import { ev, resetClock } from './fixtures';
-import { selectRunQuestions, selectRunState, summarizeProcess } from './selectors';
+import { selectCurrentTodos, selectRunQuestions, selectRunState, summarizeProcess } from './selectors';
 import type { ChatState, WireEvent } from './types';
 
 const fold = (events: readonly WireEvent[], from: ChatState = initialChatState): ChatState =>
@@ -127,7 +127,7 @@ describe('提问', () => {
 });
 
 describe('待办', () => {
-  it('每轮一份清单，后写的整表替换先写的；todo_write 不算步骤', () => {
+  it('每轮一份清单，后写的整表替换先写的；todo_write 照官方在过程里是一行「更新任务清单」', () => {
     const state = fold([
       ev.runStarted(1),
       ev.toolStarted(2, 'call_t1', 'todo_write', '{"todos":[]}'),
@@ -144,11 +144,20 @@ describe('待办', () => {
       ev.runCompleted(6),
       ev.runStarted(7, 2),
     ]);
-    expect(state.runs['run-1']!.steps).toEqual([]);
+    expect(state.runs['run-1']!.steps.map((step) => step.name)).toEqual(['todo_write']);
     expect(state.runs['run-1']!.todos).toEqual([
       { content: '读取合同', status: 'completed' },
       { content: '生成台账', status: 'in_progress' },
     ]);
     expect(state.runs['run-2']!.todos).toBeUndefined();
+  });
+
+  it('输入框上方的待办条照官方：这一轮结束后做完的清单留着，新一轮开始就清掉', () => {
+    const plan = [{ content: '读取合同', status: 'completed' as const }];
+    const ended = fold([ev.runStarted(1), ev.todos(2, plan), ev.runCompleted(3)]);
+    expect(selectCurrentTodos(ended)).toEqual(plan);
+    const next = fold([ev.runStarted(1), ev.todos(2, plan), ev.runCompleted(3), ev.runStarted(4, 2)]);
+    expect(selectCurrentTodos(next)).toEqual([]);
+    expect(selectCurrentTodos(fold([]))).toEqual([]);
   });
 });

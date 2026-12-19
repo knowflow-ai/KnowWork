@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { screen, waitFor, within } from '@testing-library/react';
+import { act, screen, waitFor, within } from '@testing-library/react';
 import { Folder } from '@openai/apps-sdk-ui/components/Icon';
 import userEvent, { pickOption } from '../../test/user';
 import { ApiError } from '../../api/http';
@@ -7,8 +7,6 @@ import { jsonResponse, ME, renderWithApp, routeFetch } from '../../test/render';
 import { register } from '../../slots/registry';
 import ChatPage from './ChatPage';
 import type { ConversationFiles, ConversationSource } from './sources';
-import { useSidebar } from '../../stores/sidebar';
-import { useFileTabsStore } from './hooks/fileTabs';
 
 vi.mock('../preview/PdfView', () => ({
   default: ({ data }: { data: ArrayBuffer }) => <div>PDF 阅读器：{new TextDecoder().decode(data)}</div>,
@@ -49,6 +47,8 @@ const listFiles = vi.fn<NonNullable<ConversationFiles['list']>>(async (_id, path
       : [],
 }));
 const watchFiles = vi.fn<NonNullable<ConversationFiles['watch']>>(() => () => undefined);
+// 文件的版本号（官方 stat）：默认一直是 v1，文件没变
+const statFile = vi.fn<NonNullable<ConversationFiles['stat']>>(async () => ({ version: 'v1' }));
 // 附件编辑用的副本：工作目录根上的同名文件
 const copyFile = vi.fn<NonNullable<ConversationFiles['workingCopy']>>(async (_id, source) =>
   'path' in source ? (source.path.split('/').pop() ?? source.path) : null,
@@ -108,6 +108,8 @@ const OTHER: ConversationSource = {
     workingCopy: copyFile,
     list: listFiles,
     watch: watchFiles,
+    stat: statFile,
+    folder: { get: () => '/w', subscribe: () => () => undefined },
   },
 };
 register('chat.sources', OTHER);
@@ -192,12 +194,6 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
 
   it('来源备空白对话（照官方新会话先有会话）：选中、能发时才备；新对话页右上角有「文件」，开始时带上它', async () => {
     drafts = true;
-    // 宽窗口：文件面板在右边一栏（窄窗口是盖住对话的抽屉）
-    vi.stubGlobal('matchMedia', (query: string) => ({
-      matches: query.includes('min-width'),
-      addEventListener: () => undefined,
-      removeEventListener: () => undefined,
-    }));
     try {
       server();
       renderWithApp(<ChatPage />, {
@@ -210,8 +206,9 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       expect(screen.queryByRole('button', { name: '文件' })).not.toBeInTheDocument();
       await chooseElsewhere();
       await userEvent.click(await screen.findByRole('button', { name: '文件' }));
-      const files = await screen.findByRole('region', { name: '文件' });
-      expect(await within(files).findByRole('button', { name: 'notes.md' })).toBeInTheDocument();
+      // 右侧工作区开出文件页（官方文件页的目录树）
+      expect(await screen.findByRole('tab', { name: /^文件/ })).toBeInTheDocument();
+      expect(await screen.findByRole('button', { name: 'notes.md' })).toBeInTheDocument();
       expect(listFiles).toHaveBeenCalledWith('d1', '');
       await userEvent.type(screen.getByRole('textbox', { name: '消息' }), '整理一下{Enter}');
       await waitFor(() =>
@@ -322,16 +319,17 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       // 网址照常是链接
       expect(screen.getByRole('link', { name: /官网/ })).toHaveAttribute('href', 'https://example.com');
       await userEvent.click(link);
-      const sheet = await screen.findByRole('dialog', { name: /report\.md/ });
+      const sheet = await screen.findByRole('region', { name: /report\.md/ });
       expect(await within(sheet).findByRole('heading', { name: '季度报告' })).toBeInTheDocument();
-      expect(readFile).toHaveBeenCalledWith('x1', './out/report.md');
+      // 官方文件地址把 ./ 规范掉，交给来源的是相对工作文件夹的写法
+      expect(readFile).toHaveBeenCalledWith('x1', 'out/report.md');
       // 本机文件不给下载，给「打开」
       expect(within(sheet).queryByRole('link', { name: /下载/ })).not.toBeInTheDocument();
       await userEvent.click(within(sheet).getByRole('button', { name: '打开' }));
-      await waitFor(() => expect(openFile).toHaveBeenCalledWith('x1', './out/report.md', 'app'));
+      await waitFor(() => expect(openFile).toHaveBeenCalledWith('x1', 'out/report.md', 'app'));
       await userEvent.click(within(sheet).getByRole('button', { name: '更多打开方式' }));
       await userEvent.click(await screen.findByRole('menuitem', { name: '显示文件位置' }));
-      await waitFor(() => expect(openFile).toHaveBeenCalledWith('x1', './out/report.md', 'reveal'));
+      await waitFor(() => expect(openFile).toHaveBeenCalledWith('x1', 'out/report.md', 'reveal'));
     });
 
     it('要转换的（旧格式 PPT 这类编辑器开不了的）由来源转成 PDF 交给 PDF 阅读器；箭头菜单里能另存为', async () => {
@@ -339,7 +337,7 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       here = null;
       renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
       await userEvent.click(await screen.findByRole('button', { name: '简报' }));
-      const sheet = await screen.findByRole('dialog', { name: /deck\.ppt/ });
+      const sheet = await screen.findByRole('region', { name: /deck\.ppt/ });
       expect(await within(sheet).findByText('PDF 阅读器：%PDF-本机转的')).toBeInTheDocument();
       expect(pdfFile).toHaveBeenCalledWith('x1', 'deck.ppt');
       await userEvent.click(within(sheet).getByRole('button', { name: '更多打开方式' }));
@@ -347,13 +345,7 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       await waitFor(() => expect(saveFile).toHaveBeenCalledWith('x1', 'deck.ppt'));
     });
 
-    it('能编辑的 Word 并排打开在对话右边（照 ChatGPT Canvas）：对话照常能看能输入，侧栏暂时收起，关掉就恢复；窄窗口照旧用抽屉', async () => {
-      // 窗口够宽
-      vi.stubGlobal('matchMedia', (query: string) => ({
-        matches: query.includes('min-width'),
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-      }));
+    it('文件都在右侧工作区（官方停靠面板）开成标签：对话照常能输入；再点开的加在后面、切过去，已开的只聚焦；关掉最后一个整栏收起', async () => {
       editFile.mockClear();
       server('elsewhere', '改好了：[季度报告](report.docx)，还有[预算](budget.xlsx)');
       here = null;
@@ -366,51 +358,34 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
         'http://127.0.0.1:5123/docs/?path=%2Fw%2Freport.docx',
       );
       expect(editFile).toHaveBeenCalledWith('x1', 'report.docx');
-      // 不是盖在对话上的抽屉：没有对话框，对话与输入框照常可见、能输入
+      // 不是盖在对话上的抽屉：对话与输入框照常可见、能输入
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
       const input = screen.getByRole('textbox');
       await userEvent.type(input, '把第二段改短');
       expect(input).toHaveValue('把第二段改短');
-      expect(useSidebar.getState().folded).toBe(true);
-      // 再点开一个：照官方右侧栏加在标签条最后、切过去；切走的编辑器照样挂着，切回来不用重开
+      const titles = () => screen.getAllByRole('tab').map((tab) => tab.textContent);
       await userEvent.click(screen.getByRole('button', { name: '预算' }));
-      const tabs = await screen.findByRole('tablist', { name: '打开的文件' });
-      expect(
-        within(tabs)
-          .getAllByRole('tab')
-          .map((tab) => tab.textContent),
-      ).toEqual(['report.docx', 'budget.xlsx']);
-      expect(within(tabs).getByRole('tab', { name: /budget\.xlsx/ })).toHaveAttribute(
-        'aria-selected',
-        'true',
-      );
       expect(await screen.findByRole('region', { name: 'budget.xlsx' })).toBeInTheDocument();
-      await userEvent.click(within(tabs).getByRole('tab', { name: /report\.docx/ }));
-      expect(await screen.findByRole('region', { name: 'report.docx' })).toBeInTheDocument();
-      expect(editFile).toHaveBeenCalledTimes(2);
+      expect(titles()).toEqual(['report.docx', 'budget.xlsx']);
+      expect(screen.getByRole('tab', { name: /budget\.xlsx/ })).toHaveAttribute('aria-selected', 'true');
       // 再点已经开着的：不另开，切过去
-      await userEvent.click(screen.getByRole('button', { name: '预算' }));
-      expect(within(tabs).getAllByRole('tab')).toHaveLength(2);
-      expect(within(tabs).getByRole('tab', { name: /budget\.xlsx/ })).toHaveAttribute(
-        'aria-selected',
-        'true',
+      await userEvent.click(screen.getByRole('button', { name: '季度报告' }));
+      expect(titles()).toEqual(['report.docx', 'budget.xlsx']);
+      await waitFor(() =>
+        expect(screen.getByRole('tab', { name: /report\.docx/ })).toHaveAttribute('aria-selected', 'true'),
       );
-      // 每个标签自己关：关掉当前的切到左边那个；关掉最后一个整栏收起
-      await userEvent.click(screen.getByRole('button', { name: '关闭 budget.xlsx' }));
-      expect(await screen.findByRole('region', { name: 'report.docx' })).toBeInTheDocument();
-      await userEvent.click(screen.getByRole('button', { name: '关闭 report.docx' }));
-      expect(screen.queryByRole('region', { name: 'report.docx' })).not.toBeInTheDocument();
-      expect(screen.queryByRole('tablist', { name: '打开的文件' })).not.toBeInTheDocument();
-      expect(useSidebar.getState().folded).toBe(false);
+      // 每个标签自己关；关掉最后一个，整栏收起（官方关闭规则）
+      for (const name of [/budget\.xlsx/, /report\.docx/]) {
+        await userEvent.click(
+          within(screen.getByRole('tab', { name })).getByRole('button', { name: '关闭' }),
+        );
+      }
+      await waitFor(() =>
+        expect(screen.queryByRole('region', { name: 'report.docx' })).not.toBeInTheDocument(),
+      );
       expect(screen.getByRole('textbox')).toHaveValue('把第二段改短');
     });
-
-    it('照官方右侧栏保留打开过的文件：收起不关标签，对话头上的按钮展开回来、编辑器不用重开；离开再回来、刷新后都还在', async () => {
-      vi.stubGlobal('matchMedia', (query: string) => ({
-        matches: query.includes('min-width'),
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-      }));
+    it('照官方右侧栏保留打开过的文件：收起不关标签，对话头上的按钮展开回来、编辑器不用重开；离开再回来还在', async () => {
       editFile.mockClear();
       server('elsewhere', '改好了：[季度报告](report.docx)，还有[预算](budget.xlsx)');
       here = null;
@@ -420,11 +395,12 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       expect(await screen.findByRole('region', { name: 'budget.xlsx' })).toBeInTheDocument();
       expect(editFile).toHaveBeenCalledTimes(2);
 
-      // 收起：这一栏不见了、侧栏恢复，标签还在；对话头上换成展开按钮
-      await userEvent.click(screen.getByRole('button', { name: '收起打开的文件' }));
-      expect(screen.queryByRole('region', { name: 'budget.xlsx' })).not.toBeInTheDocument();
-      expect(useSidebar.getState().folded).toBe(false);
-      await userEvent.click(screen.getByRole('button', { name: '展开打开的文件' }));
+      // 收起：这一栏藏起来，标签还在；对话头上出现展开按钮
+      await userEvent.click(screen.getByRole('button', { name: '收起右侧边栏' }));
+      await waitFor(() =>
+        expect(screen.queryByRole('region', { name: 'budget.xlsx' })).not.toBeInTheDocument(),
+      );
+      await userEvent.click(screen.getByRole('button', { name: '打开右侧边栏' }));
       expect(await screen.findByRole('region', { name: 'budget.xlsx' })).toBeInTheDocument();
       expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
         'report.docx',
@@ -432,66 +408,101 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       ]);
       expect(editFile).toHaveBeenCalledTimes(2);
 
-      // 收起着点开别的文件：进标签、展开这一栏
-      await userEvent.click(screen.getByRole('button', { name: '收起打开的文件' }));
-      await userEvent.click(screen.getByRole('button', { name: '季度报告' }));
-      expect(await screen.findByRole('region', { name: 'report.docx' })).toBeInTheDocument();
-
-      // 离开这段对话再回来（刷新同理：内存里的没了，从这台浏览器的存储里恢复）：标签和当前那个都在，
-      // 只打开当前那个，没点到的不先开编辑器
+      // 离开这段对话再回来：标签和当前那个都在（官方按会话记在浏览器里）
       page.unmount();
-      useFileTabsStore.setState({ byConversation: {} });
-      editFile.mockClear();
       renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
-      expect(await screen.findByRole('region', { name: 'report.docx' })).toBeInTheDocument();
+      expect(await screen.findByRole('region', { name: 'budget.xlsx' })).toBeInTheDocument();
       expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual([
         'report.docx',
         'budget.xlsx',
       ]);
-      await waitFor(() => expect(editFile).toHaveBeenCalledTimes(1));
-      expect(editFile).toHaveBeenCalledWith('x1', 'report.docx');
     });
-
-    it('文件面板：右上角「文件」或 ⌘P 打开目录树；点开的文件在右边打开、旁边留着目录树，关掉文件回到目录树', async () => {
-      vi.stubGlobal('matchMedia', (query: string) => ({
-        matches: query.includes('min-width'),
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-      }));
+    it('文件页（官方）：对话头上「文件」或 ⌘⌥P 打开；点开的文件另开标签、交给来源的是相对路径，文件页留着', async () => {
       server('elsewhere', '好了');
       here = null;
       renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
       await userEvent.click(await screen.findByRole('button', { name: '文件' }));
-      const files = await screen.findByRole('region', { name: '文件' });
-      expect(within(files).getByTitle('/w')).toBeInTheDocument();
-      // 只开目录树时对话栏不收窄、侧栏不收起
-      expect(useSidebar.getState().folded).toBe(false);
-      await userEvent.click(await within(files).findByRole('button', { name: 'report.docx' }));
-      const pane = await screen.findByRole('region', { name: 'report.docx' });
-      expect(editFile).toHaveBeenCalledWith('x1', 'report.docx');
-      expect(within(pane).getByRole('treeitem', { current: true })).toHaveTextContent('report.docx');
-      expect(useSidebar.getState().folded).toBe(true);
-      // 不能编辑的也在右边打开（文件面板开着），不盖抽屉
-      await userEvent.click(within(pane).getByRole('button', { name: 'notes.md' }));
-      expect(await screen.findByRole('region', { name: 'notes.md' })).toBeInTheDocument();
-      expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-      // 两个都成了标签；关掉一个回到另一个，都关掉回到目录树；⌘P 关掉文件面板
-      expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['report.docx', 'notes.md']);
-      await userEvent.click(screen.getByRole('button', { name: '关闭 notes.md' }));
+      // 标题行是工作文件夹的位置（官方 PathLabel）
+      await waitFor(() => expect(document.querySelector('[data-files-path]')).toHaveTextContent('/w'));
+      await userEvent.click(await screen.findByRole('button', { name: 'report.docx' }));
       expect(await screen.findByRole('region', { name: 'report.docx' })).toBeInTheDocument();
-      await userEvent.click(screen.getByRole('button', { name: '关闭 report.docx' }));
-      expect(await screen.findByRole('region', { name: '文件' })).toBeInTheDocument();
-      await userEvent.keyboard('{Meta>}p{/Meta}');
-      expect(screen.queryByRole('region', { name: '文件' })).not.toBeInTheDocument();
+      expect(editFile).toHaveBeenCalledWith('x1', 'report.docx');
+      expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['文件', 'report.docx']);
+      // ⌘⌥P 回到文件页（已开着就聚焦，不另开）
+      await userEvent.keyboard('{Meta>}{Alt>}p{/Alt}{/Meta}');
+      await waitFor(() =>
+        expect(screen.getByRole('tab', { name: /^文件/ })).toHaveAttribute('aria-selected', 'true'),
+      );
+      expect(screen.getAllByRole('tab')).toHaveLength(2);
       expect(listFiles).toHaveBeenCalledWith('x1', '');
     });
-
+    it('文件标签照官方的头部：路径、打开方式（Markdown / 代码）、自动换行、重新读取；头部末端开目录树，树上点别的文件在本标签换过去', async () => {
+      server('elsewhere', '好了');
+      here = null;
+      renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
+      await userEvent.click(await screen.findByRole('button', { name: '文件' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'notes.md' }));
+      const tab = await screen.findByRole('region', { name: 'notes.md' });
+      // 路径照官方：这段对话工作文件夹里的绝对路径
+      expect(tab.querySelector('.kw-file-tab-path')).toHaveTextContent('/w/notes.md');
+      // 默认按 Markdown 渲染；打开方式里换成「代码」看原文
+      expect(await within(tab).findByRole('heading', { name: '季度报告' })).toBeInTheDocument();
+      expect(within(tab).queryByRole('button', { name: '自动换行' })).toBeNull();
+      await userEvent.click(within(tab).getByRole('button', { name: '打开方式' }));
+      await userEvent.click(await screen.findByText('代码'));
+      await waitFor(() => expect(tab.querySelector('.kw-preview-text')).toHaveTextContent('# 季度报告'));
+      // 看原文时能关掉自动换行（默认开）
+      const wrap = within(tab).getByRole('button', { name: '自动换行' });
+      expect(wrap).toHaveAttribute('aria-pressed', 'true');
+      await userEvent.click(wrap);
+      expect(tab.querySelector('.kw-preview-text')).toHaveClass('is-nowrap');
+      // 重新读取文件：再读一次
+      const reads = readFile.mock.calls.length;
+      await userEvent.click(within(tab).getByRole('button', { name: '重新读取文件' }));
+      await waitFor(() => expect(readFile.mock.calls.length).toBeGreaterThan(reads));
+      // 目录树在正文右边，在树上点别的文件：本标签换成它，不另开
+      await userEvent.click(within(tab).getByRole('button', { name: '显示文件树' }));
+      await userEvent.click(await within(tab).findByRole('button', { name: 'report.docx' }));
+      expect(await screen.findByRole('region', { name: 'report.docx' })).toBeInTheDocument();
+      expect(screen.getAllByRole('tab').map((item) => item.textContent)).toEqual(['文件', 'report.docx']);
+    });
+    it('文件标签跟着文件变：可能变了时按版本号比，变了才重新读；文件不在了在头部上方说一句，旧内容留着', async () => {
+      statFile.mockResolvedValue({ version: 'v1' });
+      server('elsewhere', '好了');
+      here = null;
+      renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
+      await userEvent.click(await screen.findByRole('button', { name: '文件' }));
+      await userEvent.click(await screen.findByRole('button', { name: 'notes.md' }));
+      const tab = await screen.findByRole('region', { name: 'notes.md' });
+      expect(await within(tab).findByRole('heading', { name: '季度报告' })).toBeInTheDocument();
+      await waitFor(() => expect(statFile).toHaveBeenCalledWith('x1', 'notes.md'));
+      // 来源说这一层可能变了（云端是每轮回答结束）：通知跟着根目录的那几处
+      const maybeChanged = () =>
+        act(() => {
+          watchFiles.mock.calls.filter(([, path]) => path === '').forEach(([, , listener]) => listener());
+        });
+      const reads = () => readFile.mock.calls.filter(([, path]) => path === 'notes.md').length;
+      const before = reads();
+      const asked = statFile.mock.calls.length;
+      maybeChanged();
+      await waitFor(() => expect(statFile.mock.calls.length).toBeGreaterThan(asked));
+      expect(reads()).toBe(before);
+      // 版本号变了：重新读
+      statFile.mockResolvedValue({ version: 'v2' });
+      maybeChanged();
+      await waitFor(() => expect(reads()).toBeGreaterThan(before));
+      // 文件不在了：头部上方说一句，正文还在
+      statFile.mockResolvedValue('gone');
+      maybeChanged();
+      expect(await within(tab).findByText('文件不存在，可能已被移动或删除')).toBeInTheDocument();
+      expect(within(tab).getByRole('heading', { name: '季度报告' })).toBeInTheDocument();
+      // 又找到了：收起
+      statFile.mockResolvedValue({ version: 'v2' });
+      maybeChanged();
+      await waitFor(() => expect(within(tab).queryByText('文件不存在，可能已被移动或删除')).toBeNull());
+      statFile.mockResolvedValue({ version: 'v1' });
+    });
     it('消息上带的附件点得开：Word 先要一份同名副本、按副本在编辑器里打开；PDF 只读预览原件；没有路径的只是文字', async () => {
-      vi.stubGlobal('matchMedia', (query: string) => ({
-        matches: query.includes('min-width'),
-        addEventListener: () => undefined,
-        removeEventListener: () => undefined,
-      }));
       copyFile.mockClear();
       server('elsewhere', '收到', [
         { name: '简介.docx', size: 10, path: 'input/简介.docx' },
@@ -509,10 +520,12 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       expect(copyFile).toHaveBeenCalledWith('x1', { path: 'input/简介.docx' });
       expect(await within(pane).findByTitle('编辑 简介.docx')).toBeInTheDocument();
       expect(editFile).toHaveBeenCalledWith('x1', '简介.docx');
-      await userEvent.click(within(pane).getByRole('button', { name: '关闭 简介.docx' }));
+      await userEvent.click(
+        within(screen.getByRole('tab', { name: /简介\.docx/ })).getByRole('button', { name: '关闭' }),
+      );
 
       await userEvent.click(within(chips).getByRole('button', { name: /合同\.pdf/ }));
-      expect(await screen.findByRole('dialog', { name: /合同\.pdf/ })).toBeInTheDocument();
+      expect(await screen.findByRole('region', { name: /合同\.pdf/ })).toBeInTheDocument();
       await waitFor(() => expect(readFile).toHaveBeenCalledWith('x1', 'input/合同.pdf'));
       expect(copyFile).toHaveBeenCalledTimes(1);
     });
@@ -524,21 +537,24 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
       const chips = await screen.findByRole('list', { name: '这条消息带的附件' });
       await userEvent.click(await within(chips).findByRole('button', { name: /报价\.xlsx/ }));
-      expect(await screen.findByRole('dialog', { name: /报价\.xlsx/ })).toBeInTheDocument();
+      expect(await screen.findByRole('region', { name: /报价\.xlsx/ })).toBeInTheDocument();
       expect(copyFile).toHaveBeenCalledWith('x1', { path: 'input/报价.xlsx' });
       expect(editFile).toHaveBeenLastCalledWith('x1', 'input/报价.xlsx');
     });
 
-    it('窗口太窄放不下两栏：能编辑的 Word 也照旧开在抽屉里', async () => {
+    it('窗口窄于 768px：右侧工作区照官方自动全屏', async () => {
+      vi.stubGlobal('innerWidth', 600);
       server('elsewhere', '改好了：[季度报告](report.docx)');
       here = null;
       renderWithApp(<ChatPage />, { route: '/chat/x1', path: '/chat/:conversationId' });
       await userEvent.click(await screen.findByRole('button', { name: '季度报告' }));
-      const sheet = await screen.findByRole('dialog', { name: /report\.docx/ });
-      expect(await within(sheet).findByTitle('编辑 report.docx')).toBeInTheDocument();
-      expect(useSidebar.getState().folded).toBe(false);
+      const pane = await screen.findByRole('region', { name: 'report.docx' });
+      expect(await within(pane).findByTitle('编辑 report.docx')).toBeInTheDocument();
+      expect(pane.closest('[data-sidebar-right-panel]')).toHaveAttribute(
+        'data-sidebar-right-panel',
+        'fullscreen',
+      );
     });
-
     it('这里不能继续（在别的电脑上执行）：文件链接只是文字', async () => {
       server('elsewhere', ANSWER);
       here = '在另一台电脑上执行';
@@ -579,7 +595,7 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       const deck = await screen.findByRole('button', { name: '简报' });
       expect(screen.getByRole('link', { name: /官网/ })).toBeInTheDocument();
       await userEvent.click(deck);
-      const sheet = await screen.findByRole('dialog', { name: /deck\.pptx/ });
+      const sheet = await screen.findByRole('region', { name: /deck\.pptx/ });
       expect(await within(sheet).findByText('PDF 阅读器：%PDF-服务端转的 out/deck.pptx')).toBeInTheDocument();
       // 云端对话给不出编辑：Office 文件说清楚只能预览、去哪能改
       expect(within(sheet).getByText(/暂时只能预览，不能编辑/)).toBeInTheDocument();

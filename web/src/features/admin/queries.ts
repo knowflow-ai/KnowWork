@@ -10,6 +10,7 @@ export const KEYS = {
   grants: ['admin', 'grants'],
   providers: ['admin', 'model-providers'],
   models: ['admin', 'models'],
+  modelDefaults: ['admin', 'model-defaults'],
   usage: ['admin', 'usage'],
   sources: ['knowledge-sources'],
   knowledgeBases: ['knowledge-bases'],

@@ -21,7 +21,7 @@ from .core import ADMIN_ACTION, Authorizer
 from .errors import Conflict, Denied, Invalid, ModelsError, NotFound, Unavailable
 from .probe import DEFAULT_PROBE_TIMEOUT, pick_capability, probe
 from .recorder import GroupBy, UsageRecorder
-from .schemas import Capability, ModelCreate, ModelUpdate, ProviderCreate, ProviderUpdate
+from .schemas import Capability, ModelCreate, ModelDefaultsUpdate, ModelUpdate, ProviderCreate, ProviderUpdate
 from .service import ModelCatalog
 
 _STATUS = {Denied: 403, NotFound: 404, Conflict: 409, Invalid: 422, Unavailable: 503}
@@ -85,6 +85,19 @@ def _providers(router: APIRouter, catalog: ModelCatalog, Admin) -> None:
 
 
 def _models(router: APIRouter, catalog: ModelCatalog, Admin, http: httpx.AsyncClient, timeout: float) -> None:
+    @router.get("/model-defaults")
+    async def model_defaults(who: Admin):
+        """默认模型
+        chat 是对话默认模型、background 是后台任务模型的 id，没选为 null；in_use 是此刻实际落到的模型 id。"""
+        return await _call(catalog.model_defaults(who.user_id))
+
+    @router.put("/model-defaults")
+    async def set_model_defaults(body: ModelDefaultsUpdate, who: Admin):
+        """设置默认模型
+        只改带了的那一项；给 null 是不选：对话默认退回自动（别名叫 default 的，没有就用最早添加的对话模型），
+        后台任务跟对话默认一样。"""
+        return await _call(catalog.set_model_defaults(who.user_id, body))
+
     @router.get("/models")
     async def list_models(who: Admin):
         """列出模型"""

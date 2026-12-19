@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.1.9-2b7de9" alt="Version: v0.1.9"></a>
+  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.2.0-2b7de9" alt="Version: v0.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License: Apache 2.0"></a>
   <a href="https://www.npmjs.com/package/@deepseek-ai/dsh"><img src="https://img.shields.io/badge/built%20on-DeepSeek%20Harness-4D6BFE" alt="Built on DeepSeek Harness"></a>
 </p>
@@ -185,7 +185,7 @@ deploy/install.sh
 不在网卡上，用 `deploy/install.sh --url http://公网IP:8080` 指定，并在安全组里放行 8080 端口。浏览器打开后按下面三步走。
 
 1. 按初始化向导创建管理员；
-2. 到「管理 → 模型」添加模型厂商和模型，模型别名填 `default`；
+2. 到「管理 → 模型」添加模型厂商和对话模型（第一个对话模型自动当默认，要换在模型列表上方的「对话默认」里选）；
 3. 回到工作台，开始第一个任务。
 
 > 会话沙箱默认打开，需要把本机的 `docker.sock` 挂给业务服务，这等于给了它宿主机 root 权限，只适合私有化单机部署。
@@ -350,7 +350,7 @@ cd server && uv sync && uv run python ../scripts/dev_stack.py
 
 ## 现状与路线图
 
-当前版本 v0.1.9，接口和数据结构在 1.0 之前还可能变。已知限制见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 v0.2.0，接口和数据结构在 1.0 之前还可能变。已知限制见 [CHANGELOG.md](CHANGELOG.md)。
 
 接下来要做：技能验证台（用例、结构断言、草稿版对比发布版）、场景包、固定工作流的界面、备份与恢复、修改密码与禁用账号。
 

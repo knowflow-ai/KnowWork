@@ -43,6 +43,11 @@ function api(extra = {}) {
     [`DELETE ${B}/models/*`]: ok(),
     [`POST ${B}/models/*/test`]: jsonResponse({ ok: true, latency_ms: 85, message: '' }),
     [`GET ${B}/check`]: jsonResponse({ allowed: true }),
+    [`GET ${B}/model-defaults`]: jsonResponse({
+      chat: null,
+      background: null,
+      in_use: { chat: 'm1', background: 'm1' },
+    }),
     ...extra,
   });
 }
@@ -63,6 +68,71 @@ describe('模型', () => {
     renderWithApp(<ModelsPage />);
     await screen.findByText('chat-default');
     expect(screen.getAllByRole('tab').map((tab) => tab.textContent)).toEqual(['模型', '厂商', '文档解析']);
+  });
+
+  it('默认模型：工具栏里选对话默认、后台任务，只列对话模型，选了马上保存；表里标出实际在用的', async () => {
+    const SMALL = { ...MODEL, id: 'm2', alias: 'small', name: 'qwen-small' };
+    const OFF = { ...MODEL, id: 'm4', alias: 'old', name: 'qwen-old', enabled: false };
+    const VECTOR = { ...MODEL, id: 'm3', alias: 'bge', name: 'bge-m3', capabilities: ['embedding'] };
+    const calls = api({
+      [`GET ${B}/models`]: jsonResponse([MODEL, SMALL, OFF, VECTOR]),
+      [`GET ${B}/model-defaults`]: jsonResponse({
+        chat: null,
+        background: 'm2',
+        in_use: { chat: 'm1', background: 'm2' },
+      }),
+      [`PUT ${B}/model-defaults`]: jsonResponse({
+        chat: 'm1',
+        background: 'm2',
+        in_use: { chat: 'm1', background: 'm2' },
+      }),
+    });
+    const rowOf = (name: string) =>
+      screen.getAllByRole('row').find((row) => within(row).queryByText(name)) as HTMLElement;
+    renderWithApp(<ModelsPage />);
+    const section = await screen.findByRole('region', { name: '默认模型' });
+    await waitFor(() =>
+      expect(within(section).getByRole('group', { name: '后台任务模型' })).toHaveTextContent('small'),
+    );
+    expect(within(section).getByRole('group', { name: '对话默认模型' })).toHaveTextContent(
+      '自动 · chat-default',
+    );
+    expect(within(rowOf('deepseek-chat')).getByText('对话默认')).toBeInTheDocument();
+    expect(within(rowOf('qwen-small')).getByText('后台任务')).toBeInTheDocument();
+
+    await userEvent.click(
+      within(within(section).getByRole('group', { name: '对话默认模型' })).getByRole('button'),
+    );
+    expect(screen.queryByRole('option', { name: /bge/ })).not.toBeInTheDocument();
+    expect(screen.getByRole('option', { name: /old.*已停用/ })).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('option', { name: 'chat-default' }));
+    await waitFor(() => expect(calls.find('PUT', `${B}/model-defaults`)).toHaveLength(1));
+    expect(calls.find('PUT', `${B}/model-defaults`)[0]?.body).toEqual({ chat: 'm1' });
+    await waitFor(() =>
+      expect(within(section).getByRole('group', { name: '对话默认模型' })).toHaveTextContent(
+        /^chat-default$/,
+      ),
+    );
+  });
+
+  it('默认模型选的停用了：下拉里写「已停用」，表里标出实际退回去的那个', async () => {
+    const OFF = { ...MODEL, id: 'm4', alias: 'old', name: 'qwen-old', enabled: false };
+    api({
+      [`GET ${B}/models`]: jsonResponse([MODEL, OFF]),
+      [`GET ${B}/model-defaults`]: jsonResponse({
+        chat: 'm4',
+        background: 'm4',
+        in_use: { chat: 'm1', background: 'm1' },
+      }),
+    });
+    renderWithApp(<ModelsPage />);
+    const section = await screen.findByRole('region', { name: '默认模型' });
+    await waitFor(() =>
+      expect(within(section).getByRole('group', { name: '对话默认模型' })).toHaveTextContent('old（已停用）'),
+    );
+    const row = screen.getAllByRole('row').find((r) => within(r).queryByText('deepseek-chat')) as HTMLElement;
+    expect(within(row).getByText('对话默认')).toBeInTheDocument();
+    expect(within(row).queryByText('后台任务')).not.toBeInTheDocument(); // 跟对话默认是同一个，不重复挂
   });
 
   it('列出模型、厂商名与单价，连通测试给出结果', async () => {

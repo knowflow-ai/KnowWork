@@ -122,7 +122,15 @@ export function useConversation(
       if (!conversationId) return;
       const { attachments = [], dropped = [], mentions = [] } = extras;
       const localId = nextLocalId();
-      dispatch({ type: 'local/sent', localId, text, mode, attachments: chipsOf(attachments), mentions });
+      dispatch({
+        type: 'local/sent',
+        localId,
+        text,
+        mode,
+        attachments: chipsOf(attachments),
+        mentions,
+        queueable: actions.queue !== undefined,
+      });
       const turn = turnRequest(text, mode, {
         language: currentReplyLanguage(),
         answerMode: answerMode ?? currentAnswerMode(),

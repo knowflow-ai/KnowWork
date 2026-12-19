@@ -10,6 +10,9 @@ from knowwork_server.kernel.contract import (
     PendingQuestion,
     Question,
     QuestionOption,
+    WorkspaceFileStat,
+    WorkspaceListing,
+    WorkspaceSearchResult,
 )
 
 HOLD = object()  # 保持连接不再发帧，直到被取消
@@ -56,9 +59,20 @@ class FakeKernel:
         self.skill_rotations: list[tuple[str, str]] = []
         self.disposed: list[str] = []
         self.dispose_effects: list = []
+        self.forgotten: list[str] = []
+        self.activities: dict = {}  # 各会话在跑的工作（宿主问官方 workspace/session-activity 的结果），没有的为空
+        self.activity_asked: list[str] = []
+        self.activity_effects: list = []  # 依次作用于 activity：异常则抛出
+        self.stopped_activity: list[str] = []
+        self.stop_activity_effects: list = []  # 依次作用于 stop_activity：异常则抛出
+        self.workspace_asked: list = []  # 文件页问过的：("list" | "search", 会话, 路径或关键词)
+        self.workspace_listings: dict = {}  # (会话, 路径) → WorkspaceListing；没设的回空目录
         self.tool_rotation_effects: list = []  # 依次作用于 rotate_tool_credential：异常则抛出
         self.cancelled: list[str] = []
         self.answered: list[tuple[str, str, object]] = []
+        self.question_steps: list[tuple[str, str, str]] = []  # 限时提问的认领与到时：（动作, 会话, 题）
+        self.queued: list = []  # 排在下一轮的消息（QueuedMessage）
+        self.queue_steps: list[tuple] = []  # 改排队：（会话, 消息, 动作, 原话）
         self.answer_effects: list = []  # 依次作用于 answer_question：异常则抛出
         self.plugin_tool_effects: list = []  # 依次作用于 call_plugin_tool：异常则抛出
         self.plugin_calls: list[tuple] = []
@@ -112,6 +126,34 @@ class FakeKernel:
         if isinstance(effect, BaseException):
             raise effect
 
+    async def forget(self, session_id):
+        self.forgotten.append(session_id)
+
+    async def activity(self, session_id):
+        self.activity_asked.append(session_id)
+        effect = self.activity_effects.pop(0) if self.activity_effects else None
+        if isinstance(effect, BaseException):
+            raise effect
+        return tuple(self.activities.get(session_id, ()))
+
+    async def stop_activity(self, session_id):
+        self.stopped_activity.append(session_id)
+        effect = self.stop_activity_effects.pop(0) if self.stop_activity_effects else None
+        if isinstance(effect, BaseException):
+            raise effect
+
+    async def list_workspace(self, session_id, path):
+        self.workspace_asked.append(("list", session_id, path))
+        return self.workspace_listings.get((session_id, path), WorkspaceListing(path=path))
+
+    async def search_workspace(self, session_id, request):
+        self.workspace_asked.append(("search", session_id, request.query))
+        return WorkspaceSearchResult()
+
+    async def stat_workspace_file(self, session_id, path):
+        self.workspace_asked.append(("stat", session_id, path))
+        return WorkspaceFileStat(version="v1", size=0)
+
     async def pending_approvals(self, session_id):
         return [PendingApproval(id="a1", tool_name="t")]
 
@@ -137,6 +179,18 @@ class FakeKernel:
         if isinstance(effect, BaseException):
             raise effect
         self.answered.append((session_id, question_id, answer))
+
+    async def list_queue(self, session_id):
+        return list(self.queued)
+
+    async def update_queue(self, session_id, item_id, action, text=None):
+        self.queue_steps.append((session_id, item_id, action, text))
+
+    async def hold_question(self, session_id, question_id):
+        self.question_steps.append(("hold", session_id, question_id))
+
+    async def time_out_question(self, session_id, question_id):
+        self.question_steps.append(("timeout", session_id, question_id))
 
     async def rotate_model_credential(self, token):
         self.rotated.append(token)

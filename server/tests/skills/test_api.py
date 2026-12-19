@@ -180,6 +180,14 @@ async def test_labelled_kinds_are_ordinary_skills_with_a_label(env, client):
         plain_sub = (await http.post(f"{me}/{plain}/submission", headers=who("dave"))).json()
         assert "kindLabel" not in plain_sub and "title" not in plain_sub
 
+    # 审计页写技能名同一个规则：带类型的用类型给的标题，别的用技能名；看不到的不给（页面退回编号）
+    from knowwork_server.access.rls import set_workspace
+    from knowwork_server.skills.audit_names import skill_names
+    async with env.sessionmaker() as session, session.begin():
+        await set_workspace(session, "ws1")
+        names = await skill_names(env.skills.kinds)(session, [plain, flow, space, "gone"])
+    assert names == {plain: "my-notes", flow: "合同初审", space: "合同初审"}
+
 
 async def test_request_body_checks(client):
     bad_type = await client.post("/api/workspaces/ws1/skills", content=b"x",

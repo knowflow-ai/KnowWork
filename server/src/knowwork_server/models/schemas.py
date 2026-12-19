@@ -59,6 +59,16 @@ class ProviderUpdate(_Input):
         return None if value is None else _check_base_url(value)
 
 
+ModelId = Annotated[str, Field(pattern=r"^[A-Za-z0-9_.\-]{1,64}$")]
+
+
+class ModelDefaultsUpdate(_Input):
+    """改默认模型：只改带了的那一项；给 null 是不选（对话默认退回自动规则，后台任务跟对话默认一样）。"""
+
+    chat: ModelId | None = None
+    background: ModelId | None = None
+
+
 class ModelCreate(_Input):
     provider_id: Annotated[str, Field(min_length=1, max_length=64)]
     alias: Alias

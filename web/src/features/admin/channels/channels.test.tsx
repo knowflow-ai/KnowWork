@@ -489,6 +489,31 @@ describe('网页嵌入', () => {
     await userEvent.click(await screen.findByRole('button', { name: '重置' }));
     await waitFor(() => expect(calls.find('POST', `${B}/ch3/web-key`)).toHaveLength(1));
   });
+
+  it('预览：嵌入代码最上面一节能打开、复制预览页的链接；行上「更多」里也能打开', async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { ...navigator, clipboard: { writeText } });
+    const open = vi.fn();
+    vi.stubGlobal('open', open);
+    routeFetch({
+      [`GET ${B}`]: jsonResponse({ items: [WEB_CHANNEL] }),
+      [`GET ${B}/answer-modes`]: jsonResponse({ items: MODES }),
+    });
+    renderWithApp(<ChannelsPage />);
+    const row = (await screen.findByText('官网智能体', { selector: 'td *, td' })).closest(
+      'tr',
+    ) as HTMLElement;
+    const url = `${window.location.origin}/preview/${encodeURIComponent('default~abcdefghijklmnopqrstuvwx')}`;
+    await userEvent.click(within(row).getByRole('button', { name: /更多/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '预览' }));
+    expect(open).toHaveBeenLastCalledWith(url, '_blank', 'noopener');
+    await userEvent.click(within(row).getByRole('button', { name: '嵌入代码' }));
+    const sheet = await screen.findByRole('dialog');
+    await userEvent.click(within(sheet).getByRole('button', { name: '复制链接' }));
+    expect(writeText).toHaveBeenCalledWith(url);
+    await userEvent.click(within(sheet).getByRole('button', { name: '打开预览' }));
+    expect(open).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe('网页嵌入的认证访问', () => {

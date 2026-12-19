@@ -123,12 +123,20 @@ def test_sandbox_image_is_build_only_behind_a_profile():
     text = COMPOSE.read_text()
     assert "deploy/docker/sandbox.Dockerfile" in text and "profiles: [sandbox]" in text
     dockerfile = (REPO / "deploy" / "docker" / "sandbox.Dockerfile").read_text()
-    for needle in ("python:3.12-slim-trixie", "node:24", "jq", "pandas", "openpyxl", "python-docx", "matplotlib",
-                   "useradd -u 1000", "/workspace",
+    for needle in ("python:3.12-slim-trixie", "node:24", "jq", "useradd -u 1000", "/workspace",
                    # 自带 Office 技能的工具链（照搬 KnowFlow）
                    "libreoffice-writer-nogui", "libreoffice-calc-nogui", "libreoffice-impress-nogui", "poppler-utils",
-                   "pandoc", "docx@", "pptxgenjs@", "markitdown", "/opt/knowwork/office"):
+                   "pandoc", "/opt/knowwork/office",
+                   # 库按锁文件装（deploy/docker/sandbox/），间接依赖不漂移
+                   "--require-hashes --only-binary :all: -r /tmp/sandbox-python/requirements.txt", "npm ci --prefix /opt/knowwork/node"):
         assert needle in dockerfile, needle
+    locked = REPO / "deploy" / "docker" / "sandbox"
+    python = (locked / "python" / "requirements.txt").read_text()
+    for name in ("pandas==", "openpyxl==", "python-docx==", "matplotlib==", "markitdown=="):
+        assert f"\n{name}" in python, name
+    node = json.loads((locked / "node" / "package-lock.json").read_text())["packages"]
+    for name in ("docx", "pptxgenjs"):
+        assert f"node_modules/{name}" in node, name
 
 
 def test_host_link_has_only_api_host_worker_and_model_gateway():

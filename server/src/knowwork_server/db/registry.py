@@ -62,6 +62,7 @@ RLS_TABLES = (
     "model",
     "usage_record",
     "usage_daily",
+    "model_default",
     "knowledge_source",
     "citation_catalog",
     "citation",

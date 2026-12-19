@@ -50,9 +50,6 @@ export interface MentionSkill {
   readonly title?: string;
 }
 
-/** 技能给人看的名字 */
-export const skillTitle = (skill: MentionSkill): string => skill.title || skill.name;
-
 /** 能 @ 的 MCP 服务：工具已经在对话里的（不用连接的、已连接的）。 */
 export interface MentionService {
   /** 服务标识，工具名前缀 mcp__标识__ 里那段 */

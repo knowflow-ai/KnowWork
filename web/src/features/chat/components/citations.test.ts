@@ -1,21 +1,28 @@
 import { describe, expect, it } from 'vitest';
-import {
-  CITE_PREFIX,
-  citedFiles,
-  citedNumbers,
-  IMAGE_PREFIX,
-  markCitations,
-  withoutImages,
-} from './citations';
+import { CITE_PREFIX, citationOf, citedFiles, citedNumbers, markCitations, withoutImages } from './citations';
 
 describe('引用标记', () => {
-  it('认 [n]、[ID:n]、[^n]，连写也行', () => {
-    // 链接的 title 是编号前面那句话，点开时按它框出原文那一块（claim.ts）
+  it('认 [n]、[ID:n]、[^n]，连写也行；编号前面那句话放在链接地址里（官方渲染不留链接标题）', () => {
+    const claim = encodeURIComponent('期限 30 天');
     expect(markCitations('期限 30 天[1][3]。')).toBe(
-      `期限 30 天[1](${CITE_PREFIX}1 "期限 30 天")[3](${CITE_PREFIX}3 "期限 30 天")。`,
+      `期限 30 天[1](${CITE_PREFIX}1?claim=${claim})[3](${CITE_PREFIX}3?claim=${claim})。`,
     );
-    expect(markCitations('a[ID:2] b[^4]')).toBe(`a[2](${CITE_PREFIX}2 "a") b[4](${CITE_PREFIX}4 "a b")`);
+    expect(markCitations('a[ID:2] b[^4]')).toBe(
+      `a[2](${CITE_PREFIX}2?claim=a) b[4](${CITE_PREFIX}4?claim=a%20b)`,
+    );
     expect(markCitations('[1]')).toBe(`[1](${CITE_PREFIX}1)`);
+    // 括号也转掉，链接地址不会提前结束；解回来还是原话
+    const marked = markCitations('他说(可以)[2]');
+    expect(marked).toBe(`他说(可以)[2](${CITE_PREFIX}2?claim=%E4%BB%96%E8%AF%B4%28%E5%8F%AF%E4%BB%A5%29)`);
+    expect(citationOf(`${CITE_PREFIX}2?claim=%E4%BB%96%E8%AF%B4%28%E5%8F%AF%E4%BB%A5%29`)).toEqual({
+      index: 2,
+      claim: '他说(可以)',
+    });
+  });
+
+  it('引用目录拉到后，目录里没有的编号去掉', () => {
+    const sources = { 1: { title: '制度' } };
+    expect(markCitations('a[1] b[9]', sources)).toBe(`a[1](${CITE_PREFIX}1?claim=a) b`);
   });
 
   it('不碰 Markdown 链接与脚注定义', () => {
@@ -23,13 +30,27 @@ describe('引用标记', () => {
     expect(markCitations('[1]: http://x')).toBe('[1]: http://x');
   });
 
-  it('回答里的图 [IMG:n:j] 改写成图片链接；照抄的整段图片标记归一成编号', () => {
-    expect(markCitations('报销分三步[1]。\n[IMG:1:0]')).toBe(
-      `报销分三步[1](${CITE_PREFIX}1 "报销分三步")。\n[图](${IMAGE_PREFIX}1-0)`,
+  it('回答里的图 [IMG:n:j] 改写成写着绝对地址的图片（说明取出处里的图注）；照抄的整段图片标记归一成编号；找不到这张图先不显示', () => {
+    const sources = {
+      1: { title: '报销制度', images: [{ url: '/i/1-0.png', caption: '报销流程' }] },
+      3: {
+        title: '说明书',
+        images: [
+          { url: '/i/3-0.png', caption: '' },
+          { url: '/i/3-1.png', caption: '' },
+          { url: '/i/3-2.png', caption: '流程[图]' },
+        ],
+      },
+    };
+    const absolute = (url: string) => `https://kw.test${url}`;
+    expect(markCitations('报销分三步[1]。\n[IMG:1:0]', sources, absolute)).toBe(
+      `报销分三步[1](${CITE_PREFIX}1?claim=${encodeURIComponent('报销分三步')})。\n![报销流程](<https://kw.test/i/1-0.png>)`,
     );
-    expect(markCitations('<image id="IMG:3:2"><caption>流程图</caption></image>')).toBe(
-      `[图](${IMAGE_PREFIX}3-2)`,
+    expect(markCitations('<image id="IMG:3:2"><caption>流程图</caption></image>', sources, absolute)).toBe(
+      '![流程 图](<https://kw.test/i/3-2.png>)',
     );
+    expect(markCitations('[IMG:1:5]', sources)).toBe('');
+    expect(markCitations('[IMG:1:0]')).toBe('');
   });
 
   it('流式输出到一半的图片编号先不显示', () => {

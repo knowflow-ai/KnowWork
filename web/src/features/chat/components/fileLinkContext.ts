@@ -4,7 +4,7 @@
  */
 import { createContext, useContext } from 'react';
 import type { AttachmentSource } from '../sources';
-import type { ExtensionTarget } from '../hooks/fileTabs';
+import type { ExtensionTarget } from '../hooks/paneTargets';
 import type { FileTarget } from './fileLinks';
 
 export interface FileOpener {

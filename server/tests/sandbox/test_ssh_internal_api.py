@@ -8,7 +8,7 @@ from starlette.websockets import WebSocketDisconnect
 from knowwork_server.sandbox.internal_api import build_internal_router
 from knowwork_server.sandbox.ssh_pipe import InvalidKey, SshIdentity
 
-from .test_internal_api import FakeSandbox, FakeTokens
+from .test_internal_api import FakeTokens
 
 PREFIX = "/internal/extensions/sandbox"
 KEY = "ssh-ed25519 " + "A" * 68
@@ -31,8 +31,7 @@ class FakeSsh:
 
 def _client(ssh, *, member: bool = True) -> TestClient:
     app = FastAPI()
-    app.include_router(build_internal_router(FakeSandbox(), FakeTokens(), lambda _u, _w: member,
-                                             max_timeout_seconds=600, ssh=ssh))
+    app.include_router(build_internal_router(FakeTokens(), lambda _u, _w: member, ssh=ssh))
     return TestClient(app)
 
 

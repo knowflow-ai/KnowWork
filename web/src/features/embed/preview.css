@@ -1,0 +1,89 @@
+/*
+ * 网页接入的预览页（PreviewPage.tsx）：顶上一行说明，下面一张示意网页（灰色占位块），只为衬出右下角真实的悬浮窗。
+ * 这里只有布局和占位块，说明文字用通用的次要文字样式。
+ */
+.kw-preview {
+  min-height: 100dvh;
+  background: var(--color-surface);
+}
+
+.kw-preview-note {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 12px;
+  padding: 12px 24px;
+  border-bottom: 1px solid var(--color-border-subtle);
+  font-size: var(--font-text-sm-size);
+}
+
+.kw-preview-site {
+  display: flex;
+  flex-direction: column;
+  gap: 48px;
+  max-width: 1080px;
+  margin: 0 auto;
+  padding: 24px;
+}
+
+.kw-preview-site-nav {
+  display: flex;
+  align-items: center;
+  gap: 24px;
+}
+
+.kw-preview-site-hero {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-width: 560px;
+}
+
+.kw-preview-site-cards {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 20px;
+}
+
+.kw-preview-block {
+  display: block;
+  border-radius: var(--radius-md);
+  background: var(--color-surface-tertiary);
+}
+
+.kw-preview-block.is-logo {
+  width: 112px;
+  height: 28px;
+  margin-right: auto;
+}
+
+.kw-preview-block.is-link {
+  width: 64px;
+  height: 12px;
+}
+
+.kw-preview-block.is-title {
+  width: 80%;
+  height: 36px;
+}
+
+.kw-preview-block.is-line {
+  width: 100%;
+  height: 14px;
+}
+
+.kw-preview-block.is-line.is-short {
+  width: 60%;
+}
+
+.kw-preview-block.is-button {
+  width: 132px;
+  height: 40px;
+  margin-top: 10px;
+  border-radius: var(--radius-full);
+}
+
+.kw-preview-block.is-card {
+  height: 180px;
+  border-radius: var(--radius-xl);
+}

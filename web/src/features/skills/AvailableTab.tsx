@@ -25,16 +25,17 @@ const ORDER: readonly SkillSource[] = ['platform', 'workspace', 'bundled', 'pers
 const metaOf = (skill: AvailableSkill) =>
   [skill.kindLabel, SOURCE_TEXT[skill.source], versionText(skill.version)].filter(Boolean).join(' · ');
 
-/** 在对话里用：新对话，输入框里点名这个技能 */
-function UseInChat({ name }: { readonly name: string }) {
+/** 在对话里用：新对话，输入框里点名这个技能（胶囊写给人看的名字，宿主按内部名 id 加载） */
+function UseInChat({ skill }: { readonly skill: AvailableSkill }) {
   const navigate = useNavigate();
-  const state: NewChatState = { mentions: [{ type: 'skill', id: name, name }] };
+  const title = skillTitle(skill);
+  const state: NewChatState = { mentions: [{ type: 'skill', id: skill.name, name: title }] };
   return (
     <Button
       color="secondary"
       variant="outline"
       size="sm"
-      aria-label={`在对话里用「${name}」`}
+      aria-label={`在对话里用「${title}」`}
       onClick={() => navigate('/chat', { state })}
     >
       在对话里用
@@ -76,7 +77,7 @@ export function AvailableTab() {
                     hue={mark.hue}
                     meta={metaOf(skill)}
                     description={skill.description}
-                    actions={<UseInChat name={skill.name} />}
+                    actions={<UseInChat skill={skill} />}
                   />
                 );
               })}

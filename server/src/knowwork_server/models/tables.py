@@ -3,7 +3,8 @@
 - model_provider：厂商与 API 地址，密钥只存 AES-256-GCM 密文与末四位；
 - model：厂商下的一个模型，alias 是宿主请求里写的名字，name 是厂商侧的模型名；
 - usage_record：每次模型调用一条（来自宿主事件流），不存提示词与回答原文；
-- usage_daily：按天、用户、模型汇总，管理页直接读它。
+- usage_daily：按天、用户、模型汇总，管理页直接读它；
+- model_default：默认模型，按用途（对话默认、后台任务）各记一个模型，系统管理员在「管理 → 模型」里选。
 """
 
 from datetime import date, datetime
@@ -116,5 +117,18 @@ class UsageDaily(Base):
     cost: Mapped[Decimal] = mapped_column(COST, default=Decimal(0))
 
 
-MODELS_TABLES = tuple(t.__table__ for t in (ModelProvider, Model, UsageRecord, UsageDaily))
-MODELS_RLS_TABLES = ("model_provider", "model", "usage_record", "usage_daily")
+class ModelDefault(Base):
+    """默认模型（2026-12-18）：一个用途一行，记模型 id（改了别名照样认），模型删了这一行跟着删、退回没选。
+    用途见 defaults.py：chat 是对话默认（宿主请求 default 时落到它），background 是后台任务（AI 起草这类批量的活）。"""
+
+    __tablename__ = "model_default"
+
+    workspace_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    purpose: Mapped[str] = mapped_column(String(16), primary_key=True)
+    model_id: Mapped[str] = mapped_column(ForeignKey("model.id", ondelete="CASCADE"), index=True)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
+
+
+MODELS_TABLES = tuple(t.__table__ for t in (ModelProvider, Model, UsageRecord, UsageDaily, ModelDefault))
+MODELS_RLS_TABLES = ("model_provider", "model", "usage_record", "usage_daily", "model_default")

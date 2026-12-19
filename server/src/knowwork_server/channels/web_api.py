@@ -2,7 +2,8 @@
 
 - GET  /api/embed/v1/channels/{web_key}            公开配置（名字、开场白、快捷提问、外观、回答方式）；渠道停用或不存在 404
 - POST /api/embed/v1/channels/{web_key}/sessions   换会话令牌（只放嵌入页内存，之后的对话接口都带它）：公开访问带访客 id，
-                                                   认证访问带接入方后端签的 JWT（web_identity.py）
+                                                   认证访问带接入方后端签的 JWT（web_identity.py）；预览页上已登录的
+                                                   渠道管理员带的是 KnowWork 自己签的会话令牌（channels/api.py 的预览）
 - POST /api/embed/v1/sessions/renew                用着就续：带着还没过期的会话令牌换一个新的
 - GET  /api/embed/v1/frame-ancestors               给网关 auth_request 用（发布令牌由 key 或 X-Original-URI 给）：
                                                    允许嵌入的网站放在响应头 X-Frame-Ancestors
@@ -74,9 +75,12 @@ def build_web_router(web: WebChannels) -> APIRouter:
         """打开网页嵌入，换会话令牌
 
         公开访问带访客 id（嵌入页随机生成）；认证访问带接入方后端用认证密钥签的 JWT（HS256，sub、exp、jti 必填，
-        有效期不超过 10 分钟，只能用一次），认不出或不让进时 403，说明直接给访客看。"""
+        有效期不超过 10 分钟，只能用一次），认不出或不让进时 403，说明直接给访客看。预览页上按本人打开时带的是
+        KnowWork 自己签的会话令牌（emb_ 开头），按续期核对后换一个新的。"""
         try:
-            if body.token is not None:
+            if body.token is not None and body.token.startswith(PREFIX):
+                session = await web.reopen(web_key, body.token, client_ip(request))
+            elif body.token is not None:
                 session = await web.open_identified(web_key, body.token, client_ip(request))
             elif body.visitor is not None:
                 session = await web.open_public(web_key, body.visitor, client_ip(request))

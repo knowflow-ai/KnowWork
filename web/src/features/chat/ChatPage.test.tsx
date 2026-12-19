@@ -566,7 +566,10 @@ describe('ChatPage', () => {
     push(ev.runWaiting(4, 'ap1'));
 
     expect(screen.getByText('等待批准：write_file')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '批准' }));
+    // 审批卡片照官方接管输入框的位置：输入框藏起来（不卸载），卡片上「允许一次」
+    expect(screen.getByText('需要写入文件')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: '允许一次' }));
     await waitFor(() =>
       expect(
         calls.find((c) => c.url === '/api/workspaces/default/conversations/c1/approvals/ap1')?.body,
@@ -630,15 +633,16 @@ describe('ChatPage', () => {
     expect(turns[1]).not.toHaveTextContent('按部门');
     // 确认了这段对话在哪执行（取对话信息回来）后卡片才点得开
     await userEvent.click(await within(turns[1]!).findByRole('button', { name: '预览 总结.md' }));
-    const sheet = await screen.findByRole('dialog', { name: /总结\.md/ });
+    const sheet = await screen.findByRole('region', { name: /总结\.md/ });
     expect(await within(sheet).findByRole('heading', { name: '总结' })).toBeInTheDocument();
     expect(calls.map((c) => c.url)).toContain(
-      `/api/workspaces/default/conversations/c5/files/content?path=${encodeURIComponent('/sessions/c5/out/总结.md')}`,
+      // 宿主写法在入口处换成工作文件夹里的写法，交给来源的是相对路径（服务端三种写法都认）
+      `/api/workspaces/default/conversations/c5/files/content?path=${encodeURIComponent('out/总结.md')}`,
     );
     expect(calls.some((c) => c.url.endsWith('/artifacts'))).toBe(false);
   });
 
-  it('提问：卡片作答后提交到提问接口；回答回来后照 ChatGPT 画成你的一条回复，待办随轮次显示', async () => {
+  it('提问：卡片照官方接管输入框，作答后提交到提问接口；回答回来后是官方答卷气泡，输入框回来；待办条在输入框上方，接管时一起藏起来', async () => {
     renderWithApp(<ChatPage />, { route: '/chat/c6', path: '/chat/:conversationId' });
     act(() => streams[0]?.onStatus?.('connected'));
     push(ev.runStarted(1));
@@ -652,22 +656,29 @@ describe('ChatPage', () => {
     push(ev.questionRequested(4, 'call_1'));
     push(ev.runWaitingInput('4.1', 'call_1'));
 
-    // 这一轮停在提问那里（同 ChatGPT），不再转一行「等待你回答」，卡片上写回答后接着执行
-    expect(screen.queryByText('等待你回答')).toBeNull();
-    expect(screen.getByText('回答后智能体接着执行')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: /计划 · 2 步/ })).toBeInTheDocument();
+    // 这一轮停在提问那里：对话里一行「等待你回答」，卡片在输入框的位置（输入框藏起来）
+    expect(screen.getByText('等待你回答')).toBeInTheDocument();
+    expect(screen.queryByRole('textbox', { name: '消息' })).toBeNull();
+    // 待办条照官方是输入框那一块的一部分：卡片接管时一起藏起来
+    expect(screen.queryByRole('button', { name: /任务/ })).toBeNull();
+    // 推荐项照官方预选
+    expect(screen.getByRole('radio', { name: 'Excel' })).toHaveAttribute('aria-checked', 'true');
     await userEvent.click(screen.getByRole('radio', { name: 'PDF' }));
-    await userEvent.click(screen.getByRole('button', { name: '提交回答' }));
+    await userEvent.click(screen.getByRole('button', { name: '提交' }));
     await waitFor(() =>
       expect(
         calls.find((c) => c.url === '/api/workspaces/default/conversations/c6/questions/call_1')?.body,
       ).toBe('{"answers":[{"id":"fmt","selected":["PDF"]}]}'),
     );
     push(ev.questionAnswered(5, 'call_1', [{ id: 'fmt', selected: ['PDF'] }]));
-    const reply = await screen.findByLabelText('你的回答');
-    expect(reply).toHaveTextContent('格式：PDF');
-    expect(screen.queryByRole('button', { name: '提交回答' })).toBeNull();
+    const reply = await screen.findByRole('group', { name: '问题与回答' });
+    expect(reply).toHaveTextContent('格式');
+    expect(reply).toHaveTextContent('PDF');
+    expect(screen.queryByRole('button', { name: '提交' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: '消息' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: /执行：ask_user_question/ })).toBeNull();
+    // 输入框回来，上方的待办条也回来：一行「任务 · 1 已完成 · 1 进行中」
+    expect(screen.getByRole('button', { name: /任务.*1 已完成.*1 进行中/ })).toBeInTheDocument();
   });
 
   it('提问已结束（后端 question_not_found）：提示原因，卡片标成失效', async () => {
@@ -684,10 +695,12 @@ describe('ChatPage', () => {
     push(ev.runStarted(1));
     push(ev.questionRequested(2, 'call_1'));
     await userEvent.click(screen.getByRole('radio', { name: 'PDF' }));
-    await userEvent.click(screen.getByRole('button', { name: '提交回答' }));
+    await userEvent.click(screen.getByRole('button', { name: '提交' }));
     expect(await screen.findByText('这个问题已经结束，不能再回答')).toBeInTheDocument();
-    expect(screen.getByText('这个问题已经结束，请在输入框里直接回复')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '提交回答' })).toBeNull();
+    expect(await screen.findByText('这个问题已经结束，请在输入框里直接回复')).toBeInTheDocument();
+    // 卡片撤下，输入框回来
+    expect(screen.queryByRole('button', { name: '提交' })).toBeNull();
+    expect(screen.getByRole('textbox', { name: '消息' })).toBeInTheDocument();
   });
 
   it('会话不存在时禁用输入并说明原因', () => {
@@ -707,7 +720,10 @@ describe('ChatPage', () => {
     push(ev.approvalRequested(1, 'ap9', 'bash', undefined, null));
     await userEvent.click(screen.getByRole('button', { name: '拒绝' }));
     expect(await screen.findByText('审批不存在或已结束')).toBeInTheDocument();
-    await userEvent.type(screen.getByRole('textbox'), '一句话');
+    // 提交失败：官方卡片回到可点，仍占着输入框的位置；审批在宿主那边结束后输入框回来
+    expect(await screen.findByRole('button', { name: '拒绝' })).toBeEnabled();
+    push(ev.approvalResolved(2, 'ap9', 'cancelled', null));
+    await userEvent.type(await screen.findByRole('textbox'), '一句话');
     await userEvent.click(screen.getByRole('button', { name: '发送' }));
     await waitFor(() => expect(screen.getAllByText('审批不存在或已结束').length).toBeGreaterThan(0));
     expect(screen.queryByLabelText('正在发送')).not.toBeInTheDocument();

@@ -60,6 +60,13 @@ function api(extra = {}) {
         { name: 'contract-review', description: '逐条核对合同', source: 'workspace', version: '2.0.0' },
         { name: 'office-docx', description: '处理 Word 文档', source: 'bundled', version: '' },
         { name: 'my-notes', description: '整理会议纪要', source: 'personal', version: '1.0.0' },
+        {
+          name: 'sop-6933caea',
+          description: '按步骤处理报销单',
+          source: 'personal',
+          version: '1.0.0',
+          title: '报销审核',
+        },
       ],
     }),
     [`GET ${B}/me/skills`]: jsonResponse({ skills: MINE }),
@@ -95,6 +102,20 @@ describe('技能页（使用端）', () => {
     await userEvent.click(within(card).getByRole('button', { name: '在对话里用「office-docx」' }));
     expect(
       await screen.findByText('新对话 [{"type":"skill","id":"office-docx","name":"office-docx"}]'),
+    ).toBeInTheDocument();
+  });
+
+  it('「在对话里用」有标题的技能（SOP 的内部名是自动生成的）：胶囊写标题，id 仍是内部名', async () => {
+    function ChatProbe() {
+      const state = useLocation().state as { mentions?: unknown } | null;
+      return <p>新对话 {JSON.stringify(state?.mentions)}</p>;
+    }
+    api();
+    renderWithApp(<SkillsPage />, { route: '/skills', extraRoutes: { chat: <ChatProbe /> } });
+    const card = await rowOf('报销审核');
+    await userEvent.click(within(card).getByRole('button', { name: '在对话里用「报销审核」' }));
+    expect(
+      await screen.findByText('新对话 [{"type":"skill","id":"sop-6933caea","name":"报销审核"}]'),
     ).toBeInTheDocument();
   });
 

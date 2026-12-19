@@ -22,7 +22,7 @@ cd server && uv sync && uv run python ../scripts/dev_stack.py
 - 改了代码不用重启整套：前端热更新；业务服务与 worker 的 Python 代码、宿主的插件（`runtime-host/plugins`）改了
   各自自动重启（几秒）。宿主重启时正在进行的回答会中断，要重发；`runtime-host/profile/` 改了要重启整套；
 - 数据、密钥、日志都在仓库根的 `.dev/`（日志在 `.dev/logs/`），删掉它就回到全新状态；
-- 首次打开走初始化向导建管理员，再到「管理 → 模型」添加模型，模型别名填 `default`；
+- 首次打开走初始化向导建管理员，再到「管理 → 模型」添加对话模型（第一个自动当默认，要换在「对话默认」里选）；
 - Node 默认取 PATH 里的，也可以用 `KNOWWORK_NODE_BIN` 指定所在目录；
 - 脚本会清掉代理相关的环境变量，免得系统代理把局域网里的模型服务请求转坏。
 

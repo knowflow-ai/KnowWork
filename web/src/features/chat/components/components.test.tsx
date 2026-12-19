@@ -3,7 +3,6 @@ import { act, fireEvent, render, screen, waitFor, within } from '@testing-librar
 import userEvent from '../../../test/user';
 import { jsonResponse, renderWithApp, routeFetch } from '../../../test/render';
 import { register } from '../../../slots/registry';
-import { ApprovalCard } from './ApprovalCard';
 import { AnswerActions } from './AnswerActions';
 import { AssistantTurn } from './AssistantTurn';
 import { Composer } from './Composer';
@@ -11,7 +10,7 @@ import { useComposerInbox } from '../editRequest';
 import { DeliverableCards, FileCard } from './FileCard';
 import { FileLinks, Markdown } from './Markdown';
 import { ProcessSummary } from './ProcessSummary';
-import type { ApprovalView, RunView } from '../events/types';
+import type { RunView } from '../events/types';
 
 const endedTurn: RunView = {
   runId: 'run-1',
@@ -185,114 +184,6 @@ describe('ProcessSummary', () => {
   });
 });
 
-describe('ApprovalCard', () => {
-  const approval: ApprovalView = {
-    id: 'ap1',
-    toolName: 'write_file',
-    status: 'pending',
-    reason: '要写入报告文件',
-  };
-
-  it('说明工具与目标；勾「本会话内同类操作不再询问」再批准会带上记住，拒绝不带', async () => {
-    const onDecide = vi.fn(async () => undefined);
-    renderWithApp(
-      <ApprovalCard
-        approval={approval}
-        step={{
-          callId: 'c',
-          kind: 'tool',
-          name: 'write_file',
-          arguments: '{"path":"报告.docx"}',
-          status: 'awaiting-approval',
-        }}
-        onDecide={onDecide}
-      />,
-    );
-    expect(screen.getByText('要写入报告文件')).toBeInTheDocument();
-    expect(screen.getByText('工具：write_file · 目标：path: 报告.docx')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('checkbox', { name: '本会话内同类操作不再询问' }));
-    await userEvent.click(screen.getByRole('button', { name: '批准' }));
-    expect(onDecide).toHaveBeenCalledWith(true, true);
-    await waitFor(() => expect(screen.getByRole('button', { name: '拒绝' })).toBeEnabled());
-    await userEvent.click(screen.getByRole('button', { name: '拒绝' }));
-    expect(onDecide).toHaveBeenLastCalledWith(false, false);
-  });
-
-  it('执行的一方记不住授权时不给「不再询问」，批准只带一次性的', async () => {
-    const onDecide = vi.fn(async () => undefined);
-    renderWithApp(<ApprovalCard approval={approval} onDecide={onDecide} rememberable={false} />);
-    expect(screen.queryByRole('checkbox', { name: '本会话内同类操作不再询问' })).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '批准' }));
-    expect(onDecide).toHaveBeenCalledWith(true, false);
-  });
-
-  it('扩展工具登记了审批明细的，参数摘要换成它画的明细（拿到解析后的参数）', () => {
-    register('chat.tools', {
-      name: 'model_change',
-      label: '改模型',
-      approval: ({ arguments: args }) => <p>要改 {String(args.count)} 项</p>,
-    });
-    renderWithApp(
-      <ApprovalCard
-        approval={{ id: 'ap3', toolName: 'model_change', status: 'pending' }}
-        step={{
-          callId: 'c',
-          kind: 'tool',
-          name: 'model_change',
-          arguments: '{"count":2}',
-          status: 'awaiting-approval',
-        }}
-        onDecide={vi.fn()}
-      />,
-    );
-    expect(screen.getByText('要改 2 项')).toBeInTheDocument();
-    expect(screen.getByText('工具：改模型')).toBeInTheDocument();
-  });
-
-  it('MCP 工具在标题与说明里都显示成「服务名 · 工具名」', () => {
-    const name = 'mcp__deepwiki__read_wiki_contents';
-    renderWithApp(
-      <ApprovalCard
-        approval={{ id: 'ap2', toolName: name, status: 'pending', reason: `写入操作「${name}」需要确认` }}
-        onDecide={vi.fn()}
-      />,
-    );
-    expect(screen.getByText('写入操作「deepwiki · read_wiki_contents」需要确认')).toBeInTheDocument();
-    expect(screen.getByText('工具：deepwiki · read_wiki_contents')).toBeInTheDocument();
-  });
-
-  it('已处理的审批收成一行：结果 · 工具 · 目标，不再是卡片', () => {
-    renderWithApp(
-      <ApprovalCard
-        approval={{ ...approval, toolName: 'mcp__deepwiki__read_wiki_structure', status: 'allowed' }}
-        step={{
-          callId: 'c',
-          kind: 'tool',
-          name: 'mcp__deepwiki__read_wiki_structure',
-          arguments: '{"repoName":"Zleap-AI/SAG"}',
-          status: 'done',
-        }}
-        onDecide={vi.fn()}
-      />,
-    );
-    expect(
-      screen.getByText('已批准 · deepwiki · read_wiki_structure · repoName: Zleap-AI/SAG'),
-    ).toBeInTheDocument();
-    expect(screen.queryByRole('region', { name: '需要你批准的操作' })).not.toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '批准' })).not.toBeInTheDocument();
-  });
-
-  it('按本会话授权自动批准的写明是自动的', () => {
-    renderWithApp(
-      <ApprovalCard
-        approval={{ ...approval, toolName: 'bash', status: 'allowed', auto: true }}
-        onDecide={vi.fn()}
-      />,
-    );
-    expect(screen.getByText('已按本会话授权自动批准 · 运行命令')).toBeInTheDocument();
-  });
-});
-
 describe('Composer', () => {
   it('来源给了 dropFiles：拖进来的文件写成 @路径插在光标处，不当附件；写不成的提示', async () => {
     const dropFiles = vi.fn(async () => ({
@@ -391,9 +282,25 @@ describe('Composer', () => {
     await userEvent.type(input, '再加一点');
     fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
     await waitFor(() => expect(onSend).toHaveBeenCalledWith('再加一点', 'steer', [], []));
-    expect(screen.getByText(/Ctrl\/⌘ \+ 回车：补充到当前任务/)).toBeInTheDocument();
+    expect(screen.getByText(/回车排队发送 · Ctrl\/⌘ \+ 回车插话发送/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '排队发送' })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '停止' }));
     expect(onStop).toHaveBeenCalled();
+  });
+
+  it('有排队消息时占位照官方提示；输入框空着按 Ctrl/⌘ + 回车，把排着的全部插话发送', async () => {
+    const onSend = vi.fn(async () => undefined);
+    const onSteerQueue = vi.fn();
+    renderWithApp(<Composer running queued={2} onSteerQueue={onSteerQueue} onSend={onSend} />);
+    const input = screen.getByRole('textbox');
+    expect(input).toHaveAttribute('placeholder', 'Cmd/Ctrl+Enter 插话发送全部排队消息');
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    expect(onSteerQueue).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    await userEvent.type(input, '再加一点');
+    fireEvent.keyDown(input, { key: 'Enter', ctrlKey: true });
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith('再加一点', 'steer', [], []));
+    expect(onSteerQueue).toHaveBeenCalledTimes(1);
   });
 
   it('附件：选文件后马上传上去、显示在输入框上方，可以移除（服务端那份也删），随消息发出后清空；超过 20 MiB 的不加入', async () => {
@@ -490,17 +397,7 @@ describe('逐字输出', () => {
       endReason: undefined,
       answer: '先说结论。',
     };
-    renderWithApp(
-      <AssistantTurn
-        run={running}
-        approvals={[]}
-        questions={[]}
-        onDecide={vi.fn()}
-        onAnswer={vi.fn()}
-        busy
-        liveText="短剧规模继续增长"
-      />,
-    );
+    renderWithApp(<AssistantTurn run={running} questions={[]} busy liveText="短剧规模继续增长" />);
     expect(screen.getByText('先说结论。')).toBeInTheDocument();
     expect(screen.getByText('短剧规模继续增长')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: '复制' })).toBeNull();
@@ -515,7 +412,11 @@ describe('Markdown 与引用', () => {
         sources={{ 1: { title: '员工手册', excerpt: '第三条' } }}
       />,
     );
-    const cite = screen.getByRole('button', { name: '查看出处 1' });
+    const cite = screen.getByRole('link', { name: '1' });
+    // 中键点不跳转
+    const middle = new MouseEvent('auxclick', { bubbles: true, cancelable: true, button: 1 });
+    cite.dispatchEvent(middle);
+    expect(middle.defaultPrevented).toBe(true);
     await userEvent.click(cite);
     expect(await screen.findByText('员工手册')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '文档' })).toHaveAttribute('target', '_blank');
@@ -527,19 +428,19 @@ describe('Markdown 与引用', () => {
     const { container } = renderWithApp(
       <Markdown text={text} sources={{ 21: { title: '产品说明' }, 22: { title: '产品说明' } }} />,
     );
-    expect(screen.getByRole('button', { name: '查看出处 21' })).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: '查看出处 22' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '21' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '22' })).toBeInTheDocument();
     expect(container.textContent).not.toContain('kw-cite');
     expect(container.querySelectorAll('td')).toHaveLength(4);
   });
 
-  it('冒号后面紧跟英文的写法照原文显示（组件库开着的指令语法不能把它吞掉）；表格套一层、宽了能横向滚动', () => {
+  it('冒号后面紧跟英文的写法照原文显示（官方解析没有指令语法）；表格照常渲染', () => {
     const text =
       '口径:company_count 按 key:value 分组\n\n::note[单独一行]\n\n| 列 | 值 |\n| --- | --: |\n| a | 1 |';
     const { container } = renderWithApp(<Markdown text={text} />);
     expect(container).toHaveTextContent('口径:company_count 按 key:value 分组');
     expect(container).toHaveTextContent('::note[单独一行]');
-    expect(container.querySelector('.kw-markdown-table > table')).not.toBeNull();
+    expect(container.querySelector('table')).not.toBeNull();
   });
 
   it('回答里的图按出处换成图片，放在它说明的那句话后面；对不上或出处还没拉到时不显示', () => {
@@ -552,13 +453,46 @@ describe('Markdown 与引用', () => {
         }}
       />,
     );
+    // 官方只显示绝对地址的图：站内取图地址补成绝对的
     const image = screen.getByRole('img', { name: '报销流程图' });
-    expect(image).toHaveAttribute('src', '/api/x/img1?sig=s');
+    expect(image.getAttribute('src')).toBe(new URL('/api/x/img1?sig=s', window.location.origin).href);
     expect(image.closest('a')).toBeNull();
     expect(container.querySelectorAll('img')).toHaveLength(1);
     expect(container.textContent).not.toContain('IMG');
     rerender(<Markdown text={text} />);
     expect(container.querySelectorAll('img')).toHaveLength(0);
+  });
+
+  it('回答还在输出时图就显示（官方流式渲染直接显示绝对地址的图）', () => {
+    const { container } = render(
+      <Markdown
+        text={'报销分三步[1]。\n\n[IMG:1:0]\n\n接着说'}
+        streaming
+        sources={{ 1: { title: '差旅办法', images: [{ url: '/api/x/img1?sig=s', caption: '报销流程图' }] } }}
+      />,
+    );
+    expect(container.querySelector('img')?.getAttribute('src')).toBe(
+      new URL('/api/x/img1?sig=s', window.location.origin).href,
+    );
+  });
+
+  it('桌面端（页面是 knowwork-app://）：图片地址补成外壳给的服务地址（官方只显示 http(s) 的图）', () => {
+    vi.stubGlobal('knowworkShell', { origin: 'https://kw.example.com' });
+    try {
+      const { container } = render(
+        <Markdown
+          text={'见下图[1]。\n\n[IMG:1:0]'}
+          sources={{
+            1: { title: '差旅办法', images: [{ url: '/api/x/img1?sig=s', caption: '报销流程图' }] },
+          }}
+        />,
+      );
+      expect(container.querySelector('img')?.getAttribute('src')).toBe(
+        'https://kw.example.com/api/x/img1?sig=s',
+      );
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('点图在看图层里放大，带图注；Esc 关掉，不跳新标签页', async () => {
@@ -568,7 +502,7 @@ describe('Markdown 与引用', () => {
         sources={{ 1: { title: '差旅办法', images: [{ url: '/api/x/img1?sig=s', caption: '报销流程图' }] } }}
       />,
     );
-    await userEvent.click(screen.getByRole('button', { name: '放大查看：报销流程图' }));
+    await userEvent.click(screen.getByRole('img', { name: '报销流程图' }));
     const viewer = await screen.findByRole('dialog', { name: '报销流程图' });
     expect(within(viewer).getByRole('img', { name: '报销流程图' })).toHaveAttribute(
       'src',
@@ -600,14 +534,14 @@ describe('Markdown 与引用', () => {
         }}
       />,
     );
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 1' }));
+    await userEvent.click(screen.getByRole('link', { name: '1' }));
     expect(await screen.findByText('可能已有新版《差旅管理办法（2025版）》（待确认）')).toBeInTheDocument();
   });
 
   it('没有出处数据时说明暂不可用，不渲染原始 HTML', async () => {
     const { container } = renderWithApp(<Markdown text={'<script>x</script>\n\n见[^2]'} />);
     expect(container.querySelector('script')).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 2' }));
+    await userEvent.click(screen.getByRole('link', { name: '2' }));
     expect(await screen.findByText('出处原文暂不可用')).toBeInTheDocument();
   });
 });
@@ -632,11 +566,11 @@ describe('引用出处与无效编号', () => {
         sources={{ 3: source, 4: source }}
       />,
     );
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 3' }));
+    await userEvent.click(screen.getByRole('link', { name: '3' }));
     expect(await screen.findByText('说明 若想设置左右摆头以本体为中心时……')).toBeInTheDocument();
     expect(screen.getByText('第 11 页')).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 4' }));
+    await userEvent.click(screen.getByRole('link', { name: '4' }));
     expect(await screen.findByText('注意 可动部位不可把手指伸入。')).toBeInTheDocument();
     expect(screen.getByText('第 12 页')).toBeInTheDocument();
   });
@@ -656,29 +590,21 @@ describe('引用出处与无效编号', () => {
         }}
       />,
     );
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 1' }));
+    await userEvent.click(screen.getByRole('link', { name: '1' }));
     expect(await screen.findByText('采购合同.pdf')).toBeInTheDocument();
     expect(screen.getByText('第 3 页')).toBeInTheDocument();
     expect(screen.getByText('乙方应在 30 天内付款')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '查看原文' })).toHaveAttribute('href', 'https://kf/doc?page=3');
-    expect(screen.getByRole('button', { name: '查看出处 2' })).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: '2' })).toBeInTheDocument();
   });
 
   it('引用目录拉到后，目录里没有的编号不显示，回答下方说明去掉了哪些', () => {
     const run: RunView = { ...endedTurn, answer: '期限 30 天[1]，违约金 5%[7]。' };
     renderWithApp(
-      <AssistantTurn
-        run={run}
-        approvals={[]}
-        questions={[]}
-        sources={{ 1: { title: '采购合同.pdf' } }}
-        onDecide={vi.fn()}
-        onAnswer={vi.fn(async () => true)}
-        busy={false}
-      />,
+      <AssistantTurn run={run} questions={[]} sources={{ 1: { title: '采购合同.pdf' } }} busy={false} />,
     );
-    expect(screen.getByRole('button', { name: '查看出处 1' })).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: '查看出处 7' })).toBeNull();
+    expect(screen.getByRole('link', { name: '1' })).toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: '7' })).toBeNull();
     expect(screen.getByText('已去掉 1 处没有出处的引用编号：[7]')).toBeInTheDocument();
   });
 
@@ -688,12 +614,9 @@ describe('引用出处与无效编号', () => {
       2: { title: '采购合同.pdf', url: 'http://kf/1' },
     };
     const props = {
-      approvals: [],
       questions: [],
       artifacts: [],
       sources,
-      onDecide: vi.fn(),
-      onAnswer: vi.fn(async () => true),
       busy: false,
     };
     const { unmount } = renderWithApp(
@@ -707,17 +630,8 @@ describe('引用出处与无效编号', () => {
 
   it('引用目录还没拉到时编号照常显示，不提示', () => {
     const run: RunView = { ...endedTurn, answer: '见[7]。' };
-    renderWithApp(
-      <AssistantTurn
-        run={run}
-        approvals={[]}
-        questions={[]}
-        onDecide={vi.fn()}
-        onAnswer={vi.fn(async () => true)}
-        busy={false}
-      />,
-    );
-    expect(screen.getByRole('button', { name: '查看出处 7' })).toBeInTheDocument();
+    renderWithApp(<AssistantTurn run={run} questions={[]} busy={false} />);
+    expect(screen.getByRole('link', { name: '7' })).toBeInTheDocument();
     expect(screen.queryByText(/已去掉/)).toBeNull();
   });
 });
@@ -926,16 +840,7 @@ describe('回答下方的说明', () => {
         },
       ],
     };
-    renderWithApp(
-      <AssistantTurn
-        run={run}
-        approvals={[]}
-        questions={[]}
-        onDecide={vi.fn()}
-        onAnswer={vi.fn(async () => true)}
-        busy={false}
-      />,
-    );
+    renderWithApp(<AssistantTurn run={run} questions={[]} busy={false} />);
     expect(screen.getByText('已记住：以后回答都用表格')).toBeInTheDocument();
     expect(screen.getByRole('link', { name: '管理记忆' })).toHaveAttribute('href', '/settings?tab=memory');
   });

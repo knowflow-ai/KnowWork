@@ -1,0 +1,373 @@
+/*
+ * 使用端左栏外壳（layout/Sidebar.tsx、AppLayout.tsx）的几何与行为，照官方：左栏外壳 dsh-client-ui-sidebar 0.2.3-alpha.4
+ * 的 SidebarRoot.module.css，布局 dsh-client-ui-layout 的 AppFrame.module.css（抽屉），主题 dsh-client-ui-theme 的
+ * styles/scrollbar.css（滚动条）。照抄的几段登记在 runtime-host/official-copies.json，升级 DSH 后对照同步。
+ * 管理后台的侧栏也用 .kw-sidebar，这里的规则都挂在 .kw-sidebar-app 上，不碰它。
+ */
+
+/* 展开：上下 6、左右 8（官方 .root）；栏比对话区高一层，滚动条用 l2 那一对颜色 */
+.kw-sidebar.kw-sidebar-app {
+  padding: 6px var(--dsh-sidebar-inline-padding);
+  --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
+  --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
+  transition: width 160ms ease;
+}
+
+/* 入口行照官方 .panelRow：高 32、行距 2，左右各 3px 的涂色内缩（悬停、选中的底色和下面的会话行对齐），图标与名字隔 6，
+   字 14/22。用 :where 压低优先级，扩展给入口子项写的缩进（例如固定的专家）照样生效 */
+.kw-sidebar.kw-sidebar-app :where(.kw-sidebar-link) {
+  min-height: 32px;
+  padding: 5px calc(var(--dsh-sidebar-row-padding) - var(--dsh-sidebar-paint-inset));
+  border-inline: var(--dsh-sidebar-paint-inset) solid transparent;
+  border-radius: var(--dsw-radius-md);
+  background-clip: padding-box;
+  gap: var(--dsh-sidebar-label-gap);
+  font-size: var(--font-text-sm-size);
+  line-height: 22px;
+}
+
+.kw-sidebar.kw-sidebar-app :where(.kw-sidebar-link) > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.kw-sidebar-link-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* 新对话的快捷键：平时不显示，悬停或键盘聚焦时出现在右边（官方 .newSessionShortcut） */
+.kw-sidebar-shortcut {
+  flex: none;
+  display: inline-flex;
+  opacity: 0;
+  pointer-events: none;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-text-xs-size);
+}
+
+.kw-sidebar-link:focus-visible .kw-sidebar-shortcut {
+  opacity: 1;
+}
+
+@media (hover: hover) {
+  .kw-sidebar-link:hover .kw-sidebar-shortcut {
+    opacity: 1;
+  }
+}
+
+/* 入口与会话区共用的滚动区（官方 .scrollRegion、.scrollArea）。展开时这一层是尺寸容器：官方会话区的高度上限
+   100cqh 就是它的高；视口自己不画滚动条，往下先把入口滚走，再交给会话列表（scroll-handoff）。网格两边各留一道
+   边槽（左 4、右 6），会话列表照官方往两边伸出去放滚动条时不被裁掉 */
+.kw-sidebar-scroll-region {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  margin-top: 2px;
+}
+
+.kw-sidebar-app:not(.is-collapsed) .kw-sidebar-scroll-region {
+  container-type: size;
+}
+
+.kw-sidebar-viewport {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 4px minmax(0, 1fr) calc(var(--dsh-sidebar-inline-padding) - 2px);
+  align-content: start;
+  margin-left: -4px;
+  margin-right: calc(2px - var(--dsh-sidebar-inline-padding));
+  overflow-x: hidden;
+  overflow-y: auto;
+}
+
+.kw-sidebar-viewport > * {
+  grid-column: 2;
+}
+
+.kw-sidebar-app:not(.is-collapsed) .kw-sidebar-viewport {
+  container-type: scroll-state;
+  scrollbar-width: none;
+}
+
+.kw-sidebar-app:not(.is-collapsed) .kw-sidebar-viewport::-webkit-scrollbar {
+  display: none;
+}
+
+.kw-sidebar-entries {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin-bottom: 8px;
+}
+
+/* 会话区（官方的 regionArea）：官方会话区自己按 100cqh 限高、列表在里面滚 */
+.kw-sidebar-sessions {
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+}
+
+/* 滚动区底部的渐隐（官方 .scrollFade） */
+.kw-sidebar-fade {
+  position: absolute;
+  inset-inline: 0;
+  bottom: 0;
+  height: 24px;
+  background: linear-gradient(to bottom, transparent, var(--kw-sidebar-bg));
+  pointer-events: none;
+}
+
+/*
+ * 滚动条：官方主题的滚动条皮肤（styles/scrollbar.css）只用在左栏里，全站其他地方还是浏览器自己的。
+ * 官方会话列表的内距是按 5px 细滚动条算的，浏览器自带的（Windows 上约 15px）会把排版挤歪。
+ * 指针不在栏里时颜色换成透明、停 0.5 秒再淡出（官方 .quietBars）；颜色登记成可过渡的属性才淡得出来。
+ */
+@property --dsh-scrollbar-thumb {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
+@property --dsh-scrollbar-thumb-hover {
+  syntax: '<color>';
+  inherits: true;
+  initial-value: transparent;
+}
+
+.kw-sidebar.kw-sidebar-app.is-quiet-bars {
+  --dsh-scrollbar-thumb: transparent;
+  --dsh-scrollbar-thumb-hover: transparent;
+  transition:
+    --dsh-scrollbar-thumb 200ms linear 500ms,
+    --dsh-scrollbar-thumb-hover 200ms linear 500ms,
+    width 160ms ease;
+}
+
+@supports not selector(::-webkit-scrollbar) {
+  .kw-sidebar-app,
+  .kw-sidebar-app * {
+    scrollbar-width: thin;
+    scrollbar-color: var(--dsh-scrollbar-thumb) transparent;
+  }
+}
+
+.kw-sidebar-app ::-webkit-scrollbar {
+  width: var(--dsh-scrollbar-width);
+  height: var(--dsh-scrollbar-width);
+}
+
+.kw-sidebar-app ::-webkit-scrollbar-track {
+  margin-block: var(--dsh-scrollbar-track-margin);
+  background: transparent;
+}
+
+.kw-sidebar-app ::-webkit-scrollbar-thumb {
+  border: var(--dsh-scrollbar-thumb-border) solid transparent;
+  border-radius: var(--radius-full);
+  background: var(--dsh-scrollbar-thumb);
+  background-clip: content-box;
+}
+
+@media (hover: hover) {
+  .kw-sidebar-app ::-webkit-scrollbar-thumb:hover {
+    background-color: var(--dsh-scrollbar-thumb-hover);
+  }
+}
+
+.kw-sidebar-app ::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+/* 收起：56px 的窄栏（官方 .root.collapsed）：控件 36×36 居中、上下节奏 12，图标 18 */
+.kw-sidebar.kw-sidebar-app.is-collapsed {
+  width: 56px;
+  padding: 18px 10px 6px;
+  align-items: center;
+  gap: 12px;
+}
+
+.kw-sidebar-app.is-collapsed .kw-sidebar-scroll-region {
+  align-self: stretch;
+  margin-top: 0;
+}
+
+.kw-sidebar-app.is-collapsed .kw-sidebar-viewport {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  margin: 0;
+  overflow: visible;
+}
+
+.kw-sidebar-app.is-collapsed .kw-sidebar-entries {
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 12px;
+}
+
+.kw-sidebar.kw-sidebar-app.is-collapsed :where(.kw-sidebar-link) {
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
+  padding: 0;
+  border-inline: 0;
+}
+
+.kw-sidebar.kw-sidebar-app.is-collapsed :where(.kw-sidebar-link) > svg {
+  width: 18px;
+  height: 18px;
+}
+
+/* 窄栏里官方会话区只剩搜索等图标，居中和上面的图标对齐 */
+.kw-sidebar-app.is-collapsed .kw-sidebar-sessions {
+  flex: 1;
+  align-self: stretch;
+  align-items: center;
+}
+
+.kw-sidebar-app.is-collapsed .kw-sidebar-fade {
+  display: none;
+}
+
+.kw-sidebar-app.is-collapsed .kw-sidebar-footer {
+  width: 100%;
+  display: flex;
+  justify-content: center;
+}
+
+/* 窄栏顶上：产品图标，悬停换成「展开侧栏」图标（官方 .railMark 与面板图标） */
+.kw-sidebar-open {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border: none;
+  border-radius: var(--dsw-radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.kw-sidebar-open:hover {
+  background: var(--kw-hover-bg);
+}
+
+.kw-sidebar-open-mark {
+  width: 24px;
+  height: 24px;
+  object-fit: contain;
+}
+
+.kw-sidebar-open-icon {
+  display: none;
+  width: 18px;
+  height: 18px;
+}
+
+.kw-sidebar-open:hover .kw-sidebar-open-mark,
+.kw-sidebar-open:focus-visible .kw-sidebar-open-mark {
+  display: none;
+}
+
+.kw-sidebar-open:hover .kw-sidebar-open-icon,
+.kw-sidebar-open:focus-visible .kw-sidebar-open-icon {
+  display: block;
+}
+
+/*
+ * 窗口窄于 768px：左栏是抽屉（官方 AppFrame 的 [data-sidebar-drawer]）。盖在页面上、最宽是窗口宽减 48；关着时滑出去
+ * 并藏起来（滑完才藏，滑的过程看得见）；底下一层遮罩。页面左上角是「打开侧栏」，内容区顶上让出它那一条（官方普通页面
+ * 留 48px）。
+ */
+.kw-shell.is-drawer .kw-sidebar-app {
+  position: absolute;
+  inset: 0 auto 0 0;
+  z-index: 71;
+  width: min(var(--kw-sidebar-width), calc(100vw - 48px));
+  transform: none;
+  visibility: visible;
+  transition: transform var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.kw-shell.is-drawer:not(.is-drawer-open) .kw-sidebar-app {
+  transform: translateX(-100%);
+  visibility: hidden;
+  transition:
+    transform var(--ds-transition-duration-slow) var(--ds-ease-in-out),
+    visibility 0s linear var(--ds-transition-duration-slow);
+}
+
+.kw-drawer-mask {
+  position: absolute;
+  inset: 0;
+  z-index: 70;
+  background: var(--dsw-alias-bg-mask-1);
+  backdrop-filter: var(--dsw-mask-blur);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--ds-transition-duration-slow) var(--ds-ease-in-out);
+}
+
+.kw-shell.is-drawer-open .kw-drawer-mask {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.kw-shell.is-drawer .kw-main {
+  padding-top: 48px;
+}
+
+/* 打开侧栏的按钮：左上角 28×28（官方 shell.leading 的位置与 HeaderLeadingControls 的按钮） */
+.kw-sidebar-opener {
+  position: absolute;
+  top: 11px;
+  left: 12px;
+  z-index: 15;
+}
+
+.kw-sidebar-opener button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-md);
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+}
+
+.kw-sidebar-opener button:hover {
+  background: var(--kw-hover-bg);
+}
+
+.kw-sidebar-opener svg {
+  width: 16px;
+  height: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .kw-sidebar.kw-sidebar-app,
+  .kw-shell.is-drawer .kw-sidebar-app,
+  .kw-shell.is-drawer:not(.is-drawer-open) .kw-sidebar-app,
+  .kw-drawer-mask {
+    transition: none;
+  }
+
+  /* 停顿不算动效：留着停顿，只去掉淡出 */
+  .kw-sidebar.kw-sidebar-app.is-quiet-bars {
+    transition-duration: 0s;
+  }
+}

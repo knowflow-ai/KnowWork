@@ -192,6 +192,10 @@ class ChannelAdmin:
         if not self._access.check(actor, workspace_id, WORKSPACE, "edit"):
             raise Forbidden()
 
+    async def authorize(self, actor: str, workspace_id: str) -> None:
+        """只有渠道管理员能做、又不在这里做的事之前核对（例如预览页按本人打开认证访问的入口，channels/api.py）；不是的抛 Forbidden。"""
+        self._admin(actor, workspace_id)
+
     async def channels(self, actor: str, workspace_id: str) -> list[ChannelView]:
         self._admin(actor, workspace_id)
         channels = await self._store.of_workspace(workspace_id)

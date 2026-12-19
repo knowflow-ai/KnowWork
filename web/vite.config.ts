@@ -1,4 +1,4 @@
-import { existsSync, realpathSync } from 'node:fs';
+import { existsSync, readFileSync, realpathSync } from 'node:fs';
 import { dirname, join, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build, loadEnv, type Plugin } from 'vite';
@@ -15,6 +15,23 @@ const extensionRoot = (entry: string) => entry.replace(/[\\/][^\\/]+[\\/][^\\/]+
 // （报 outside of Vite serving allow list）。页面用缓存里的依赖块时直接来要它引用的组件库样式，被拒就整页加载失败
 // （Failed to fetch dynamically imported module）
 const dependencyRoot = () => realpathSync(fileURLToPath(new URL('./node_modules', import.meta.url)));
+
+// 直接复用的 DSH 官方客户端包：按源码编译（包对外导出 ./src/*）。
+// - 各包的 /client 入口指向官方客户端专用的模块加载格式，浏览器直接用不了：官方组件用到的控件库入口指到我们的转接文件；
+// - 不进开发服务器的依赖预打包（esbuild 不处理 CSS module），测试时也交给 Vite 编译。名单在启动时从 package.json 取，
+//   新装了官方包要重启开发服务器。
+const OFFICIAL_PACKAGES = Object.keys(
+  (JSON.parse(readFileSync(new URL('./package.json', import.meta.url), 'utf8')) as { dependencies: Record<string, string> })
+    .dependencies,
+).filter((name) => name.startsWith('@deepseek-ai/'));
+const officialAliases = [
+  { find: /^@deepseek-ai\/dsh-client-ui-primitives\/client$/, replacement: '/src/official/primitives.ts' },
+  // 停靠引擎的 /client 入口在源码里只是转出（没有接官方插件），直接指到源码
+  {
+    find: /^@deepseek-ai\/dsh-client-ui-dockkit\/client$/,
+    replacement: fileURLToPath(new URL('./node_modules/@deepseek-ai/dsh-client-ui-dockkit/src/client/index.ts', import.meta.url)),
+  },
+];
 
 // 开发服务器上也给 /embed/v1/widget.js（网页嵌入脚本）：每次请求按 vite.widget.config.ts 在内存里打一份，
 // 本机就能把嵌入代码贴进别的页面试；线上由网关给构建好的文件（deploy/gateway/nginx.conf）
@@ -135,12 +152,22 @@ const pluginRuntime = (entry: string): Plugin => {
 export default defineConfig(({ mode }) => ({
   plugins: [react(), tailwindcss(), widgetInDev(), pluginRuntime(runtimeEntryOf(extensionEntry(mode)))],
   resolve: {
-    alias: {
+    alias: [
       // 扩展的前端入口：开源构建用空实现（以 / 开头是相对项目根）；构建带扩展的镜像时换成扩展包的入口
-      '@knowwork/extensions': extensionEntry(mode) || '/src/slots/none.ts',
+      { find: '@knowwork/extensions', replacement: extensionEntry(mode) || '/src/slots/none.ts' },
       // 扩展包引用核心的组件、接口与工具时用的前缀
-      '@knowwork/web': '/src',
-    },
+      { find: '@knowwork/web', replacement: '/src' },
+      ...officialAliases,
+    ],
+  },
+  optimizeDeps: {
+    exclude: OFFICIAL_PACKAGES,
+    // 官方包不预打包时，它引的 CommonJS 依赖要单独预打包，不然浏览器拿到的是 CommonJS 原文
+    // 官方 Markdown 的解析库在开发模式下走 micromark 的开发版，它引 CommonJS 的 debug：整条预打包
+    include: [
+      '@deepseek-ai/dsh-client-ui-sidebar-right > picomatch/posix',
+      '@deepseek-ai/dsh-client-ui-primitives > mdast-util-from-markdown',
+    ],
   },
   server: {
     // 放行项目根（'.'）、依赖目录的真实位置，以及扩展包（在项目目录外面）
@@ -170,7 +197,8 @@ export default defineConfig(({ mode }) => ({
     css: false,
     testTimeout: 20_000,
     // 组件库的 JS 直接引用 .module.css，Node 不认，交给 Vite 处理
-    server: { deps: { inline: [/@openai\/apps-sdk-ui/] } },
+    // 官方客户端包同样是源码（.tsx、.module.css）
+    server: { deps: { inline: [/@openai\/apps-sdk-ui/, /@deepseek-ai\//] } },
     coverage: {
       provider: 'v8',
       include: ['src/**/*.{ts,tsx}'],

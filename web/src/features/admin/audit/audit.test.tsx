@@ -237,4 +237,25 @@ describe('扩展动作的句子', () => {
     ).toBe('修改了知识库「差旅与报销」');
     expect(auditSentence(at({ action: 'library.other' }))).toBe('调用了接口 library.other');
   });
+
+  it('没登记动作名的接口写它在接口文档里的中文标题（服务端给 operation），对象接在后面', async () => {
+    const { auditSentence } = await import('./sentence');
+    const at = (patch: Record<string, unknown>) =>
+      ({ ...entry('x'), sessionId: null, category: 'config', operation: null, ...patch }) as never;
+    expect(
+      auditSentence(
+        at({ action: 'cancel.create', operation: '取消后台任务', resourceType: 'cancel', resourceId: 'j1' }),
+      ),
+    ).toBe('取消后台任务 j1');
+    expect(
+      auditSentence(
+        at({
+          action: 'attachment.upload',
+          operation: '上传附件到会话',
+          resourceType: 'conversation',
+          resourceName: '差旅',
+        }),
+      ),
+    ).toBe('往对话「差旅」里上传了附件');
+  });
 });

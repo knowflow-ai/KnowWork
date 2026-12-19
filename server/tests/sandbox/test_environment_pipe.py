@@ -22,7 +22,7 @@ from knowwork_server.sandbox.internal_api import build_internal_router
 
 from .fake_docker import Behavior, FakeDocker
 from .helpers import SID, WS, settings
-from .test_internal_api import FakeSandbox, FakeTokens
+from .test_internal_api import FakeTokens
 from .test_ssh_pipe import Peer
 
 pytestmark = pytest.mark.anyio
@@ -91,7 +91,7 @@ async def test_the_host_digest_reaches_the_check_and_a_malformed_one_is_refused(
 
 @pytest.mark.parametrize("exit_code,hangs", [(1, False), (0, True)], ids=["check-crashed", "check-timed-out"])
 async def test_a_check_that_did_not_finish_is_transient_not_unsupported(tmp_path, monkeypatch, exit_code, hangs):
-    """检查超时、Node 自己崩了：按一时的故障报（宿主先退回老路、过会儿再试），不当成部署不支持（那会让整个宿主停用执行环境）。"""
+    """检查超时、Node 自己崩了：按一时的故障报（这次的调用报错，下一次登记表自己重连），不当成部署不支持。"""
     monkeypatch.setattr(environment_pipe, "CHECK_TIMEOUT_SECONDS", 0.3)
     fake = FakeDocker(responder=_responder(exit_code, check_hangs=hangs))
     module = _module(tmp_path, fake)
@@ -115,14 +115,9 @@ async def test_old_images_are_reported_unavailable_without_starting_anything(tmp
         await module.aclose()
 
 
-async def test_pipes_do_not_need_the_egress_proxy(tmp_path, make):
+async def test_pipes_are_always_provided(make):
     _, plain = make()
-    assert plain.environment is not None, "没配出网代理也提供执行环境：要注入凭据的对话由宿主切回老路"
-    off = _module(tmp_path, FakeDocker(), environment_enabled=False)
-    try:
-        assert off.environment is None
-    finally:
-        await off.aclose()
+    assert plain.environment is not None, "守护进程管道是宿主读写文件、跑命令的唯一的路，不看出网代理、没有开关"
 
 
 class FakeEnvironment:
@@ -141,8 +136,8 @@ class FakeEnvironment:
 
 def _client(environment, *, member: bool = True, skill_env=None) -> TestClient:
     app = FastAPI()
-    app.include_router(build_internal_router(FakeSandbox(), FakeTokens(), lambda _u, _w: member,
-                                             max_timeout_seconds=600, environment=environment, skill_env=skill_env))
+    app.include_router(build_internal_router(FakeTokens(), lambda _u, _w: member,
+                                             environment=environment, skill_env=skill_env))
     return TestClient(app)
 
 
@@ -157,22 +152,22 @@ def test_handshake_checks_the_token_membership_and_deployment():
     good = {"authorization": "Bearer good"}
     assert _close_code(_client(FakeEnvironment()), {}) == 4401
     assert _close_code(_client(FakeEnvironment(), member=False), good) == 4403
-    assert _close_code(_client(None), good) == 4409, "不提供执行环境的部署：宿主据此只走老路"
+    assert _close_code(_client(None), good) == 4409, "不提供守护进程管道（沙箱没装好）：宿主在日志里提示"
     assert _close_code(_client(FakeEnvironment()), {**good, "x-knowwork-environment-digest": "bad"}) == 4400
 
 
-def test_pipe_starts_the_daemon_with_only_the_placeholders():
+def test_pipe_starts_the_daemon_with_the_credentials_of_the_loaded_skills():
     environment = FakeEnvironment()
     asked = []
 
     async def skill_env(ws, user, session, loaded):
         asked.append(tuple(loaded))
-        return {"CRM_TOKEN": "kwph_x"}, ()
+        return {"CRM_TOKEN": "kwph_x", "DB_PASSWORD": "secret"}
 
     with _client(environment, skill_env=skill_env).websocket_connect(
-            f"{PREFIX}/environment", headers={"authorization": "Bearer good"}) as ws:
+            f"{PREFIX}/environment", headers={"authorization": "Bearer good", "x-knowwork-skills": "crm,report-db"}) as ws:
         ws.send_bytes(b"hello")
         assert ws.receive_bytes() == b"echo:hello"
-    assert environment.calls == [("ws1", "s1", {"CRM_TOKEN": "kwph_x"}, True)]
+    assert environment.calls == [("ws1", "s1", {"CRM_TOKEN": "kwph_x", "DB_PASSWORD": "secret"}, True)]
     assert environment.digests == [None], "老宿主不带摘要：只查有没有守护进程"
-    assert asked == [()], "不报加载过的技能：后备凭据不进守护进程"
+    assert asked == [("crm", "report-db")], "按宿主报的加载过的技能取凭据（代填的占位符、其余的真值）"

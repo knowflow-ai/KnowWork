@@ -97,6 +97,11 @@ class FakeSandbox:
             return self.extracted
         return f"# 从 {extension} 直接提取\n".encode() + "正文内容。".encode() * 20
 
+    async def started(self, workspace_id, session_id):
+        """放过附件或写过文件、又没被回收的会话算容器在"""
+        key = (workspace_id, session_id)
+        return key not in self.recycled and (key in self.outputs or key in self.inputs)
+
     async def destroy(self, workspace_id, session_id):
         self.destroyed.append((workspace_id, session_id))
 

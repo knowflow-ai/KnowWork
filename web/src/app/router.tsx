@@ -4,6 +4,7 @@
  */
 import { lazy, Suspense, type ReactNode } from 'react';
 import { createBrowserRouter, Navigate, type RouteObject } from 'react-router';
+import { RouteError } from './RouteError';
 import { RequireAuth } from '../features/auth/RequireAuth';
 import { AdminLayout } from '../layout/AdminLayout';
 import { AppLayout } from '../layout/AppLayout';
@@ -17,6 +18,7 @@ const InvitePage = lazy(() => import('../features/auth/InvitePage'));
 const SetupPage = lazy(() => import('../features/auth/SetupPage'));
 const OAuthConsentPage = lazy(() => import('../features/auth/OAuthConsentPage'));
 const EmbedPage = lazy(() => import('../features/embed/EmbedPage'));
+const EmbedPreviewPage = lazy(() => import('../features/embed/PreviewPage'));
 const SettingsPage = lazy(() => import('../features/settings/SettingsPage'));
 const MySkillsPage = lazy(() => import('../features/skills/SkillsPage'));
 const MyPluginsPage = lazy(() => import('../features/plugins/PluginsPage'));
@@ -76,6 +78,8 @@ export const buildRoutes = (): RouteObject[] => [
   // 网页嵌入（嵌在接入方网页里）与分享链接：不登录，凭发布令牌换会话（features/embed）
   { path: '/embed/:key', element: page(<EmbedPage />) },
   { path: '/s/:key', element: page(<EmbedPage standalone />) },
+  // 网页接入的预览：示意网页右下角挂真实的悬浮窗，不用登录，能发给客户看
+  { path: '/preview/:key', element: page(<EmbedPreviewPage />) },
   // 应用登录确认页（桌面端经系统浏览器登录）：要登录，不进主界面
   { path: '/oauth/authorize', element: <RequireAuth>{page(<OAuthConsentPage />)}</RequireAuth> },
   // 企业微信等机器人发来的绑定链接：要登录，不进主界面（不带侧栏）
@@ -86,16 +90,22 @@ export const buildRoutes = (): RouteObject[] => [
         <AppLayout />
       </RequireAuth>
     ),
+    // 不带路径的一层只为挂出错兜底：页面出错时外面的左栏照常在，内容区换成兜底
     children: [
-      { index: true, element: <Navigate to="/chat" replace /> },
-      { path: 'chat', element: page(<ChatPage />) },
-      { path: 'chat/:conversationId', element: page(<ChatPage />) },
-      { path: 'settings', element: page(<SettingsPage />) },
-      { path: 'skills', element: page(<MySkillsPage />) },
-      { path: 'plugins', element: page(<MyPluginsPage />) },
-      { path: 'schedules', element: page(<SchedulesPage />) },
-      ...slotItems('app.routes'),
-      { path: '*', element: <Navigate to="/chat" replace /> },
+      {
+        errorElement: <RouteError />,
+        children: [
+          { index: true, element: <Navigate to="/chat" replace /> },
+          { path: 'chat', element: page(<ChatPage />) },
+          { path: 'chat/:conversationId', element: page(<ChatPage />) },
+          { path: 'settings', element: page(<SettingsPage />) },
+          { path: 'skills', element: page(<MySkillsPage />) },
+          { path: 'plugins', element: page(<MyPluginsPage />) },
+          { path: 'schedules', element: page(<SchedulesPage />) },
+          ...slotItems('app.routes'),
+          { path: '*', element: <Navigate to="/chat" replace /> },
+        ],
+      },
     ],
   },
   {
@@ -105,7 +115,7 @@ export const buildRoutes = (): RouteObject[] => [
         <AdminLayout />
       </RequireAuth>
     ),
-    children: adminRoutes(),
+    children: [{ errorElement: <RouteError />, children: adminRoutes() }],
   },
 ];
 

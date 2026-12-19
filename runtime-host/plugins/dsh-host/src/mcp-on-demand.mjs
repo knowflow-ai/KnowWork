@@ -57,7 +57,7 @@ export function groupOnDemand(tools, log) {
 export function loaderOf(server, offered, load) {
   const name = loaderNameOf(server)
   return {
-    environment: 'independent',  // 宿主进程里执行，和会话选没选官方执行环境无关（session-environment.mjs）
+    environment: 'independent',  // 宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
     name,
     description: `Add tools from MCP server ${server} to your tool list. The system prompt lists them under "On-demand tools from MCP server ${server}".`,
     parameters: {

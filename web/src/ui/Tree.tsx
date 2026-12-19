@@ -1,7 +1,8 @@
 /**
  * 可展开的树（部门树、树形选择框）：默认全部展开（defaultCollapsed 给的节点开始是收起的），点三角收起，点名称选中（分组节点点名称是展开收起）；
  * 选中项浅灰底、正文色（界面规范第 1 节「列表选中项」）。多选时（multiple）选中的几项都是浅灰底，行尾再打一个勾，
- * 和组件库多选下拉的样子一致；被选中项包含了的（covered，例如选了目录，它下面的知识库）行尾写「已包含」、点不了。
+ * 和组件库多选下拉的样子一致；被选中项包含了的（covered，例如选了目录，它下面的知识库）行尾写「已包含」，点它照样交给
+ * onSelect（TreeSelect 据此改选它）。
  * 组件库没有树，键盘与读屏照 WAI-ARIA 的 tree 模式。
  * 单选时选中项从外面换了（例如在详情里点了一个字段），把它的上级都展开、滚到看得见的地方，不让人迷路。
  * variant="nav" 是页面二级侧栏（ui/SideNav）里的导航树，照 ChatGPT 侧栏：行高、圆角、选中底色和主侧栏一样；
@@ -105,7 +106,6 @@ function Branch({
         <button
           type="button"
           className={cx('kw-tree-title', group && 'is-group', covered && 'is-covered')}
-          disabled={covered}
           onClick={() => (group ? onToggle(node.key) : onSelect(node.key))}
         >
           {node.title}

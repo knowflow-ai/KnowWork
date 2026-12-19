@@ -7,8 +7,11 @@ import type { ApprovalStatus, ChatState, EndReason, RunView, StepView, V1Event }
 import { resultCards } from './cards';
 import { argumentsText, preview, searchSummary, str } from './parse';
 
-/** 不作为步骤显示的工具：提问由卡片展示，待办由清单展示，放进执行过程只会凑步骤数。 */
-export const INTERNAL_TOOLS: ReadonlySet<string> = new Set(['ask_user_question', 'todo_write']);
+/**
+ * 不作为步骤显示的工具：提问由卡片展示，放进执行过程只会凑步骤数。待办（todo_write）2026-12-18 起照官方算一步：计划本身在
+ * 输入框上方的待办条（composer-stack/TodoBar），对话过程里只留一行「更新任务清单」（官方 todo.rowTitle）。
+ */
+export const INTERNAL_TOOLS: ReadonlySet<string> = new Set(['ask_user_question']);
 
 const FAILED_MESSAGES: Readonly<Record<string, string>> = {
   blocked: '这一轮被拦截，没有继续执行',

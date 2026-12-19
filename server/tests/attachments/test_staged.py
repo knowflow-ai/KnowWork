@@ -8,6 +8,7 @@ from fastapi import FastAPI
 
 from knowwork_server.attachments import ExpireJob, ParseJob, build_attachments, build_router
 from knowwork_server.attachments.mineru import MinerUOptions
+from knowwork_server.attachments.service import IncomingFile
 from knowwork_server.attachments.turns import TurnAttachments
 from knowwork_server.conversations.service import AttachmentUnavailable
 from knowwork_server.jobs import JobRunner
@@ -136,6 +137,20 @@ async def test_only_my_unsent_files_can_be_claimed(env, files_db):
     assert len(await env.turns.for_turn(mine, [pdf["id"]])) == 1, "同一个会话里再带一次照用"
     with pytest.raises(AttachmentUnavailable):
         await env.turns.for_turn(mine, ["att_nope"])
+
+
+async def test_visitors_sharing_an_account_each_stage_their_own(env, files_db):
+    """网页嵌入公开访问的访客共用渠道账号：暂存按账号 + 访客分开，查进度、认领都要对上访客。"""
+    visitor, other = "v" * 16, "w" * 16
+    [item] = (await env.service.stage("ws1", "chan", [IncomingFile(filename="a.txt", data=b"ok")],
+                                      visitor=visitor)).items
+    assert await env.service.states("ws1", "chan", [item.id]) == (), "账号本身（不是这个访客）看不到"
+    assert await env.service.states("ws1", "chan", [item.id], visitor=other) == ()
+    assert [i.id for i in await env.service.states("ws1", "chan", [item.id], visitor=visitor)] == [item.id]
+    conv = await files_db.conversation(user_id="chan")
+    with pytest.raises(AttachmentUnavailable):
+        await env.turns.for_turn(conv, [item.id], visitor=other)
+    assert len(await env.turns.for_turn(conv, [item.id], visitor=visitor)) == 1
 
 
 async def test_an_unsent_file_opened_in_the_editor_is_claimed_before_any_message(env, files_db):

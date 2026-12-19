@@ -53,41 +53,51 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libreoffice-writer-nogui libreoffice-calc-nogui libreoffice-impress-nogui poppler-utils pandoc \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
-# 产物需要的 Python 包（版本照 KnowFlow 沙箱镜像）：表格、Word、PPT、图表，以及 Office 脚本用的 lxml、defusedxml，
-# 读文档用的 markitdown（pdf 扩展装 pdfminer.six，提取能直接取文字的 PDF；扫描件走业务服务的文档解析）。
-RUN pip install --no-cache-dir \
-      pandas==2.2.3 numpy==2.1.3 openpyxl==3.1.5 XlsxWriter==3.2.0 matplotlib==3.9.2 \
-      python-docx==1.2.0 python-pptx==1.0.2 Pillow==11.0.0 tabulate==0.9.0 lxml==5.3.0 defusedxml==0.7.1 \
-      "markitdown[docx,pptx,xlsx,pdf]==0.1.2" \
- && rm -rf /root/.cache
+# 依赖一律按 deploy/docker/sandbox/ 下的锁文件装，间接依赖不随上游新版本漂移（v0.1.8 发版时撞上上游包发布到一半，
+# 没锁的间接依赖取到半截的版本，构建失败）。改了直接依赖要重新生成锁文件：
+# - python/：照 requirements.txt 文件头的 uv 命令（按 Linux、只取 wheel；amd64 与 arm64 解析结果相同，哈希包含两种架构）；
+# - node/：在目录里 npm install --package-lock-only（桌面端随包运行时也装这一份）；
+# - dsh/：升级 DSH 时先把 runtime-host/package-lock.json 拷过来当起点，再 npm install --package-lock-only，共有的包就和宿主同版本。
 
-# 生成 Word 与 PPT 的 Node 库（版本照 KnowFlow）。装成全局包，NODE_PATH 让任何位置的脚本都能 require('docx')；
-# react、react-icons、sharp 给 PPT 技能把图标渲染成图片用。
+# 产物需要的 Python 包（python/requirements.in，版本照 KnowFlow 沙箱镜像）：表格、Word、PPT、图表，Office 脚本用的 lxml、
+# defusedxml，读文档用的 markitdown（pdf 扩展装 pdfminer.six，提取能直接取文字的 PDF；扫描件走业务服务的文档解析）。
+# requirements.txt 连同间接依赖锁了版本与哈希；只取 wheel，不在构建机上编译。
+COPY deploy/docker/sandbox/python/requirements.txt /tmp/sandbox-python/requirements.txt
+RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /tmp/sandbox-python/requirements.txt \
+ && rm -rf /root/.cache /tmp/sandbox-python
+
+# 生成 Word 与 PPT 的 Node 库（node/，版本照 KnowFlow，和桌面端随包运行时同一份锁）。装在 /opt/knowwork/node，
+# NODE_PATH 让任何位置的脚本都能 require('docx')；react、react-icons、sharp 给 PPT 技能把图标渲染成图片用。
 ARG NPM_REGISTRY
-ENV NODE_PATH=/usr/local/lib/node_modules
-RUN npm install -g --no-audit --no-fund --registry="${NPM_REGISTRY}" \
-      docx@9.5.1 pptxgenjs@4.0.1 react@18.3.1 react-dom@18.3.1 react-icons@5.5.0 sharp@0.34.3 \
+ENV NODE_PATH=/opt/knowwork/node/node_modules
+COPY deploy/docker/sandbox/node/package.json deploy/docker/sandbox/node/package-lock.json /opt/knowwork/node/
+RUN npm ci --prefix /opt/knowwork/node --omit=dev --no-audit --no-fund --registry="${NPM_REGISTRY}" \
  && npm cache clean --force
+
+# ripgrep：云端对话的文件页做全工作区搜索。宿主挂的官方工作区文件服务（dsh-api-workspace-files）经 ctx.subprocess
+# 在会话容器里跑 rg（宿主的 remote-subprocess 把宿主上随包带的 rg 路径换成这里装的 rg，KNOWWORK_SANDBOX_RIPGREP 可改）。
+# 单独一层：只改这里时不用重编上面的系统软件与字体
+# hadolint ignore=DL3008
+RUN apt-get update && apt-get install -y --no-install-recommends ripgrep \
+ && rm -rf /var/lib/apt/lists/* /var/cache/apt/*
 
 # 流式执行（业务服务的 KNOWWORK_SANDBOX_SSH_ENABLED，默认关）：业务服务经 docker exec 的管道起 `sshd -i`，
 # 宿主的 DSH 官方 SSH 执行环境由此连进来，PTC 控制管道、终端、stdin/stdout 管道才用得了。sshd 不监听端口；
 # 主机密钥在容器启动时现生成，镜像里不留私钥（openssh-server 安装时生成的那几把删掉，开源镜像是公开的）。
 # 官方辅助程序与 PTC 启动脚本装在工作区与临时目录之外（官方要求），版本必须与宿主锁定的 DSH 一致：宿主连接前
-# 比对摘要，对不上就拒绝；ci-runtime-host 的版本检查把这里的 DSH_VERSION 一起比对。没打开流式执行时都用不到。
-ARG DSH_VERSION=0.2.3-alpha.4
+# 比对摘要，对不上就拒绝。没打开流式执行时都用不到。
 # hadolint ignore=DL3008
 RUN apt-get update && apt-get install -y --no-install-recommends openssh-server \
  && rm -rf /var/lib/apt/lists/* /var/cache/apt/* /etc/ssh/ssh_host_* \
  && mkdir -p /run/sshd /opt/dsh-ssh
 WORKDIR /opt/dsh-ssh
+# 装哪些、什么版本见 dsh/package.json 与它的锁文件（以宿主的锁为起点生成，和宿主同一套依赖版本；宿主测试
+# sandbox-packages.test.mjs 核对）。会话沙箱的守护进程 dsh-environment 也在这里。
 # dsh-tools：创造模式里智能体在沙箱里自查写好的插件包（加载插件、真调一次工具），用的是真的官方工具定义（用替身查不出
 # 参数写法的错，装进宿主才激活失败）。它的依赖 dsh-ssh 已经带着，只多它本身约 600KB。
 # sucrase：自查编译插件界面（ui/*.jsx），和页面上插件界面运行时同一个编译器、同一版（web/package.json），编不过的这里就报出来
-ARG SUCRASE_VERSION=3.35.0
-RUN npm init -y >/dev/null \
- && npm install --no-audit --no-fund --registry="${NPM_REGISTRY}" \
-      "@deepseek-ai/dsh-ssh@${DSH_VERSION}" "@deepseek-ai/dsh-ptc-runtime-node@${DSH_VERSION}" \
-      "@deepseek-ai/dsh-tools@${DSH_VERSION}" "@deepseek-ai/dsh-environment@${DSH_VERSION}" "sucrase@${SUCRASE_VERSION}" \
+COPY deploy/docker/sandbox/dsh/package.json deploy/docker/sandbox/dsh/package-lock.json ./
+RUN npm ci --omit=dev --no-audit --no-fund --registry="${NPM_REGISTRY}" \
  && npm cache clean --force \
  && mkdir -p /opt/dsh-environment \
  && ln -s /opt/dsh-ssh/node_modules/@deepseek-ai/dsh-environment/lib/daemon.js /opt/dsh-environment/daemon.js

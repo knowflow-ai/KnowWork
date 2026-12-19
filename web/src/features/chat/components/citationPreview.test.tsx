@@ -3,7 +3,7 @@ import { screen, waitFor, within } from '@testing-library/react';
 import userEvent from '../../../test/user';
 import { renderWithApp, routeFetch } from '../../../test/render';
 import { register } from '../../../slots/registry';
-import { Citation } from './Citation';
+import { Markdown } from './Markdown';
 import { AnswerSources } from './AnswerSources';
 import { citedFiles } from './citations';
 import { serverFile } from '../../preview/serverFile';
@@ -25,8 +25,8 @@ describe('引用打开原文预览', () => {
       docRef === 'kb1/d1' ? serverFile({ name: '差旅办法.txt', url: '/files/d1' }) : null,
     );
     register('citation.preview', { sourceId: 'demo', resolve });
-    renderWithApp(<Citation index={1} source={SOURCE} />);
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 1' }));
+    renderWithApp(<Markdown text="报销要在 30 天内提交[1]" sources={{ 1: SOURCE }} />);
+    await userEvent.click(screen.getByRole('link', { name: '1' }));
     await userEvent.click(await screen.findByRole('button', { name: '查看原文' }));
     await waitFor(() => expect(resolve).toHaveBeenCalledWith('kb1/d1'));
     const dialog = await screen.findByRole('dialog', { name: '差旅办法.txt' });
@@ -39,19 +39,19 @@ describe('引用打开原文预览', () => {
     routeFetch({});
     register('citation.preview', { sourceId: 'gone', resolve: async () => null });
     renderWithApp(
-      <>
-        <Citation index={1} source={{ ...SOURCE, sourceId: 'gone' }} />
-        <Citation
-          index={2}
-          source={{ title: '外部', sourceId: 'other', docRef: 'x', url: 'http://kf/doc' }}
-        />
-      </>,
+      <Markdown
+        text="甲[1]，乙[2]"
+        sources={{
+          1: { ...SOURCE, sourceId: 'gone' },
+          2: { title: '外部', sourceId: 'other', docRef: 'x', url: 'http://kf/doc' },
+        }}
+      />,
     );
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 1' }));
+    await userEvent.click(screen.getByRole('link', { name: '1' }));
     await userEvent.click(await screen.findByRole('button', { name: '查看原文' }));
     expect(await screen.findByText('原文已不可用，可能文档已删除或你没有权限')).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
-    await userEvent.click(screen.getByRole('button', { name: '查看出处 2' }));
+    await userEvent.click(screen.getByRole('link', { name: '2' }));
     expect(await screen.findByRole('link', { name: '查看原文' })).toHaveAttribute('href', 'http://kf/doc');
   });
 

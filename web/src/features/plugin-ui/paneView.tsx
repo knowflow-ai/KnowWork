@@ -3,7 +3,7 @@
  * 插件停用了、界面没了就没有
  */
 import { Plugin } from '@openai/apps-sdk-ui/components/Icon';
-import type { PluginTarget } from '../chat/hooks/fileTabs';
+import type { PluginTarget } from '../chat/hooks/paneTargets';
 import { fullscreenKey } from './fullscreen';
 import { FullscreenButton, PluginPanel } from './PluginViews';
 import type { PluginSurface } from './surface';

@@ -12,7 +12,7 @@ import { pluginUisKey } from '../plugin-ui/surface';
 import { currentWorkspaceId } from '../../stores/workspace';
 import { myUploadsKey } from '../admin/plugins/queries';
 import type { ComposerDraft, PluginMenu } from '../chat/components/Composer';
-import type { PluginTarget } from '../chat/hooks/fileTabs';
+import type { PluginTarget } from '../chat/hooks/paneTargets';
 import { useEmbedMode } from '../embed/embedMode';
 import { usableInCloud } from './rows';
 

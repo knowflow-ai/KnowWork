@@ -9,12 +9,15 @@ export class ApiError extends Error {
   readonly status: number;
   /** 后端 detail 里的错误码，只给程序区分情况用，不给用户看。 */
   readonly code?: string;
+  /** 后端 detail 是对象时的原样内容（例如归档被拒时列出的在跑工作），只给程序用，不给用户看。 */
+  readonly detail?: Readonly<Record<string, unknown>>;
 
-  constructor(status: number, message: string, code?: string) {
+  constructor(status: number, message: string, code?: string, detail?: Readonly<Record<string, unknown>>) {
     super(message);
     this.name = 'ApiError';
     this.status = status;
     this.code = code;
+    this.detail = detail;
   }
 }
 
@@ -28,6 +31,15 @@ const STATUS_MESSAGES: Record<number, string> = {
   422: '提交的内容有误，请检查后重试',
   429: '操作太频繁，请稍后再试',
 };
+
+/** 后端 detail 是对象时原样取出（给程序用） */
+function detailObject(body: unknown): Readonly<Record<string, unknown>> | undefined {
+  if (typeof body !== 'object' || body === null) return undefined;
+  const detail = (body as Record<string, unknown>).detail;
+  return typeof detail === 'object' && detail !== null && !Array.isArray(detail)
+    ? (detail as Record<string, unknown>)
+    : undefined;
+}
 
 /** 后端 detail 可能是字符串或 {code, message}；只取给人看的 message。字段校验数组不给人看。 */
 function detailMessage(body: unknown): string | undefined {
@@ -123,7 +135,12 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
   const body = await readJson(response);
   if (!response.ok) {
     if (response.status === 401 && !options.quietUnauthorized) useSessionStore.getState().expire();
-    throw new ApiError(response.status, messageForStatus(response.status, body), detailCode(body));
+    throw new ApiError(
+      response.status,
+      messageForStatus(response.status, body),
+      detailCode(body),
+      detailObject(body),
+    );
   }
   return body as T;
 }

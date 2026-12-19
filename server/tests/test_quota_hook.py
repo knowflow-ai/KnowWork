@@ -121,7 +121,7 @@ class RecordingAttachments:
     def __init__(self) -> None:
         self.claimed: list[tuple[str, ...]] = []
 
-    async def for_turn(self, conversation, ids):
+    async def for_turn(self, conversation, ids, *, visitor=None, model=None):
         self.claimed.append(tuple(ids))
         return ()
 

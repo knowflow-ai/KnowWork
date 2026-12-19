@@ -12,13 +12,17 @@ from .errors import Conflict, Invalid, NotFound, Unavailable
 from .schemas import ChatModel, ModelCreate, ModelUpdate, ModelView, ProviderCreate, ProviderUpdate, ProviderView, Route
 from .tables import Model, ModelProvider
 
-# 宿主请求模型时用的名字。没有哪个模型的别名正好叫它时，用平台里最早添加、已启用的对话模型，
-# 这样管理员加完模型不必知道要把别名填成 default。
+# 宿主请求模型时用的名字，落到「对话默认模型」：管理员在「管理 → 模型」里选的那个（defaults.py）；没选或选的不能用时，
+# 别名正好叫 default 的，再没有就用平台里最早添加、已启用的对话模型，这样管理员加完模型不用知道这个名字。
 DEFAULT_ALIAS = "default"
+CHAT_DEFAULT = "chat"  # 默认模型的用途：对话默认（另一个 background 见 defaults.py）
 
 
 def _lookup(snapshot: CatalogSnapshot, alias: str) -> tuple[ModelEntry, ProviderEntry] | None:
-    """按别名找模型与厂商；default 找不到时退到最早添加、已启用的对话模型。网关路由与能力查询共用。"""
+    """按别名找模型与厂商；default 先看选的对话默认模型，再按别名，最后退到最早添加、已启用的对话模型。
+    网关路由、能力查询、输入框标默认共用。"""
+    if alias == DEFAULT_ALIAS and (picked := snapshot.picked(CHAT_DEFAULT)) is not None:
+        return picked
     found = snapshot.by_alias(alias)
     if found is None and alias == DEFAULT_ALIAS:
         found = snapshot.first_enabled_chat()
@@ -191,7 +195,9 @@ class ModelMixin(ProviderMixin):
         return await self.capabilities_of(workspace_id, None)
 
     async def chat_models(self) -> tuple[ChatModel, ...]:
-        """输入框里能选的对话模型：模型与厂商都启用、标了「对话」，按添加先后排；标出 default 实际落到的那个。"""
+        """输入框里能选的对话模型：模型与厂商都启用、标了「对话」，按添加先后排；标出 default 实际落到的那个。
+        别名正好叫 default、却不是 default 落到的那个（管理员选了别的当对话默认）不列：请求名 default 落不到它，
+        选了它用的是别的模型；宿主那边也按这份清单认模型，它在了反而把默认那条的上下文长度带偏。"""
         snapshot = await self._snapshot.get()
         default = _lookup(snapshot, DEFAULT_ALIAS)
         default_id = default[0].id if default is not None and default[0].enabled and default[1].enabled else None
@@ -199,7 +205,8 @@ class ModelMixin(ProviderMixin):
                                context_length=m.context_length, max_output_tokens=m.max_output_tokens)
                      for m in snapshot.models
                      if m.enabled and "chat" in m.capabilities
-                     and (p := snapshot.providers.get(m.provider_id)) is not None and p.enabled)
+                     and (p := snapshot.providers.get(m.provider_id)) is not None and p.enabled
+                     and not (m.alias == DEFAULT_ALIAS and m.id != default_id))
 
     async def capabilities_of(self, workspace_id: str, alias: str | None) -> frozenset[str] | None:
         """这一轮用的模型有哪些能力：没选按 default（规则同 resolve）。找不到或停用时为 None，调用方按「不知道」处理。
@@ -217,9 +224,11 @@ class ModelMixin(ProviderMixin):
         return True if found is None else found[0].show_thinking
 
     async def price_of(self, alias: str) -> tuple[str, Decimal | None, Decimal | None] | None:
-        """用量记录估费用：别名精确对上的模型 id 与每百万 token 的输入、输出单价。不按 default 退到别的模型，
-        和原来按别名查价一致。"""
-        found = (await self._snapshot.get()).by_alias(alias)
+        """用量记录估费用：别名精确对上的模型 id 与每百万 token 的输入、输出单价。default 先按选的对话默认算
+        （请求名 default 落到的就是它）；没选时不按自动规则退到别的模型，和原来按别名查价一致。"""
+        snapshot = await self._snapshot.get()
+        picked = snapshot.picked(CHAT_DEFAULT) if alias == DEFAULT_ALIAS else None
+        found = picked or snapshot.by_alias(alias)
         if found is None:
             return None
         model = found[0]

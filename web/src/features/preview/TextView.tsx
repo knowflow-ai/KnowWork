@@ -22,16 +22,28 @@ function range(text: string, focus?: TextLocate): readonly [number, number] | un
   return found ? [found.index, found.index + found[0].length] : undefined;
 }
 
-export function TextView({ text, focus }: { readonly text: string; readonly focus?: TextLocate }) {
+/**
+ * @param wrap 长行自动换行（默认开，同官方预览）；关掉时整行不断，横着滚
+ */
+export function TextView({
+  text,
+  focus,
+  wrap = true,
+}: {
+  readonly text: string;
+  readonly focus?: TextLocate;
+  readonly wrap?: boolean;
+}) {
+  const className = wrap ? 'kw-preview-text' : 'kw-preview-text is-nowrap';
   const mark = useRef<HTMLElement>(null);
   const hit = range(text, focus);
   const at = hit?.[0];
   useEffect(() => {
     if (at !== undefined) mark.current?.scrollIntoView?.({ block: 'center' });
   }, [at]);
-  if (!hit) return <pre className="kw-preview-text">{text}</pre>;
+  if (!hit) return <pre className={className}>{text}</pre>;
   return (
-    <pre className="kw-preview-text">
+    <pre className={className}>
       {text.slice(0, hit[0])}
       <mark ref={mark} className="kw-preview-mark">
         {text.slice(hit[0], hit[1])}

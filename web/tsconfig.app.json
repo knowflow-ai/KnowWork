@@ -19,8 +19,35 @@
     "noUncheckedIndexedAccess": true,
     "noUncheckedSideEffectImports": true,
     "types": ["vite/client", "@testing-library/jest-dom/vitest"],
-    // 类型检查按开源的空实现；带扩展的构建由 vite.config.ts 换掉实际入口，扩展包要导出同样签名的 install
-    "paths": { "@knowwork/extensions": ["./src/slots/none.ts"] }
+    "paths": {
+      // 类型检查按开源的空实现；带扩展的构建由 vite.config.ts 换掉实际入口，扩展包要导出同样签名的 install
+      "@knowwork/extensions": ["./src/slots/none.ts"],
+      // 直接复用的 DSH 官方客户端包：运行时 Vite 编译它的源码（./src/*），类型检查用它发布的声明（lib/types），
+      // 不把官方源码按我们的编译选项再查一遍。每个官方包一条（src/official/official.test.ts 核对没漏）
+      "@deepseek-ai/dsh-api-session-controller/src/*": ["./node_modules/@deepseek-ai/dsh-api-session-controller/lib/types/*"],
+      "@deepseek-ai/dsh-api-workspace-controller/src/*": ["./node_modules/@deepseek-ai/dsh-api-workspace-controller/lib/types/*"],
+      "@deepseek-ai/dsh-client-locale/src/*": ["./node_modules/@deepseek-ai/dsh-client-locale/lib/types/*"],
+      "@deepseek-ai/dsh-client-shortcuts/src/*": ["./node_modules/@deepseek-ai/dsh-client-shortcuts/lib/types/*"],
+      "@deepseek-ai/dsh-client-store/src/*": ["./node_modules/@deepseek-ai/dsh-client-store/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-approval/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-approval/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-context-menu/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-context-menu/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-conversation/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-conversation/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-dockkit/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-dockkit/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-plan/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-plan/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-primitives/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-primitives/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-session-status/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-session-status/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-sidebar/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-sidebar/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-sidebar-files/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-sidebar-files/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-sidebar-right/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-sidebar-right/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-theme/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-theme/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-user-questions/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-user-questions/lib/types/*"],
+      "@deepseek-ai/dsh-client-ui-workspace/src/*": ["./node_modules/@deepseek-ai/dsh-client-ui-workspace/lib/types/*"],
+      "@deepseek-ai/dsh-util-text-search/src/*": ["./node_modules/@deepseek-ai/dsh-util-text-search/lib/types/*"],
+      "@deepseek-ai/dsh-util-values/src/*": ["./node_modules/@deepseek-ai/dsh-util-values/lib/types/*"],
+      "@deepseek-ai/dsh-util-code-language/src/*": ["./node_modules/@deepseek-ai/dsh-util-code-language/lib/types/*"],
+      "@deepseek-ai/dsh-typert-protocol/src/*": ["./node_modules/@deepseek-ai/dsh-typert-protocol/lib/types/*"],
+      "@deepseek-ai/dsh-util-workspace-path/src/*": ["./node_modules/@deepseek-ai/dsh-util-workspace-path/lib/types/*"]
+    }
   },
   "include": ["src"]
 }

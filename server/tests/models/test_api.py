@@ -158,3 +158,16 @@ async def test_member_views(setup):
     bad_range = await http.get(f"{BASE}/usage", params={"start": "2026-10-19", "end": "2026-10-18"},
                                headers=as_("bob"))
     assert bad_range.status_code == 422
+
+
+async def test_model_defaults_are_read_and_set_by_system_admins_only(setup):
+    http, _, _ = setup
+    _, chat = await _create(http)
+    assert (await http.get(f"{SYS}/model-defaults", headers=as_("bob"))).status_code == 403, "空间管理员也不行"
+    shown = (await http.get(f"{SYS}/model-defaults", headers=as_("root"))).json()
+    assert shown == {"chat": None, "background": None, "in_use": {"chat": chat["id"], "background": chat["id"]}}
+    saved = await http.put(f"{SYS}/model-defaults", json={"background": chat["id"]}, headers=as_("root"))
+    assert saved.status_code == 200 and (saved.json()["chat"], saved.json()["background"]) == (None, chat["id"])
+    missing = await http.put(f"{SYS}/model-defaults", json={"chat": "md_missing"}, headers=as_("root"))
+    assert missing.status_code == 404
+    assert (await http.put(f"{SYS}/model-defaults", json={"other": None}, headers=as_("root"))).status_code == 422

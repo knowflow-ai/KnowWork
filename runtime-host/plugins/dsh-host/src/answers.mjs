@@ -75,7 +75,12 @@ export function createAnswers(ctx, { agentOf }) {
   /** 待答问题：前台等待中的（open）在前，已转入 continued 的在后。会话没在运行时只看得到前者。 */
   function listQuestions(sessionId) {
     const state = stateOf(sessionId)
-    const open = [...state.questions.values()].map(({ id, sessionId: from, questions, timed }) => ({ id, sessionId: from, questions, timed, state: 'open' }))
+    const now = Date.now()
+    // remainingMs：限时的前台等待还剩多久（官方算的截止时间，question-broker.mjs），页面据此显示倒计时；不限时的没有
+    const open = [...state.questions.values()].map(({ id, sessionId: from, questions, timed, deadline }) => ({
+      id, sessionId: from, questions, timed, state: 'open',
+      ...(deadline === undefined ? {} : { remainingMs: Math.max(0, deadline - now) }),
+    }))
     const agent = liveAgent(sessionId)
     const continued = agent === undefined ? [] : continuedQuestions(agent)
       .filter(question => !state.questions.has(String(question.callId)))
@@ -114,5 +119,24 @@ export function createAnswers(ctx, { agentOf }) {
     return { questionId, state: 'queued' }
   }
 
-  return { listApprovals, decide, listQuestions, answerQuestion }
+  /** 前台还在等的这题（不在了是 404：答了、到期、中止，页面按对话状态收起） */
+  function openQuestion(sessionId, questionId) {
+    const pending = getSession(sessionId)?.questions.get(questionId)
+    if (pending === undefined) throw new HostError(404, 'question_not_found', `问题不存在或已结束：${questionId}`)
+    return pending
+  }
+
+  /** 页面开着这题：续一次认领的租约（question-broker.mjs），官方就不自己到期 */
+  function holdQuestion(sessionId, questionId) {
+    openQuestion(sessionId, questionId).hold()
+    return { questionId, state: 'open' }
+  }
+
+  /** 页面的倒计时到了：以 ASK_TIMED_OUT 结束前台等待，模型照官方先继续，问题仍可答 */
+  function timeoutQuestion(sessionId, questionId) {
+    openQuestion(sessionId, questionId).timeout()
+    return { questionId, state: 'continued' }
+  }
+
+  return { listApprovals, decide, listQuestions, answerQuestion, holdQuestion, timeoutQuestion }
 }

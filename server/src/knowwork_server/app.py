@@ -75,7 +75,7 @@ from .debugview import DebugService, RunRecords, build_admin_router, build_debug
 from .debugview import build_router as debug_router
 from .docparse import DocumentParsers
 from .docparse import build_router as docparse_router
-from .documents import ConversationFiles, PreviewService
+from .documents import ConversationFiles, PreviewService, WorkspaceBrowser
 from .documents import build_router as documents_router
 from .documents.editing import ConversationFileEditing
 from .extensions import ApiContext, Extensions, installed_extensions
@@ -116,7 +116,7 @@ from .knowledge.reader import KnowledgeReader
 from .knowledge.reader_api import build_router as reader_router
 from .knowledge.service import KnowledgeService
 from .knowledge.tools import for_agent
-from .models import ModelClient, ModelsService, build_models_service
+from .models import ModelCatalog, ModelClient, ModelsService, build_models_service
 from .models.api import build_chat_models_router as chat_models_router
 from .models.api import build_router as models_router
 from .models.host_sync import HostModelSync, host_models_of
@@ -173,6 +173,7 @@ from .skills import build_layers_router as skill_layers_router
 from .skills import build_runs_router as skill_runs_router
 from .skills import build_submissions_router as skill_submissions_router
 from .skills.api import build_router as skills_router
+from .skills.audit_names import skill_names
 from .skills.blobstore import BlobStore
 from .skills.claims import DEFAULT_BASIC_TOOLS
 from .skills.environment import SkillEnvironment
@@ -228,6 +229,7 @@ class Runtime:
     artifacts: Artifacts
     previews: PreviewService
     conversation_files: ConversationFiles
+    workspace_browser: WorkspaceBrowser
     artifact_observer: ArtifactObserver
     citation_observer: CitationObserver
     summaries: RunSummaries  # 每轮汇总（运行记录的列表读它）
@@ -457,16 +459,24 @@ def _egress_router(sandbox: SandboxModule | None, sandbox_settings: SandboxSetti
                                skills.environment.egress, allow_internet=sandbox_settings.allow_internet, allow=allow)
 
 
-def _skill_env(environment: SkillEnvironment, *, proxied: bool):
-    """沙箱执行接口要的技能凭据：配了出网代理时代填的给占位符、后备的给加载过的技能的真值（打码）；
-    没配时和以前一样，加载过的技能的凭据都注入真值、都打码。"""
+def _sees_images(catalog: ModelCatalog):
+    """这一轮的模型能不能看图（附件里的图片要不要直接给它看）：和运行配置收不收 read_image 同一个判断（profile/facts.py），
+    模型勾了「看图」才算；查不到的按看不了。"""
 
-    async def skill_env(workspace_id: str, user_id: str, session_id: str, loaded: list[str]):
+    async def sees(workspace_id: str, alias: str | None) -> bool:
+        return "vision" in (await catalog.capabilities_of(workspace_id, alias) or frozenset())
+
+    return sees
+
+
+def _skill_env(environment: SkillEnvironment, *, proxied: bool):
+    """会话沙箱的守护进程要的技能凭据：配了出网代理时代填的给占位符、后备的给加载过的技能的真值；
+    没配时加载过的技能的凭据都给真值。命令输出不经过业务服务，不打码（12-16 定）。"""
+
+    async def skill_env(workspace_id: str, user_id: str, session_id: str, loaded: list[str]) -> dict[str, str]:
         if proxied:
-            prepared = await environment.for_sandbox(workspace_id, user_id, session_id, loaded)
-            return prepared.env, prepared.hidden
-        values = await environment.for_exec(workspace_id, user_id, loaded) if loaded else {}
-        return values, tuple(values.values())
+            return await environment.for_sandbox(workspace_id, user_id, session_id, loaded)
+        return await environment.for_exec(workspace_id, user_id, loaded) if loaded else {}
 
     return skill_env
 
@@ -585,6 +595,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                           token_ttl_seconds=settings.tool_token_ttl_seconds, bundled=kernel.bundled_skills,
                           egress_proxied=sandbox is not None and sandbox.egress is not None)
     access.on_member_removed(skills.service.forget_member)  # 人走了，他在这个空间的个人技能一起删
+    audit.names.add("skill", skill_names(skills.kinds))  # 审计页写技能名（带类型的写类型给的标题）
     tool_credentials, skill_credentials = _session_credentials(kernel, tools, skills, access, settings)
     models = build_models_service(global_sessionmaker, access, master_key, timezone=settings.usage_timezone)
 
@@ -681,7 +692,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     answer_modes = AnswerModes()
     # 用量配额：扩展装配时登记判定，没登记时不限制
     quota = QuotaPolicies()
-    turn_attachments = TurnAttachments(attachments.service)
+    turn_attachments = TurnAttachments(attachments.service, sees_images=_sees_images(models.catalog))
     service = ConversationService(kernel, scoped, pump, feed, on_host_restart=host_restarted, models=host_models,
                                   refresh_model_credential=rotator.ensure_fresh, profiles=profiles,
                                   grants=grants, attachments=turn_attachments,
@@ -771,6 +782,10 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                    tool_credentials=tool_credentials,
                    skill_credentials=skill_credentials, skills=skills, blobs=blobs, audit=audit, sandbox=sandbox, office=office, attachments=attachments,
                    artifacts=artifacts, previews=previews, conversation_files=conversation_files,
+                   workspace_browser=WorkspaceBrowser(session_sandbox, service.list_workspace,
+                                                      service.search_workspace,
+                                                      stater=service.stat_workspace_file,
+                                                      delivered=artifacts.service.delivered_files),
                    artifact_observer=artifact_observer,
                    citation_observer=citation_observer, summaries=summaries, titles=titles, skill_runs=skill_runs,
                    workflows=workflows,
@@ -925,11 +940,10 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(mcp_me_router(runtime.mcp.me, bound_principal(identity)))
     app.include_router(mcp_oauth_router(runtime.mcp.login, bound_principal(identity)))
     # 网页嵌入（channels/web.py）也走这些对话接口：actor 认嵌入身份并按渠道、访客管住会话；
-    # 运行详情（每一步的输入输出）不给嵌入身份看；附件不给公开访问的访客（他们共用一个渠道账号）
+    # 运行详情（每一步的输入输出）不给嵌入身份看；附件按账号 + 访客分开（公开访问的访客共用一个渠道账号），上传按访客限次
     web = runtime.channels.web
     actor = conversation_actor(identity, access, web)
     no_embed = conversation_actor(identity, access)
-    no_visitor = conversation_actor(identity, access, web, visitors=False)
     app.include_router(mention_router(runtime.mention_sources, actor))  # 排在会话路由前，见 mention_api
     app.include_router(conversation_router(runtime.service, actor, runtime.feedback, runtime.scopes, embedded=web))
     app.include_router(plugin_ui_router(runtime.plugin_uis, runtime.service, actor))
@@ -939,12 +953,14 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(debug_router(runtime.debug, runtime.service, no_embed))
     app.include_router(build_admin_router(runtime.runs, scoped_principal(identity, WORKSPACE_SCOPE)))
     app.include_router(insights_router(runtime.insights, scoped_principal(identity, WORKSPACE_SCOPE)))
-    app.include_router(channels_router(runtime.channels.admin, scoped_principal(identity, WORKSPACE_SCOPE)))
+    app.include_router(channels_router(runtime.channels.admin, scoped_principal(identity, WORKSPACE_SCOPE), web=web))
     app.include_router(web_channel_router(web))
-    app.include_router(attachments_router(runtime.attachments.service, runtime.service, no_visitor))
+    app.include_router(attachments_router(runtime.attachments.service, runtime.service, actor,
+                                          admit_upload=web.admit_upload))
     app.include_router(artifacts_router(runtime.artifacts.service, runtime.service, actor,
                                         settle=runtime.artifact_observer.settle))
-    app.include_router(documents_router(runtime.previews, runtime.service, actor, files=runtime.conversation_files))
+    app.include_router(documents_router(runtime.previews, runtime.service, actor, files=runtime.conversation_files,
+                                        workspace=runtime.workspace_browser))
     setup = build_setup_service(runtime.global_sessionmaker, access)
     app.include_router(setup_router(setup))
     brand = BrandService(runtime.global_sessionmaker, setup.is_system_admin)
@@ -990,7 +1006,7 @@ def create_internal_app(runtime: Runtime) -> FastAPI:
     # worker 里的扩展替用户发起后台对话（评测等）：对话只能在这个进程里跑
     app.include_router(build_background_router(
         runtime.service, background_signer(settings.master_key.get_secret_value()), runtime.global_sessionmaker,
-        member=member))
+        member=member, background_model=runtime.models.catalog.background_model))
     # 宿主上的插件自己发起一轮前（定时任务到点）来这里激活对话：只认共享宿主的宿主令牌
     app.include_router(build_activation_router(runtime.service, settings.host_token.get_secret_value(), member=member,
                                                on_activated=runtime.channels.pusher.after_activation))
@@ -1013,8 +1029,7 @@ def create_internal_app(runtime: Runtime) -> FastAPI:
     app.include_router(content_safety_internal_router(runtime.content_safety, runtime.tools, member))
     if runtime.sandbox is not None:
         membership = ToolClearance(runtime.access, builtin=frozenset())
-        app.include_router(sandbox_internal_router(runtime.sandbox.sandbox, runtime.tools, membership.member,
-                                                   max_timeout_seconds=runtime.sandbox.max_timeout_seconds,
+        app.include_router(sandbox_internal_router(runtime.tools, membership.member,
                                                    skill_env=_skill_env(runtime.skills.environment,
                                                                         proxied=runtime.sandbox.egress is not None),
                                                    ssh=runtime.sandbox.ssh, environment=runtime.sandbox.environment))

@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.1.9-2b7de9" alt="Version: v0.1.9"></a>
+  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.2.0-2b7de9" alt="Version: v0.2.0"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License: Apache 2.0"></a>
   <a href="https://www.npmjs.com/package/@deepseek-ai/dsh"><img src="https://img.shields.io/badge/built%20on-DeepSeek%20Harness-4D6BFE" alt="Built on DeepSeek Harness"></a>
 </p>
@@ -197,7 +197,7 @@ they are ready and prints the address to open. On a cloud server the public IP i
 pass it with `deploy/install.sh --url http://<public-ip>:8080` and open port 8080 in the security group. Then:
 
 1. follow the setup wizard to create the administrator;
-2. go to Admin → Models, add a provider and a model, and set the model alias to `default`;
+2. go to Admin → Models and add a provider and a chat model (the first chat model becomes the default; pick another under "Chat default" above the model list);
 3. go back to the workspace and start your first task.
 
 > The session sandbox is on by default. It mounts the host's `docker.sock` into the business service, which amounts to
@@ -374,7 +374,7 @@ and ask before each command.
 
 ## Status and roadmap
 
-The current version is v0.1.9. APIs and data structures may still change before 1.0. Known
+The current version is v0.2.0. APIs and data structures may still change before 1.0. Known
 limitations are listed in [CHANGELOG.md](CHANGELOG.md).
 
 Next up: a skill test bench (cases, structural assertions, draft versus published comparison), scenario packs, a UI for

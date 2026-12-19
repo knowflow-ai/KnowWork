@@ -86,8 +86,11 @@ describe('前端插槽', () => {
     register('admin.routes', { path: 'library', element: <p>知识库管理</p> });
     register('app.routes', { path: 'library', element: <p>知识库</p> });
     const routes = buildRoutes();
-    const admin = routes.find((route) => route.path === '/admin')!.children!.map((r) => r.path);
-    const app = routes.find((route) => route.path === '/')!.children!.map((r) => r.path);
+    // 外壳下面先是一层出错兜底（errorElement，没有路径），页面挂在它下面
+    const pages = (path: string) =>
+      routes.find((route) => route.path === path)!.children![0]!.children!.map((r) => r.path);
+    const admin = pages('/admin');
+    const app = pages('/');
     expect(admin.slice(-2)).toEqual(['library', '*']);
     expect(app.slice(-2)).toEqual(['library', '*']);
   });
@@ -119,7 +122,10 @@ describe('前端插槽', () => {
     register('app.nav', { to: '/library', label: '知识库', icon: <BookOpen /> });
     renderWithApp(<Sidebar />);
     const nav = await screen.findByRole('navigation', { name: '主导航' });
-    const links = Array.from(nav.querySelectorAll('a')).map((link) => link.textContent);
+    // 只取入口名字（新对话后面还有快捷键）
+    const links = Array.from(nav.querySelectorAll('a')).map(
+      (link) => link.querySelector('.kw-sidebar-link-label')?.textContent ?? link.textContent,
+    );
     expect(links.slice(0, 4)).toEqual(['新对话', '技能', '插件', '知识库']);
   });
 
@@ -143,7 +149,10 @@ describe('前端插槽', () => {
     });
     renderWithApp(<Sidebar />, { route: '/experts/ex_1' });
     const nav = await screen.findByRole('navigation', { name: '主导航' });
-    const links = Array.from(nav.querySelectorAll('a')).map((link) => link.textContent);
+    // 只取入口名字（新对话后面还有快捷键）
+    const links = Array.from(nav.querySelectorAll('a')).map(
+      (link) => link.querySelector('.kw-sidebar-link-label')?.textContent ?? link.textContent,
+    );
     // 注册表跨用例保留（上一条注册的知识库还在），只看子项紧跟在它的入口后面
     expect(links.slice(links.indexOf('专家'), links.indexOf('专家') + 2)).toEqual(['专家', '经营分析']);
     expect(screen.getByRole('link', { name: '专家' })).not.toHaveClass('is-active');
@@ -211,7 +220,8 @@ describe('前端插槽', () => {
     expect(box).toHaveValue('汇总一下差旅费用');
     gate.reason = null;
     await userEvent.click(screen.getByRole('button', { name: '一轮开始' }));
-    expect(screen.getByRole('button', { name: '发送' })).toBeEnabled();
+    // 回答中发送按钮照官方叫「排队发送」
+    expect(screen.getByRole('button', { name: '排队发送' })).toBeEnabled();
   });
 
   it('管理后台「用量」：扩展加了标签页才出标签栏，「统计」在最前；网址里的 tab 打开那一页', async () => {

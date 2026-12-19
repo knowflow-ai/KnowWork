@@ -134,6 +134,8 @@ describe('conversations api', () => {
         waiting: 'approval',
         unread: false,
         failed: false,
+        pinnedAt: null,
+        archivedAt: null,
       },
     ]);
     expect(page.next).toBe('2026-10-18T00:00:00+00:00');

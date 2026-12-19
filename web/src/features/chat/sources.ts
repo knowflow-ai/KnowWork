@@ -8,6 +8,7 @@
  * - 这段对话里的文件怎么读、转、存、打开（files）：云端读业务服务，本机由那台电脑读，前端只有一条路径。
  * 只有一个来源（网页、手机）时，新对话页不显示「在哪执行」。
  */
+import type { FileVersion, WorkspaceSearchAnswer, WorkspaceSearchRequest } from '../../api/workspaceFiles';
 import type { ComponentType, SVGProps } from 'react';
 import {
   DEVICE_SOURCE,
@@ -120,6 +121,28 @@ export interface ConversationFiles {
   readonly revealFolder?: (conversationId: string, path: string) => Promise<void>;
   /** 跟着一层（list 的 path）的变化，变了调 listener；返回停止跟的函数。给了 list 的来源才可能给 */
   readonly watch?: (conversationId: string, path: string, listener: () => void) => () => void;
+  /**
+   * 文件标签看文件变没变（官方 workspaceFiles/stat 的版本号，不读内容）：变了才重新读，文件不在了在头部上方说一句
+   * （同官方文件预览）。path 同 read。给了 watch 的来源才可能给
+   */
+  readonly stat?: (conversationId: string, path: string) => Promise<FileVersion>;
+  /**
+   * 文件页的全工作区搜索（照官方 workspaceFiles.search）：按名字（不带 /）或相对路径（带 /）找，不分大小写；
+   * 结果是相对工作文件夹的路径。给了 list 的来源才可能给
+   */
+  readonly search?: (
+    conversationId: string,
+    request: WorkspaceSearchRequest,
+  ) => Promise<WorkspaceSearchAnswer>;
+  /**
+   * 文件页的树根：这段对话的工作文件夹在执行那台电脑上的位置（官方文件页按它列、标题行显示它）。云端对话是会话容器里的
+   * /workspace，本机对话是那台电脑上的文件夹；还不知道时 get 给 undefined（文件页先说没有工作目录），知道了经 subscribe 通知。
+   * 给了 list 的来源才给
+   */
+  readonly folder?: {
+    readonly get: (conversationId: string) => string | undefined;
+    readonly subscribe: (listener: () => void) => () => void;
+  };
 }
 
 /** 工作文件夹里的一层（官方 WorkspaceDirectoryListing 加上工作文件夹本身的位置） */
@@ -131,6 +154,11 @@ export interface DirectoryListing {
   readonly entries: readonly DirectoryEntry[];
   /** 条目太多，后面的没列出来 */
   readonly truncated: boolean;
+  /**
+   * false：工作目录现在不在（云端对话的会话容器被空闲回收、还没跑过命令），列的是这段对话交付过的文件（服务端按它们的
+   * 路径拼出目录），点开读收好的那份。不给按在（本机对话的文件夹一直在）
+   */
+  readonly live?: boolean;
 }
 
 export interface DirectoryEntry {
@@ -152,6 +180,20 @@ export interface FileReference {
   readonly path: string;
   readonly kind: 'file' | 'directory';
   readonly insert: string;
+}
+
+/** 排队栏的操作（排在下一轮的消息）：编辑原话、删除、插话发送，规则照官方（宿主 queue.mjs） */
+export interface QueueActions {
+  readonly edit: (conversationId: string, itemId: string, text: string) => Promise<void>;
+  readonly remove: (conversationId: string, itemId: string) => Promise<void>;
+  readonly steer: (conversationId: string, itemId: string) => Promise<void>;
+}
+
+/** 限时提问的倒计时：剩余时长（题号 → 毫秒，只有前台还在等的限时题）、续约认领、报到时 */
+export interface QuestionCountdown {
+  readonly remaining: (conversationId: string) => Promise<ReadonlyMap<string, number>>;
+  readonly hold: (conversationId: string, questionId: string) => Promise<void>;
+  readonly timeout: (conversationId: string, questionId: string) => Promise<void>;
 }
 
 /**
@@ -185,6 +227,16 @@ export interface ConversationActions {
     questionId: string,
     answers: readonly QuestionAnswer[],
   ) => Promise<void>;
+  /**
+   * 限时提问的倒计时（照官方客户端的认领与到时）：取剩余时长、页面开着时续约认领、倒数到零时报到时。业务服务上执行的
+   * 对话给；本机对话的提问是官方 legacy 模式（不限时），不给就按不限时显示。
+   */
+  readonly questionCountdown?: QuestionCountdown;
+  /**
+   * 排队栏（照官方 QueueDock）：回答过程中「完成后发送」的消息排在下一轮，能编辑、删除、插话发送。业务服务上执行的对话给；
+   * 不给就不显示排队栏（排着的照旧在这一轮结束后发出去）。
+   */
+  readonly queue?: QueueActions;
   /** 这段对话能用的 / 命令（执行的一方的官方命令服务列的）；不给就没有命令，/ 菜单里只有技能 */
   readonly commands?: (conversationId: string) => Promise<readonly ConversationCommand[]>;
   /** 执行一行 / 命令（不发给模型）；结果当场返回，也随事件回来画成命令气泡 */

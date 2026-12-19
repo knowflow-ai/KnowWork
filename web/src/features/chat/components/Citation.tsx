@@ -1,5 +1,6 @@
 /**
- * 引用上标：灰色小数字，点开看出处（标题、页码、摘录、查看原文）。
+ * 引用上标的气泡：点开看出处（标题、页码、摘录、查看原文）。上标本身由官方 Markdown 画成链接（Markdown.tsx），
+ * 点了以后在它所在的位置放一个透明定位块当气泡的触发器，气泡贴着上标弹出、跟正文一起滚动。
  * 知识源注册了引用预览器（插槽 citation.preview）时，「查看原文」在预览抽屉里打开原文并按定位高亮；
  * 预览文件点开时才去取，没有权限或文档没了就提示一句。其余知识源跳它给的原文链接。
  */
@@ -13,11 +14,22 @@ import { previewerOf, useSourcePreview } from './useSourcePreview';
 
 export type { CitationSource };
 
+/** 上标在正文容器里的位置（相对容器左上角） */
+export interface CitationAnchor {
+  readonly top: number;
+  readonly left: number;
+  readonly width: number;
+  readonly height: number;
+}
+
 interface Props {
   readonly index: number;
   readonly source?: CitationSource;
   /** 回答里这个编号前面那句话：原样写了原文时按它把高亮收窄到那几处（claim.ts），否则整块高亮 */
   readonly claim?: string;
+  readonly at: CitationAnchor;
+  /** 气泡收起（连同打开的原文预览关掉）以后 */
+  readonly onClose: () => void;
 }
 
 function SourceContent({
@@ -57,33 +69,47 @@ function SourceContent({
   );
 }
 
-export function Citation({ index, source: whole, claim }: Props) {
+export function Citation({ index, source: whole, claim, at, onClose }: Props) {
   const source = focusOn(whole, claim);
-  // 气泡受控：打开原文时先收起，不然它浮在预览抽屉上面挡着原文
-  const [shown, setShown] = useState(false);
+  // 气泡受控：打开原文时先收起，不然它浮在预览抽屉上面挡着原文；原文关掉才算这次看完
+  const [shown, setShown] = useState(true);
   const { opened, opening, open: openSource, close } = useSourcePreview();
   const previewer = previewerOf(source);
   const open = async () => {
     if (source && (await openSource(source))) setShown(false);
   };
+  const hide = (next: boolean) => {
+    if (next) return;
+    setShown(false);
+    if (!opened && !opening) onClose();
+  };
   return (
     <>
-      <Popover open={shown} onOpenChange={setShown}>
-        <Popover.Trigger>
-          <button type="button" className="kw-citation" aria-label={`查看出处 ${index}`}>
-            {index}
-          </button>
-        </Popover.Trigger>
-        <Popover.Content width={340} side="top" align="start">
-          <SourceContent
-            index={index}
-            source={source}
-            onPreview={previewer ? () => void open() : undefined}
-            opening={opening}
-          />
-        </Popover.Content>
-      </Popover>
-      {opened ? <FilePreview file={opened.file} locate={opened.locate} onClose={close} /> : null}
+      {shown ? (
+        <Popover open onOpenChange={hide}>
+          <Popover.Trigger>
+            <span className="kw-citation-anchor" style={at} aria-label={`出处 ${index}`} />
+          </Popover.Trigger>
+          <Popover.Content width={340} side="top" align="start">
+            <SourceContent
+              index={index}
+              source={source}
+              onPreview={previewer ? () => void open() : undefined}
+              opening={opening}
+            />
+          </Popover.Content>
+        </Popover>
+      ) : null}
+      {opened ? (
+        <FilePreview
+          file={opened.file}
+          locate={opened.locate}
+          onClose={() => {
+            close();
+            onClose();
+          }}
+        />
+      ) : null}
     </>
   );
 }

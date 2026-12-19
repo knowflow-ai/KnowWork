@@ -193,10 +193,12 @@ export function extensionStateOf(raw) {
  * 收一轮：把这一轮的合同写成用户消息交给 Agent，本轮的语言、时区、知识库目录、回答方式、扩展补的上下文记进会话状态，
  * 由各自的插件（prompt-context、knowledge-catalog、answer-mode、turn-context）在这条消息进入步骤时拆包；扩展的状态
  * （extensionState）收下就记，扩展自己的宿主插件读（工具可见性在步骤开始前就要算，等到进入步骤再记就晚了）。
- * @param {{ models: { knows: (id: string) => boolean }, provider: string, fallbackTimeZone?: string }} options
- *   models：宿主现在能用的模型（model-catalog）；provider：选模型时的模型来源；fallbackTimeZone：消息没带时区时用，默认宿主所在的时区
+ * @param {{ models: { knows: (id: string) => boolean }, provider: string, fallbackTimeZone?: string,
+ *   showImages?: (sessionId: string, files: readonly object[]) => Promise<ReadonlyMap<object, object>> }} options
+ *   models：宿主现在能用的模型（model-catalog）；provider：选模型时的模型来源；fallbackTimeZone：消息没带时区时用，默认宿主所在的时区；
+ *   showImages：这一轮直接给模型看的图换成官方图片引用（服务端宿主给，turn-images.mjs）；不给时附件都只有文字说明
  */
-export function createTurnIntake({ models, provider, fallbackTimeZone = deploymentTimeZone() }) {
+export function createTurnIntake({ models, provider, fallbackTimeZone = deploymentTimeZone(), showImages }) {
   /**
    * 用户在输入框选了模型：和这段对话当前的不一样就按官方的会话级选择换（存进会话，从下一步生效，重启恢复后照旧）。
    * 宿主没收到过的模型直接拒（409 model_unknown），业务服务重推清单后再发，不让这一步跑到模型那里才以 UNKNOWN_MODEL 失败。
@@ -228,9 +230,9 @@ export function createTurnIntake({ models, provider, fallbackTimeZone = deployme
    * @param {object} agent 活的 Agent
    * @param {import('./state.mjs').SessionState | undefined} state 这段对话的会话状态
    * @param {object} body 这一轮的合同
-   * @returns {{ messageId: string, mode: 'followup' | 'steer' }}
+   * @returns {Promise<{ messageId: string, mode: 'followup' | 'steer' }>}
    */
-  return function receiveTurn(agent, state, body) {
+  return async function receiveTurn(agent, state, body) {
     objectOf(body, '这一轮的合同')
     const text = requireString(body.text, 'text')
     const mode = body.mode ?? 'followup'
@@ -254,10 +256,12 @@ export function createTurnIntake({ models, provider, fallbackTimeZone = deployme
     }
     const { files, knowledge, mentions, context, extensions } = partsOf(body)
     selectModel(agent, body.model)
+    // 直接给模型看的图先存进官方附件存储（要读会话容器里的原图），换成图片引用；放在记会话状态之前，存图出意外时什么都没改
+    const shown = showImages !== undefined && state !== undefined ? await showImages(state.id, files) : undefined
     if (state !== undefined && language !== undefined) state.language = language
     if (state !== undefined && knowledge !== undefined) state.knowledgeCatalog = knowledge
     if (state !== undefined && extensions !== undefined && mode === 'followup') state.extensionState = extensions
-    const content = [{ type: 'text', text }, ...attachmentBlocks(files), ...mentionBlocks(mentions)]
+    const content = [{ type: 'text', text }, ...attachmentBlocks(files, shown), ...mentionBlocks(mentions)]
     const source = userSource(body.timeZone, fallbackTimeZone)
     const message = createUserMessage({ content, source })
     // 回答方式等这条消息进入步骤时才生效（answer-mode）：排队到下一轮的消息不改正在跑的这一轮

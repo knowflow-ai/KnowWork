@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { HostError, createTurnIntake, provision, sessionContractOf } from '../plugins/dsh-host/src/intake.mjs'
+import { createTurnImages } from '../plugins/dsh-host/src/turn-images.mjs'
 import { MENTION_PREFIX } from '../plugins/dsh-host/src/mentions.mjs'
 import { dropSession, getSession } from '../plugins/dsh-host/src/state.mjs'
 
@@ -41,11 +42,11 @@ test('开会话的合同建成会话状态：策略、令牌、属主都在；�
   }
 })
 
-test('这一轮的合同写成用户消息：原话后面跟 @ 的说明块，时区在消息来源上；语言、目录、回答方式记进会话状态', () => {
+test('这一轮的合同写成用户消息：原话后面跟 @ 的说明块，时区在消息来源上；语言、目录、回答方式记进会话状态', async () => {
   const state = provision(sessionContractOf({ sessionId: 'c_intake2' }))
   try {
     const agent = fakeAgent()
-    const result = intake()(agent, state, {
+    const result = await intake()(agent, state, {
       text: '报销标准', language: 'zh', timeZone: 'Asia/Tokyo', answerMode: 'quick',
       knowledge: { bases: [{ id: 'builtin.kb1', name: '制度库', description: '' }], omitted: 0 },
       mentions: [{ type: 'knowledge_base', id: 'builtin.kb1', name: '制度库' }],
@@ -63,15 +64,85 @@ test('这一轮的合同写成用户消息：原话后面跟 @ 的说明块，�
   }
 })
 
-test('插话进正在跑的那一轮；选了别的模型按官方会话级选择换，宿主不认识的拒收（409 model_unknown）', () => {
+test('插话进正在跑的那一轮；选了别的模型按官方会话级选择换，宿主不认识的拒收（409 model_unknown）', async () => {
   const agent = fakeAgent()
   const receive = intake()
-  receive(agent, undefined, { text: '只看今年', mode: 'steer', model: 'fast' })
+  await receive(agent, undefined, { text: '只看今年', mode: 'steer', model: 'fast' })
   assert.deepEqual(agent.sent.map(([how]) => how), ['select', 'steer'])
   assert.deepEqual(agent.sent[0][1], { provider: 'gw', model: 'fast' })
-  assert.throws(() => receive(agent, undefined, { text: 'x', model: 'nope' }), (e) => e.status === 409 && e.code === 'model_unknown')
-  assert.throws(() => receive(agent, undefined, { text: 'x', mode: 'later' }), (e) => e.status === 400)
-  assert.throws(() => receive(agent, undefined, { text: '' }), (e) => e.code === 'invalid_request')
-  assert.throws(() => receive(agent, undefined, { text: 'x', answerMode: 'custom' }), (e) => e.code === 'invalid_request',
+  await assert.rejects(receive(agent, undefined, { text: 'x', model: 'nope' }), (e) => e.status === 409 && e.code === 'model_unknown')
+  await assert.rejects(receive(agent, undefined, { text: 'x', mode: 'later' }), (e) => e.status === 400)
+  await assert.rejects(receive(agent, undefined, { text: '' }), (e) => e.code === 'invalid_request')
+  await assert.rejects(receive(agent, undefined, { text: 'x', answerMode: 'custom' }), (e) => e.code === 'invalid_request',
     '扩展的回答方式要带放行清单与指令')
+})
+
+test('模型能看图时业务服务标了 imageMediaType 的图：从会话容器读原图存进官方附件存储，作为官方图片块跟在这个文件的说明后面；读不出的这一张只给说明', async () => {
+  const state = provision(sessionContractOf({ sessionId: 'c_intake_img' }))
+  const reads = []
+  const saved = []
+  const fs = {
+    resolve: async (path) => ({ targetKey: path, displayPath: path }),
+    readBytes: async (target, _signal, cap) => {
+      reads.push([target.targetKey, cap])
+      if (target.targetKey.endsWith('坏.png')) throw new Error('not found')
+      return new Uint8Array([1, 2, 3])
+    },
+  }
+  const attachments = {
+    imageLimits: { maxImageBytes: 50, maxMessageImageBytes: 40, mediaTypes: ['image/png', 'image/jpeg'] },
+    saveImage: async (input) => {
+      saved.push(input)
+      return { attachmentId: `img_${saved.length}`, mediaType: input.mediaType, bytes: 3, width: 1, height: 1 }
+    },
+  }
+  const ctx = { get: (name) => ({ attachments, fs })[name] }
+  const receive = createTurnIntake({
+    models: { knows: () => true }, provider: 'gw', fallbackTimeZone: 'Asia/Shanghai',
+    showImages: createTurnImages(ctx, { warn() {} }),
+  })
+  const file = (name, extra = {}) => ({ name, path: `input/${name}`, bytes: 3, sha256: 'a'.repeat(64), ...extra })
+  try {
+    const agent = fakeAgent()
+    await receive(agent, state, {
+      text: '看看这几张',
+      attachments: [file('图.png', { imageMediaType: 'image/png' }), file('说明.txt'), file('坏.png', { imageMediaType: 'image/png' })],
+    })
+    const [[, message]] = agent.sent
+    assert.deepEqual(message.content.map((block) => block.type), ['text', 'text', 'image', 'text', 'text'])
+    assert.equal(message.content[2].attachment.attachmentId, 'img_1')
+    assert.ok(message.content[1].text.includes('图.png'), '图片块紧跟它的文件说明')
+    assert.deepEqual(reads, [['/sessions/c_intake_img/input/图.png', 40], ['/sessions/c_intake_img/input/坏.png', 40]],
+      '从这段对话的会话容器读，上限取单图与单条消息上限里小的')
+    assert.deepEqual(saved.map((input) => [input.mediaType, input.name]), [['image/png', '图.png']])
+    await assert.rejects(receive(agent, state, { text: 'x', attachments: [file('a.gif', { imageMediaType: 'image/gif' })] }),
+      (e) => e.status === 400)
+    const plain = fakeAgent()
+    await intake()(plain, state, { text: '没接看图', attachments: [file('图.png', { imageMediaType: 'image/png' })] })
+    assert.deepEqual(plain.sent[0][1].content.map((block) => block.type), ['text', 'text'], '没给 showImages（本机宿主）时只有说明')
+  } finally {
+    dropSession(state)
+  }
+})
+
+test('存图有每轮的时间预算：用完以后还没轮到的图只给说明，不拖住「发消息」的回应', async () => {
+  let clock = 0
+  const saved = []
+  const ctx = {
+    get: (name) => ({
+      fs: {
+        resolve: async (path) => ({ targetKey: path, displayPath: path }),
+        readBytes: async () => { clock += 10; return new Uint8Array([1]) },
+      },
+      attachments: {
+        imageLimits: { maxImageBytes: 9, maxMessageImageBytes: 9, mediaTypes: ['image/png'] },
+        saveImage: async (input) => { saved.push(input.name); return { attachmentId: input.name } },
+      },
+    })[name],
+  }
+  const imagesOf = createTurnImages(ctx, { warn() {} }, { budgetMs: 15, now: () => clock })
+  const file = (name) => ({ name, image: { mediaType: 'image/png', at: `input/${name}` } })
+  const shown = await imagesOf('s1', [file('a.png'), file('b.png'), file('c.png')])
+  assert.deepEqual(saved, ['a.png', 'b.png'], '第三张开始时预算已用完')
+  assert.equal(shown.size, 2)
 })

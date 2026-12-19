@@ -50,13 +50,20 @@ async def world(app_db):
     pump = EventPump(kernel, sessionmaker, writer, broadcaster, timings=PumpTimings(idle_timeout=0.2))
     service = ConversationService(kernel, sessionmaker, pump, EventFeed(sessionmaker, writer, broadcaster,
                                                                          pump.produced_upto), answer_modes=MODES)
+    picks: dict[str, str | None] = {"background": None}
+
+    async def background_model() -> str | None:
+        return picks["background"]
+
     app = FastAPI()
     app.include_router(build_background_router(service, background_signer(MASTER), make_sessionmaker(engine),
-                                               member=lambda user, ws: (user, ws) in MEMBERS))
+                                               member=lambda user, ws: (user, ws) in MEMBERS,
+                                               background_model=background_model))
     http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://internal")
     local = LocalBackground(service, member=lambda user, ws: (user, ws) in MEMBERS)
     yield SimpleNamespace(kernel=kernel, service=service, http=http, sessionmaker=sessionmaker,
-                          turns=BackgroundTurns("http://internal", background_signer(MASTER), http), local=local)
+                          turns=BackgroundTurns("http://internal", background_signer(MASTER), http), local=local,
+                          picks=picks)
     await http.aclose()
     await pump.close()
     await engine.dispose()
@@ -87,6 +94,22 @@ async def test_create_send_state_and_cancel(world):
     assert (done.status, done.asking, done.answer, done.ended) == ("completed", False, "共 3050 元", True)
     await turns.cancel("ws_a", "u1", conversation_id)
     assert kernel.cancelled == [conversation_id]
+
+
+async def test_batch_work_asks_with_the_background_model_once_one_is_picked(world):
+    """AI 起草这类批量的活声明用后台任务模型：管理员选了就换成它；没选跟对话默认一样。评测这类不声明的照旧用对话默认，
+    量的是用户实际用的模型。"""
+    kernel, turns = world.kernel, world.turns
+    first = await turns.create("ws_a", "u1", title="起草：订单表")
+    await turns.send("ws_a", "u1", first, "起草", background_model=True)
+    assert kernel.sent[-1].model is None, "没选后台任务模型：不换"
+    world.picks["background"] = "small"
+    second = await turns.create("ws_a", "u1", title="起草：客户表")
+    await turns.send("ws_a", "u1", second, "起草", background_model=True)
+    assert kernel.sent[-1].model == "small"
+    third = await turns.create("ws_a", "u1", title="评测：上个月净收入")
+    await turns.send("ws_a", "u1", third, "上个月净收入多少")
+    assert kernel.sent[-1].model is None, "没声明的照旧用对话默认模型"
 
 
 async def test_background_conversations_can_carry_a_session_preset(world):

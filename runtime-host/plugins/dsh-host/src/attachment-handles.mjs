@@ -13,12 +13,17 @@
  *
  * 怎么读（照 Claude 的做法，业务服务 attachments/reading.py 定）：放得下的整篇跟在后面，这一轮不用读文件；放不下的只给
  * 字数、页数和目录（行号），让模型按需分段读，不从头一段段往下读。
+ *
+ * 图片：这一轮的模型能看图时业务服务给 imageMediaType，照官方 dsh-attachment 把图直接放进这条消息（官方图片块，
+ * turn-images.mjs 从会话容器读出原图交给官方附件存储换成引用），跟在这个文件的说明后面；看不了图的照旧只有说明。
  */
 
 import { fileHandleText as officialFileHandleText } from '@deepseek-ai/dsh-llm'
 import { INPUT, SANDBOX, decode, within } from './workpath.mjs'
 
 export const MAX_ATTACHMENTS = 20
+/** 能直接放进消息的图片（业务服务只会给这两种，官方附件存储都收） */
+const IMAGE_TYPES = new Set(['image/png', 'image/jpeg'])
 const MAX_NAME = 200
 const MAX_TEXT = 1_000_000
 const MAX_OUTLINE = 200
@@ -27,14 +32,19 @@ function invalid(message) {
   return Object.assign(new Error(message), { code: 'invalid_request' })
 }
 
-/** 合同里的附件路径是工作区路径，必须是附件目录 input/ 下的一个文件；交回模型看到的写法 */
-function inputPath(value, field) {
+/** 合同里的附件路径是工作区路径，必须是附件目录 input/ 下的一个文件；交回工作区里的写法（input/...） */
+function inputRelative(value, field) {
   const relative = decode(value)
   const name = relative === undefined ? '' : relative.slice(INPUT.length + 1)
   if (relative === undefined || !within(relative, INPUT) || name === '' || name.includes('/') || name.length > MAX_NAME) {
     throw invalid(`attachments.${field} 必须是附件目录 ${INPUT}/ 下的文件`)
   }
-  return SANDBOX.at(relative)
+  return relative
+}
+
+/** 同上，交回模型看到的写法 */
+function inputPath(value, field) {
+  return SANDBOX.at(inputRelative(value, field))
 }
 
 /** 附件的工作副本（人在编辑器里改的那份）：工作目录根上的一个文件；交回模型看到的写法 */
@@ -66,9 +76,14 @@ export function attachmentsOf(raw) {
       throw invalid('attachments.digestPending 格式错误')
     }
     const workingCopy = item.workingCopyPath === undefined ? undefined : workingCopyPath(item.workingCopyPath)
+    if (item.imageMediaType !== undefined && !IMAGE_TYPES.has(item.imageMediaType)) {
+      throw invalid('attachments.imageMediaType 只能是 image/png 或 image/jpeg')
+    }
     return {
       name, bytes, sha256, path, extractedPath, extractionPending: pending === true,
       digestPath, digestPending: item.digestPending === true, workingCopy, ...readingOf(item),
+      // 这一轮直接给模型看的图：媒体类型与它在会话工作区里的位置（turn-images.mjs 从那里读原图）
+      ...(item.imageMediaType === undefined ? {} : { image: { mediaType: item.imageMediaType, at: inputRelative(item.path, 'path') } }),
     }
   })
 }
@@ -146,10 +161,16 @@ export function workingCopyText(file) {
   return `[Working copy of ${JSON.stringify(file.name)} at ${JSON.stringify(file.workingCopy)}: the user opened this file in the document editor, so that copy may already hold their edits. When the user asks to change the document, change that working copy in place; the read-only original above stays as first uploaded.]`
 }
 
-/** 用户原话之后，每个文件一个说明块（有工作副本、有解析结果、或解析还在进行的再跟一块，有可读文字的再跟内容或目录）。 */
-export function attachmentBlocks(files) {
+/**
+ * 用户原话之后，每个文件一个说明块（直接给模型看的图跟一个官方图片块；有工作副本、有解析结果、或解析还在进行的再跟一块，
+ * 有可读文字的再跟内容或目录）。
+ * @param {readonly object[]} files attachmentsOf 交回的附件
+ * @param {ReadonlyMap<object, import('@deepseek-ai/dsh-attachment').ImageAttachmentRef>} [shown] 这一轮放进消息的图（turn-images.mjs）
+ */
+export function attachmentBlocks(files, shown = new Map()) {
   return files.flatMap((file) => [
     { type: 'text', text: fileHandleText(file) },
+    ...(shown.has(file) ? [{ type: 'image', attachment: shown.get(file) }] : []),
     ...(file.workingCopy === undefined ? [] : [{ type: 'text', text: workingCopyText(file) }]),
     ...(file.extractedPath === undefined
       ? []

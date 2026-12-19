@@ -4,6 +4,7 @@ import { ev, resetClock, wire } from './fixtures';
 import {
   selectLastUserText,
   selectPendingApprovals,
+  selectQueueSending,
   selectRunApprovals,
   selectRunState,
   selectTimeline,
@@ -343,6 +344,40 @@ describe('chatReducer 本地发送的消息', () => {
     expect(selectTimeline(state)).toEqual(expected);
     // 乱序帧触发重算，消息位置不变
     expect(selectTimeline(reduceWire(state, ev.message(3, '补')))).toEqual(expected);
+  });
+
+  it('有排队栏时，回答过程中完成后发送的不挂成气泡：被宿主收下前是「发送中」，收下后是快照里的一行', () => {
+    const queueSnapshot = (id: number, items: readonly { id: string; text: string }[]) =>
+      wire({
+        id: String(id),
+        type: 'item.updated',
+        run: null,
+        item: 'queue',
+        kind: 'queue',
+        data: { items },
+      });
+    let state = fold([ev.runStarted(1), ev.message(2, '答一')]);
+    state = chatReducer(state, {
+      type: 'local/sent',
+      localId: 'l2',
+      text: '再问',
+      mode: 'followup',
+      queueable: true,
+    });
+    expect(selectTimeline(state).filter((entry) => entry.type === 'user')).toEqual([]);
+    expect(selectQueueSending(state).map((m) => m.text)).toEqual(['再问']);
+    state = chatReducer(state, { type: 'local/delivered', localId: 'l2', messageId: 'q1' });
+    state = reduceWire(state, queueSnapshot(3, [{ id: 'q1', text: '再问' }]));
+    expect(state.queue).toEqual([{ id: 'q1', text: '再问' }]);
+    expect(selectQueueSending(state)).toEqual([]);
+    // 没有排队栏的（本机对话）照旧挂成气泡
+    const plain = chatReducer(fold([ev.runStarted(1)]), {
+      type: 'local/sent',
+      localId: 'l9',
+      text: '再问',
+      mode: 'followup',
+    });
+    expect(selectTimeline(plain).some((entry) => entry.type === 'user')).toBe(true);
   });
 
   it('送达后可用于重新生成，失败时撤回', () => {

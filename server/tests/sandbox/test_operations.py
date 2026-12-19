@@ -27,10 +27,6 @@ def script_responder(table, users=None):
     return respond
 
 
-def listing(*entries):
-    return b"".join(f"{kind}\0{size}\0{name}\0".encode() for kind, size, name in entries)
-
-
 async def _touch(module):
     await module.sandbox.exec(WS, SID, ["true"], timeout_seconds=1, max_output_bytes=10)
 
@@ -167,43 +163,6 @@ async def test_exec_validates_arguments(make, command, timeout, cap):
         await module.sandbox.exec(WS, SID, command, timeout_seconds=timeout, max_output_bytes=cap)
 
 
-async def test_read_file_returns_data_with_the_same_version_as_stat(make):
-    """读的同时给出版本（与 stat 同一写法）：宿主读文件不先 stat，编辑用它核对版本，少一次来回。"""
-    header = b"10|1730000000.123456789|42\n"
-    table = {scripts.READ_FILE: lambda args: Behavior(stdout=header + b"0123456789"[int(args[1]):][:int(args[2])])}
-    _fake, module = make(FakeDocker(responder=script_responder(table)))
-    await _touch(module)
-    chunk = await module.sandbox.read_file(WS, SID, parse("notes/a.txt"), offset=4, limit=3)
-    assert (chunk.path.relative, chunk.size, chunk.offset, chunk.data) == ("notes/a.txt", 10, 4, b"456")
-    assert chunk.version == "1730000000.123456789:42:10"
-
-
-async def test_read_file_without_sandbox_is_not_found_and_creates_none(make):
-    fake, module = make()
-    with pytest.raises(SandboxError, match="不存在"):
-        await module.sandbox.read_file(WS, SID, parse("/workspace/a.txt"), offset=0, limit=10)
-    assert "create" not in fake.calls
-
-
-@pytest.mark.parametrize("code,message", [(3, "不存在"), (4, "目录"), (7, "权限"), (42, "失败")])
-async def test_read_file_errors(make, code, message):
-    table = {scripts.READ_FILE: lambda args: Behavior(exit_code=code)}
-    _fake, module = make(FakeDocker(responder=script_responder(table)))
-    await _touch(module)
-    with pytest.raises(SandboxError, match=message):
-        await module.sandbox.read_file(WS, SID, parse("a"), offset=0, limit=10)
-
-
-async def test_read_file_garbage_header_and_bad_range(make):
-    table = {scripts.READ_FILE: lambda args: Behavior(stdout=b"nope")}
-    _fake, module = make(FakeDocker(responder=script_responder(table)))
-    await _touch(module)
-    with pytest.raises(SandboxError):
-        await module.sandbox.read_file(WS, SID, parse("a"), offset=0, limit=10)
-    with pytest.raises(SandboxError, match="范围"):
-        await module.sandbox.read_file(WS, SID, parse("a"), offset=-1, limit=10)
-
-
 async def test_write_file_prepares_as_exec_user_then_extracts_into_parent(make):
     prepared, users = [], []
     table = {scripts.PREPARE_WRITE: lambda args: prepared.append(args) or Behavior()}
@@ -227,33 +186,6 @@ async def test_write_file_failures(make):
     for bad in ("/workspace/input/a", "/etc/passwd", "../x", "/workspace", "/workspace/output"):
         with pytest.raises(SandboxError):
             await module.sandbox.write_file(WS, SID, parse(bad), b"x")
-
-
-async def test_delete_file_removes_one_file_and_reports_why_not(make):
-    deleted = []
-    table = {scripts.DELETE_FILE: lambda args: deleted.append(args) or Behavior()}
-    _fake, module = make(FakeDocker(responder=script_responder(table)))
-    await _touch(module)
-    await module.sandbox.delete_file(WS, SID, parse("out/r.md"))
-    assert deleted == [["/workspace/out/r.md"]]
-    for code, error in ((3, "不存在"), (4, "目录"), (5, "普通文件"), (6, "权限")):
-        failing = {scripts.DELETE_FILE: lambda args, code=code: Behavior(exit_code=code)}
-        _fake, broken = make(FakeDocker(responder=script_responder(failing)))
-        await _touch(broken)
-        with pytest.raises(SandboxError, match=error):
-            await broken.sandbox.delete_file(WS, SID, parse("a"))
-    for bad in ("/workspace/input/a", "/etc/passwd", "/workspace"):
-        with pytest.raises(SandboxError):
-            await module.sandbox.delete_file(WS, SID, parse(bad))
-
-
-async def test_list_dir(make):
-    table = {scripts.LIST_DIR: lambda args: Behavior(stdout=listing(("d", 0, "output"), ("d", 0, "input")))}
-    _fake, module = make(FakeDocker(responder=script_responder(table)))
-    assert [e.name for e in await module.sandbox.list_dir(WS, SID, parse("/workspace"))] == ["input", "output"]
-    table[scripts.LIST_DIR] = lambda args: Behavior(exit_code=3)
-    with pytest.raises(SandboxError, match="目录"):
-        await module.sandbox.list_dir(WS, SID, parse("nope"))
 
 
 @pytest.mark.parametrize("status", [500, 503])

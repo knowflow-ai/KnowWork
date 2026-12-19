@@ -104,6 +104,10 @@ CONTENT_CODES = {"CONTENT_BLOCKED": "content_blocked", "CHECK_UNAVAILABLE": "che
 # 不然页面上那条一直挂着「思考中」
 INBOX_EVENT = "agent/inbox/spliced"
 INBOX_TARGETS = {"next-turn": "queued_turn", "next-step": "queued_step"}
+# 排队栏（2026-12-18 起，照官方 QueueDock）：下一轮里用户发的消息每次变化推一条整列快照（item_id 固定 queue），带原话
+# （用户消息第一块文字；后面跟的附件、@ 说明不算，宿主 queue.mjs 同样只列原话）
+QUEUE_ITEM = "queue"
+MAX_QUEUE_TEXT = 20_000
 MAX_BLOCK_MESSAGE = 500
 
 
@@ -125,6 +129,8 @@ class ProjectionState:
     # 那时排着的对不上坐标就不报（_inbox）
     queued_turn: tuple[str, ...] = ()
     queued_step: tuple[str, ...] = ()
+    queue_text: tuple[tuple[str, str], ...] = ()  # 下一轮里用户发的消息：（id, 原话），排队栏用（只记推出去了的）
+    running: bool = False  # 有一轮在跑（turn/start 到 turn/end）：空闲时进收件箱的马上被领走，不算排队
 
 
 def _run_id(turn: int | None) -> str | None:
@@ -385,7 +391,7 @@ def _turn_end(state: ProjectionState, payload: dict, seq: int, time: int) -> tup
     else:
         data = {"reason": "max_tokens"} if kind == "max-tokens" else {}
         event = _event("run.completed", seq=seq, turn=turn, time=time, data=data)
-    return replace(state, gate_failed_turn=None, content_blocked=None), [event]
+    return replace(state, gate_failed_turn=None, content_blocked=None, running=False), [event]
 
 
 def _tool_call(state: ProjectionState, payload: dict, seq: int, time: int) -> list[dict]:
@@ -435,7 +441,7 @@ def _session_event(state: ProjectionState, event: Any, seq: int) -> tuple[Projec
     if kind == "turn/start":
         turn = _int(payload.get("turn"))
         return (replace(state, turn=turn, gate_failed_turn=None, tidy_turn=None, tidy_working=False, tidy_calls=frozenset(),
-                        content_blocked=None),
+                        content_blocked=None, running=True),
                 [_event("run.started", seq=seq, turn=turn, time=time)])
     tidying = state.tidy_turn is not None and state.tidy_turn == _turn(payload, state) and not state.tidy_working
     if kind == "assistant/message" and tidying:
@@ -486,6 +492,32 @@ def _session_event(state: ProjectionState, event: Any, seq: int) -> tuple[Projec
     return state, []
 
 
+def _lead_text(message: dict) -> str | None:
+    """排队消息的原话：用户发的（source.kind 是 user）才算，取第一块文字"""
+    source = message.get("source") if isinstance(message.get("source"), dict) else {}
+    content = message.get("content") if isinstance(message.get("content"), list) else []
+    first = content[0] if content and isinstance(content[0], dict) else {}
+    if source.get("kind") != "user" or first.get("type") != "text" or not isinstance(first.get("text"), str):
+        return None
+    return first["text"][:MAX_QUEUE_TEXT]
+
+
+def _queue_shown(state: ProjectionState, queued: list[str], inserted: list, seq: int, time: int,
+                 ) -> tuple[ProjectionState, list[dict]]:
+    """下一轮变了：按新的坐标算排队栏该列的，和上次不一样就推一条整列快照。没有一轮在跑时新进来的不列：空闲的对话
+    收到一句话，宿主也是先放进下一轮收件箱、开轮时马上领走，列出来排队栏会闪一下（已经列着的被领走照常推，清掉排队栏）"""
+    known = dict(state.queue_text)
+    if state.running:
+        known.update({str(m["id"]): text for m in inserted if isinstance(m, dict) and m.get("id")
+                      for text in [_lead_text(m)] if text is not None})
+    shown = tuple((message_id, known[message_id]) for message_id in queued if message_id in known)
+    if shown == state.queue_text:
+        return state, []
+    return replace(state, queue_text=shown), [_event(
+        "item.updated", seq=seq, turn=None, time=time, item_id=QUEUE_ITEM, kind="queue",
+        data={"items": [{"id": message_id, "text": text} for message_id, text in shown]})]
+
+
 def _inbox(state: ProjectionState, payload: dict, seq: int, time: int) -> tuple[ProjectionState, list[dict]]:
     field = INBOX_TARGETS.get(str(payload.get("target")))
     start, removed = _int(payload.get("start")), _int(payload.get("removedCount")) or 0
@@ -494,13 +526,18 @@ def _inbox(state: ProjectionState, payload: dict, seq: int, time: int) -> tuple[
         return state, []
     queued = list(getattr(state, field))
     if start < 0 or removed < 0 or start + removed > len(queued):  # 重启前排进来的，坐标对不上：不认
-        return replace(state, **{field: ()}), []
+        reset = replace(state, **{field: ()})
+        return _queue_shown(reset, [], [], seq, time) if field == "queued_turn" else (reset, [])
     gone = queued[start:start + removed]
     queued[start:start + removed] = [str(m.get("id")) for m in inserted if isinstance(m, dict) and m.get("id")]
     events = [] if payload.get("outcome") != "canceled" else [
         _event("item.failed", seq=seq, turn=None, time=time, item_id=message_id, kind="message",
                data={"role": "user", "reason": "canceled"}) for message_id in gone]
-    return replace(state, **{field: tuple(queued)}), events
+    state = replace(state, **{field: tuple(queued)})
+    if field != "queued_turn":
+        return state, events
+    state, shown = _queue_shown(state, queued, inserted, seq, time)
+    return state, events + shown
 
 
 def _goal_change(payload: dict, seq: int, time: int) -> list[dict]:

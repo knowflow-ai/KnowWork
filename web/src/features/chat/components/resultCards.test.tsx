@@ -384,16 +384,7 @@ describe('回答里的卡片', () => {
         },
       ],
     };
-    renderWithApp(
-      <AssistantTurn
-        run={run}
-        approvals={[]}
-        questions={[]}
-        onDecide={vi.fn()}
-        onAnswer={vi.fn(async () => true)}
-        busy={false}
-      />,
-    );
+    renderWithApp(<AssistantTurn run={run} questions={[]} busy={false} />);
     const answer = screen.getByText('华东订单最多，共 5 单。');
     const figures = screen.getAllByRole('figure', { name: '查询结果' });
     expect(figures).toHaveLength(1);
@@ -423,16 +414,7 @@ describe('回答里的卡片', () => {
         },
       ],
     };
-    const turn = (run: RunView) => (
-      <AssistantTurn
-        run={run}
-        approvals={[]}
-        questions={[]}
-        onDecide={vi.fn()}
-        onAnswer={vi.fn(async () => true)}
-        busy={false}
-      />
-    );
+    const turn = (run: RunView) => <AssistantTurn run={run} questions={[]} busy={false} />;
     const { rerender } = renderWithApp(turn(running));
     expect(screen.queryByRole('region', { name: '查询结果' })).toBeNull();
     rerender(turn({ ...running, status: 'completed', endedAt: 1000 }));

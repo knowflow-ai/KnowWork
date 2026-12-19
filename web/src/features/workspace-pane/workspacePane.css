@@ -1,0 +1,44 @@
+/*
+ * 右侧工作区（官方右侧栏）放进对话页：右边一栏，宽度能拖（--kw-workspace-pane-width）；收起、全屏时官方自己滑出或盖住窗口，
+ * 这一层只给定位和拖宽的把手。
+ */
+.kw-workspace-pane {
+  position: relative;
+  flex: none;
+  width: 0;
+  min-width: 0;
+  height: 100%;
+}
+
+.kw-workspace-pane.is-shown {
+  width: var(--kw-workspace-pane-width);
+}
+
+.kw-workspace-pane-resizer {
+  position: absolute;
+  inset-block: 0;
+  inset-inline-start: -3px;
+  z-index: 1;
+  width: 6px;
+  cursor: col-resize;
+}
+
+.kw-workspace-pane:not(.is-shown) .kw-workspace-pane-resizer {
+  display: none;
+}
+
+/* 文件页：工作目录已回收时目录树上方的一句说明（FilesPage.tsx）。官方内容区是横排的，这一层竖排，目录树占满剩下的高度 */
+.kw-files-recycled {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.kw-files-recycled-note {
+  flex: none;
+  margin: 0;
+  padding: 4px 12px 8px;
+  font-size: var(--font-text-sm-size);
+}

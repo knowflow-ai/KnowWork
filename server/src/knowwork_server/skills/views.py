@@ -87,7 +87,7 @@ class CatalogEntry:
     env: tuple[str, ...] = ()  # 发布版本声明的环境变量名（值不在这里，也不给宿主）
     # 每个环境变量怎么交给命令：(名字, 代理代填 proxy 或进环境变量 env, 允许发往的域名)，见 env.injection
     env_rules: tuple[tuple[str, str, tuple[str, ...]], ...] = ()
-    # 填了值的凭据里有只能进环境变量的：宿主据此把这段对话切回老路（注入真值、输出打码），不走官方执行环境
+    # 填了值的凭据里有只能进环境变量的：宿主加载它以后断开重连会话沙箱的守护进程，拿到注入了真值的环境变量
     env_fallback: bool = False
     # 填了值的凭据里有出网代理代填的：宿主加载这个技能后让守护进程重连，拿到最新的占位符
     env_proxied: bool = False
@@ -179,8 +179,8 @@ def file_flags(manifest: dict[str, Any]) -> tuple[bool, bool]:
 def catalog_entry(row: Skill, *, proxied: bool = False) -> CatalogEntry:
     """从已发布的技能行生成目录项。调用方保证 published_manifest 存在。
 
-    proxied：部署开了出网代理（默认关，12-07 定）。没开时代理代填不了，填了值的凭据都只能注入真值、输出打码，
-    宿主据 envFallback 让加载了它的对话走老路；开了才按每个凭据的声明分代填与后备。"""
+    proxied：部署开了出网代理（默认关，12-07 定）。没开时代理代填不了，填了值的凭据都只能注入真值（不打码），
+    宿主据 envFallback 在加载它以后重连守护进程拿真值；开了才按每个凭据的声明分代填与后备。"""
     manifest = row.published_manifest or {}
     resources, scripts = file_flags(manifest)
     rules = tuple((str(spec["name"]), *injection(spec, row.env_hosts)) for spec in manifest.get("env", ()) if spec.get("name"))

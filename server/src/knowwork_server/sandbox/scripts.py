@@ -85,32 +85,6 @@ rm -f "$f"
 exit 0
 '''
 
-# 输出：每项三段（类型 f/d/l/o、字节数、名字），以 NUL 分隔
-LIST_DIR = r'''
-cd "$1" 2>/dev/null || exit 3
-for f in * .[!.]* ..?*; do
-  if [ -L "$f" ]; then t=l; s=0
-  elif [ -d "$f" ]; then t=d; s=0
-  elif [ -f "$f" ]; then t=f; s=$(stat -c %s -- "$f" 2>/dev/null) || s=0
-  elif [ -e "$f" ]; then t=o; s=0
-  else continue
-  fi
-  printf '%s\0%s\0%s\0' "$t" "$s" "$f"
-done
-'''
-
-# 输出：第一行「字节数|修改时间（纳秒）|inode」（同 STAT_PATH，版本号一致），之后是从 offset 起最多 n 字节。
-# 读的同时给出版本：宿主读文件不用先 stat，编辑时用它核对版本，少一次来回
-READ_FILE = r'''
-p="$1"
-[ -e "$p" ] || exit 3
-[ -d "$p" ] && exit 4
-[ -f "$p" ] || exit 5
-[ -r "$p" ] || exit 7
-stat -L -c '%s|%.9Y|%i' -- "$p" 2>/dev/null || stat -L -c '%s|%Y|%i' -- "$p" || exit 6
-tail -c +"$(($2 + 1))" -- "$p" | head -c "$3"
-'''
-
 # 交付的文件只收普通文件，最后一级是符号链接的不收（不跟随最后一级）
 READ_DELIVERED = r'''
 p="$1"
@@ -212,25 +186,6 @@ t="$1"; d=$(dirname -- "$t")
 mkdir -p -- "$d" 2>/dev/null || exit 6
 [ -w "$d" ] || exit 6
 exit 0
-'''
-
-# 删一个文件（官方 apply_patch 的删除与移动）：不存在退出 3，是目录退出 4，不是普通文件退出 5，删不掉退出 6。
-# 指向文件的符号链接删的是链接本身（容器里不跟随到工作区外）
-DELETE_FILE = r'''
-t="$1"
-{ [ -e "$t" ] || [ -L "$t" ]; } || exit 3
-[ -d "$t" ] && [ ! -L "$t" ] && exit 4
-{ [ -f "$t" ] || [ -L "$t" ]; } || exit 5
-rm -f -- "$t" 2>/dev/null || exit 6
-{ [ -e "$t" ] || [ -L "$t" ]; } && exit 6
-exit 0
-'''
-
-# 路径元数据：一行「类型|字节数|修改时间（纳秒）|inode」；$2 为 1 时跟随最后一级符号链接。不存在退出 3
-# busybox 的 stat 不认 %.9Y，退回到秒（版本号照样带 inode 与字节数）
-STAT_PATH = r'''
-if [ "$2" = 1 ]; then [ -e "$1" ] || exit 3; f=-L; else { [ -e "$1" ] || [ -L "$1" ]; } || exit 3; f=; fi
-stat $f -c '%F|%s|%.9Y|%i' -- "$1" 2>/dev/null || stat $f -c '%F|%s|%Y|%i' -- "$1"
 '''
 
 # 退出码 → 面向用户的说明

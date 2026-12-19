@@ -18,7 +18,7 @@ export interface SkillEnv {
   readonly description: string;
   /** 技能作者写的允许发往的域名（出网代理只往这些域名代填，管理员可改） */
   readonly hosts: readonly string[];
-  /** proxy：容器里只有占位符、出网代理代填；env：只能进环境变量（数据库密码这类），注入命令、输出打码 */
+  /** proxy：容器里只有占位符、出网代理代填；env：只能进环境变量（数据库密码这类），真值注入命令环境、输出不打码 */
   readonly inject: 'proxy' | 'env';
 }
 

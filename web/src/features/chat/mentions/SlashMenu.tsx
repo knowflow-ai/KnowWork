@@ -9,7 +9,7 @@ import { MY_PLUGINS } from '../../admin/plugins/PluginsPage';
 import { cx } from '../../../ui/cx';
 import { pointerMoved, useScrollIntoView } from './scrollActive';
 import type { MouseEvent } from 'react';
-import { skillTitle } from '../../../api/mentions';
+import { skillTitle } from '../../../api/skills';
 import { commandText, sectionOf, type SlashRow } from './slash';
 import { SLASH_MENU_ID, slashOptionId, type SlashMenu as Menu } from './useSlashMenu';
 

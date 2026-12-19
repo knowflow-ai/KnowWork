@@ -106,6 +106,10 @@ class TurnAttachment(_Frozen):
     # 用户在编辑器里打开过这个附件：附件只读，打开的是工作目录根上的同名副本（documents/editing.py 的 working_copy），
     # 人可能已经改过。宿主告诉模型要改文档就改这份，别照只读原件另起一份把人改的盖掉
     working_copy_path: str | None = Field(default=None, pattern=r"^[^/]{1,200}$")
+    # 这一轮直接给模型看这张图（照官方 dsh-attachment：图片随用户消息发给模型）：这一轮的模型能看图、附件是图片时业务服务
+    # 给。宿主照官方 read_image 的做法从会话工作区读出原图交给官方附件存储，作为图片放进这条消息；这时识别出的文字不再
+    # 整篇放进这一轮（解析出的 Markdown 照样告诉模型在哪）
+    image_media_type: Literal["image/png", "image/jpeg"] | None = None
 
 
 class KnowledgeEntry(_Frozen):
@@ -269,11 +273,24 @@ class PendingQuestion(_Frozen):
 
     state：open 是工具调用还在前台等回答；continued 是前台等待已结束（到期或宿主重启过），
     问题仍可答，回答会以新一轮送回 Agent。
+    remaining_ms：限时的前台等待此刻还剩多久（官方算的截止时间），页面据此倒计时；不限时、已转 continued 的为空。
+    页面开着这题时续约认领（hold_question），倒数到零时报到时（time_out_question），同官方客户端的认领与到时。
     """
 
     id: str
     state: Literal["open", "continued"]
     questions: tuple[Question, ...]
+    remaining_ms: int | None = None
+
+
+class QueuedMessage(_Frozen):
+    """一轮还在跑时「完成后发送」、排在下一轮的一条用户消息（宿主 queue.mjs，照官方收件箱）：编号与原话。"""
+
+    id: str
+    text: str
+
+
+QueueAction = Literal["edit", "remove", "steer"]
 
 
 class QuestionAnswerItem(_Frozen):
@@ -315,6 +332,69 @@ class BundledSkill(_Frozen):
 class CancelResult(_Frozen):
     settled: bool
     status: str
+
+
+class ActivityItem(_Frozen):
+    """在跑的一项：后台任务、子智能体、定时任务各自的编号与名字（有的才带）。"""
+
+    id: str = Field(min_length=1, max_length=200)
+    label: str | None = Field(default=None, max_length=500)
+
+
+class SessionActivity(_Frozen):
+    """一段会话里在跑的一类工作，官方 dsh-workspace 的 SessionActivity（宿主问官方 workspace/session-activity，各家自己答）：
+    turn 本轮回答、subagent 子智能体、job 后台任务、schedule 指向它的定时任务；以后官方加了别的也照传。没有逐项的（turn）
+    items 为空。"""
+
+    kind: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    items: tuple[ActivityItem, ...] = ()
+
+
+class WorkspaceEntry(_Frozen):
+    """会话工作目录里一个目录的直接子项（官方 dsh-api-workspace-files 的 WorkspaceDirectoryEntry）：
+    other 是既不是普通文件也不是目录的；size 只有普通文件且后端报了才有。"""
+
+    name: str = Field(min_length=1, max_length=1024)
+    type: Literal["file", "directory", "other"]
+    size: int | None = Field(default=None, ge=0)
+
+
+class WorkspaceListing(_Frozen):
+    """列一个目录（官方 WorkspaceDirectoryListing）：path 是相对工作目录的写法，根目录是空串；条目超过官方上限时 truncated。"""
+
+    path: str = Field(max_length=4096)
+    entries: tuple[WorkspaceEntry, ...] = ()
+    truncated: bool = False
+
+
+class WorkspaceFileStat(_Frozen):
+    """一个文件的新旧（官方 WorkspaceFileStat，不读内容）：version 是官方给的不透明记号，只拿来比，变了就是文件改过；
+    size 是字节数，后端报了才有。文件标签据此判断要不要重新读。"""
+
+    version: str = Field(min_length=1, max_length=512)
+    size: int | None = Field(default=None, ge=0)
+
+
+class WorkspaceSearch(_Frozen):
+    """全工作区按名字或路径搜（官方 WorkspaceFileSearchRequest）：不带 / 时比条目名，带 / 时比相对路径，不分大小写。"""
+
+    query: str = Field(min_length=1, max_length=500)
+    excluded_paths: tuple[str, ...] = Field(default=(), max_length=200)
+    include_hidden: bool = False
+    respect_gitignore: bool = True
+
+
+class WorkspaceMatch(_Frozen):
+    path: str = Field(min_length=1, max_length=4096)
+    type: Literal["file", "directory", "other"]
+
+
+class WorkspaceSearchResult(_Frozen):
+    """搜索结果（官方 WorkspaceFileSearchResult）：truncated 是结果超过上限被截了，incomplete 是到时限或数量上限没搜完。"""
+
+    matches: tuple[WorkspaceMatch, ...] = ()
+    truncated: bool = False
+    incomplete: bool = False
 
 
 class HostCommand(_Frozen):
@@ -510,6 +590,25 @@ class AgentKernel(Protocol):
 
     async def dispose(self, session_id: str) -> None: ...
 
+    # 对话删了：宿主上开着就收掉（不等智能体拆完），再把这段会话从属主账本里去掉。dispose 只是释放（配置变了要重开、空闲
+    # 回收），会话还归这个人；宿主上没开着也照样答应，不抛 SessionNotFound
+    async def forget(self, session_id: str) -> None: ...
+
+    # 归档前问这段会话还有哪些工作在跑（官方 workspace/session-activity）；没开着也能问，没有为空
+    async def activity(self, session_id: str) -> tuple[SessionActivity, ...]: ...
+
+    # 归档时停掉在跑的工作（官方 workspace/session-stop，各家走用户点停止的路子，不等停稳）
+    async def stop_activity(self, session_id: str) -> None: ...
+
+    # 云端对话的文件页：列会话工作目录里的一个目录、全工作区搜（宿主上的官方工作区文件，读会话容器）。会话不在宿主上时抛
+    # SessionNotFound；路径在工作目录外、目录不存在等按宿主的错误码抛 KernelError
+    async def list_workspace(self, session_id: str, path: str) -> WorkspaceListing: ...
+
+    async def search_workspace(self, session_id: str, request: WorkspaceSearch) -> WorkspaceSearchResult: ...
+
+    # 文件标签看文件变没变：官方 stat 的版本号（不读内容）；找不到、不是普通文件按宿主的错误码抛 KernelError
+    async def stat_workspace_file(self, session_id: str, path: str) -> WorkspaceFileStat: ...
+
     async def pending_approvals(self, session_id: str) -> list[PendingApproval]: ...
 
     async def decide_approval(self, session_id: str, approval_id: str, allow: bool) -> None: ...
@@ -517,6 +616,14 @@ class AgentKernel(Protocol):
     async def pending_questions(self, session_id: str) -> list[PendingQuestion]: ...
 
     async def answer_question(self, session_id: str, question_id: str, answer: QuestionAnswer) -> None: ...
+
+    async def hold_question(self, session_id: str, question_id: str) -> None: ...
+
+    async def list_queue(self, session_id: str) -> list[QueuedMessage]: ...
+
+    async def update_queue(self, session_id: str, item_id: str, action: QueueAction, text: str | None = None) -> None: ...
+
+    async def time_out_question(self, session_id: str, question_id: str) -> None: ...
 
     async def rotate_model_credential(self, token: str) -> None: ...
 

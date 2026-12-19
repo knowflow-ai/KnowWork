@@ -6,18 +6,10 @@ import { useFileOpener } from './fileLinkContext';
 import { MentionChips } from '../mentions/MentionChips';
 import { useEffect, useRef } from 'react';
 import { LoadingIndicator } from '@openai/apps-sdk-ui/components/Indicator';
-import type { QuestionAnswer } from '../../../api/conversations';
-import {
-  selectAwaitingReply,
-  selectRunApprovals,
-  selectRunQuestions,
-  selectRunState,
-  selectTimeline,
-} from '../events/selectors';
+import { selectAwaitingReply, selectRunQuestions, selectRunState, selectTimeline } from '../events/selectors';
 import type { ChatState } from '../events/types';
-import { ApprovalCard } from './ApprovalCard';
 import { AssistantTurn } from './AssistantTurn';
-import { QuestionCard } from './QuestionCard';
+import { QuestionInStream } from '../interaction/QuestionInStream';
 import { TriggerNotice } from './TriggerNotice';
 import { CommandNotice } from './CommandNotice';
 import { CompactionNotice } from './CompactionNotice';
@@ -25,11 +17,6 @@ import type { FeedbackControls } from '../hooks/useFeedback';
 
 interface Props {
   readonly state: ChatState;
-  readonly onDecide: (approvalId: string, allow: boolean, remember?: boolean) => Promise<void>;
-  /** 审批卡片上给不给「本会话内同类操作不再询问」（见 sources.ts 的 remembersApprovals），默认给 */
-  readonly rememberable?: boolean;
-  /** 返回是否提交成功（失败已由页面提示）。 */
-  readonly onAnswer: (questionId: string, answers: readonly QuestionAnswer[]) => Promise<boolean>;
   /** 重新生成最后一轮；不给就不显示（例如这段对话在别的电脑上执行，这里只能看） */
   readonly onRegenerate?: () => void;
   /** 撤掉最近一轮回答上方的检索条件、重新回答（参数是这一轮要去掉的全部条件）。 */
@@ -55,9 +42,6 @@ function sentAttachmentOpener(
 
 export function MessageList({
   state,
-  onDecide,
-  rememberable = true,
-  onAnswer,
   onRegenerate,
   onDropConditions,
   onInspect,
@@ -121,12 +105,8 @@ export function MessageList({
           <AssistantTurn
             key={`r-${entry.runId}`}
             run={run}
-            approvals={selectRunApprovals(state, entry.runId)}
             questions={selectRunQuestions(state, entry.runId)}
             sources={state.citations}
-            onDecide={onDecide}
-            rememberable={rememberable}
-            onAnswer={onAnswer}
             onRegenerate={entry.runId === lastRunId ? onRegenerate : undefined}
             onDropConditions={entry.runId === lastRunId && !busy ? onDropConditions : undefined}
             onInspect={onInspect ? () => onInspect(entry.runId) : undefined}
@@ -150,24 +130,11 @@ export function MessageList({
           </div>
         </div>
       ) : null}
-      {state.approvals
-        .filter((a) => a.runId === undefined)
-        .map((approval) => (
-          <ApprovalCard
-            key={approval.id}
-            approval={approval}
-            rememberable={rememberable}
-            onDecide={(allow, remember) => onDecide(approval.id, allow, remember)}
-          />
-        ))}
+      {/* 不在哪一轮里的提问（卡片在输入框的位置）：对话里留下它的样子 */}
       {state.questions
         .filter((q) => q.runId === undefined)
         .map((question) => (
-          <QuestionCard
-            key={question.id}
-            question={question}
-            onAnswer={(answers) => onAnswer(question.id, answers)}
-          />
+          <QuestionInStream key={question.id} question={question} />
         ))}
       <div ref={endRef} />
     </div>

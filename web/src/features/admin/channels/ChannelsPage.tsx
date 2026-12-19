@@ -34,6 +34,7 @@ import { Skeleton } from '../../../ui/Skeleton';
 import { StatusDot, type Tone } from '../../../ui/StatusDot';
 import { Table, type Column } from '../../../ui/Table';
 import { formatDateTime } from '../../../utils/format';
+import { publicOrigin } from '../../../utils/publicOrigin';
 import { AdminPage, Toolbar } from '../AdminPage';
 import { RowActions } from '../common';
 import { KEYS } from '../queries';
@@ -43,6 +44,7 @@ import { ChannelDialog } from './ChannelDialog';
 import { EmbedCodeSheet } from './EmbedCodeSheet';
 import { ReadinessDialog } from './Readiness';
 import { channelCheck } from './readinessCheck';
+import { previewUrl } from './webOptions';
 
 const STATUS: Readonly<Record<ChannelStatus, { readonly tone: Tone; readonly label: string }>> = {
   connected: { tone: 'success', label: '已连接' },
@@ -74,6 +76,9 @@ const REASONS: Readonly<Record<StrangerReason, string>> = {
 };
 
 /** 运行记录按渠道账号（和渠道同 id）筛，看最近 30 天的问答。 */
+/** 网页接入的预览页，新标签打开（完整地址：桌面端交给系统浏览器打开） */
+const openPreview = (webKey: string) => window.open(previewUrl(publicOrigin(), webKey), '_blank', 'noopener');
+
 const runsOf = (channel: Channel) =>
   `/admin/runs?${new URLSearchParams({ user: channel.id, days: '30' }).toString()}`;
 
@@ -249,7 +254,13 @@ export default function ChannelsPage() {
         <RowActions
           actions={[
             { key: 'edit', label: '修改', onClick: () => setEditing({ item: c }) },
-            ...(c.platform === 'web' ? [{ key: 'code', label: '嵌入代码', onClick: () => setCode(c) }] : []),
+            ...(c.platform === 'web' && c.web
+              ? [
+                  { key: 'code', label: '嵌入代码', onClick: () => setCode(c) },
+                  // 示意网页右下角挂真实的悬浮窗（features/embed/PreviewPage.tsx），新标签打开
+                  { key: 'preview', label: '预览', onClick: () => openPreview(c.web?.webKey ?? '') },
+                ]
+              : []),
             { key: 'people', label: '谁在问', onClick: () => setPeople(c) },
             ...(c.platform === 'web'
               ? []

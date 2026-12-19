@@ -1,4 +1,4 @@
-/** 模型管理的两个标签页：厂商、模型。 */
+/** 模型管理的两个标签页：厂商、模型（工具栏左边是默认模型，DefaultModels.tsx；默认模型跟着模型、厂商的增删改一起刷新）。 */
 import { useState } from 'react';
 import { Badge } from '@openai/apps-sdk-ui/components/Badge';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -20,9 +20,11 @@ import { StatusDot } from '../../../ui/StatusDot';
 import { Table, type Column } from '../../../ui/Table';
 import { toast } from '../../../ui/toastStore';
 import { KEYS } from '../queries';
+import { DefaultModels } from './DefaultModels';
+import { roleLabels } from './modelDefaults';
 import { ModelDialog } from './ModelDialog';
 import { ProviderDialog } from './ProviderDialog';
-import { useModels, useProviders } from './queries';
+import { useModelDefaults, useModels, useProviders } from './queries';
 
 const enabledBadge = (enabled: boolean) => (
   <StatusDot tone={enabled ? 'success' : 'default'}>{enabled ? '启用' : '停用'}</StatusDot>
@@ -43,7 +45,7 @@ export function ProvidersTab() {
   const providers = useProviders();
   const [editing, setEditing] = useState<Editing<Provider>>(null);
   const remove = useAction((id: string) => deleteProvider(id), {
-    invalidate: [KEYS.providers, KEYS.models],
+    invalidate: [KEYS.providers, KEYS.models, KEYS.modelDefaults],
     success: '已删除厂商',
     failure: '没能删除，请稍后重试',
   });
@@ -119,16 +121,31 @@ const price = (value: number | null, currency: string) => (value === null ? '—
 export function ModelsTab() {
   const models = useModels();
   const providers = useProviders();
+  const defaults = useModelDefaults();
   const [editing, setEditing] = useState<Editing<Model>>(null);
   const test = useModelTest();
   const remove = useAction((id: string) => deleteModel(id), {
-    invalidate: [KEYS.models],
+    invalidate: [KEYS.models, KEYS.modelDefaults],
     success: '已删除模型',
     failure: '没能删除，请稍后重试',
   });
   const providerName = (id: string) => providers.data?.find((p) => p.id === id)?.name ?? '—';
   const columns: readonly Column<Model>[] = [
-    { key: 'alias', title: '别名', width: 150, ellipsis: true, render: (m) => m.alias },
+    {
+      key: 'alias',
+      title: '别名',
+      width: 240,
+      render: (m) => (
+        <span className="kw-model-alias">
+          <span className="kw-model-alias-name">{m.alias}</span>
+          {roleLabels(m, defaults.data).map((tag) => (
+            <Badge key={tag} color="secondary" variant="outline" size="sm">
+              {tag}
+            </Badge>
+          ))}
+        </span>
+      ),
+    },
     { key: 'name', title: '上游模型', width: 160, ellipsis: true, render: (m) => m.name },
     { key: 'provider', title: '厂商', width: 120, ellipsis: true, render: (m) => providerName(m.providerId) },
     {
@@ -195,6 +212,11 @@ export function ModelsTab() {
   return (
     <>
       <Toolbar
+        left={
+          models.data && defaults.data ? (
+            <DefaultModels models={models.data} providers={providers.data ?? []} defaults={defaults.data} />
+          ) : null
+        }
         right={
           <AddButton
             label="添加模型"

@@ -12,14 +12,18 @@ import './styles/admin.css';
 import './styles/auth.css';
 import './styles/trace.css';
 import './styles/theme.css';
+// 直接复用的 DSH 官方组件读的样式变量（套了我们的配色，scripts/gen-official-theme.mjs 生成）
+import './official/theme.css';
 import { StrictMode } from 'react';
 import { createRoot } from 'react-dom/client';
 import { RouterProvider } from 'react-router';
 import { Providers } from './app/Providers';
 import { createRouter } from './app/router';
 import { applyStoredTheme } from './features/brand/theme';
+import { installOfficialIcons } from './official/icons';
 
 applyStoredTheme(); // 先套上次的主题色，取到品牌后再按它校正
+installOfficialIcons(); // 官方组件的图标雪碧图
 const root = document.getElementById('root');
 if (root) {
   createRoot(root).render(

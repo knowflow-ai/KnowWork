@@ -22,12 +22,15 @@ from collections.abc import Awaitable, Callable
 from dataclasses import asdict
 from typing import Annotated, Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..auth.principal import Principal
 from .admin import ChannelAdmin, ChannelInput, Forbidden, Invalid, NotFound
 from .settings import ChannelSettings, WebOptions
+from .web import WebChannelGone, WebChannels
+from .web_api import KEY_PATTERN
 
 IdPath = Annotated[str, Path(pattern=r"^[A-Za-z0-9_.\-]{1,64}$")]
 PrincipalDependency = Callable[..., Awaitable[Principal]]
@@ -87,7 +90,9 @@ async def _now(fn, *args):
     return fn(*args)
 
 
-def build_router(admin: ChannelAdmin, workspace_principal: PrincipalDependency) -> APIRouter:
+def build_router(admin: ChannelAdmin, workspace_principal: PrincipalDependency, *,
+                 web: WebChannels | None = None) -> APIRouter:
+    """web：网页渠道，给了才有预览页按本人打开认证访问的入口（/web-preview）。"""
     router = APIRouter(tags=["channels"])
     Admin = Annotated[Principal, Depends(workspace_principal)]
     base = "/api/workspaces/{workspace_id}/channels"
@@ -149,6 +154,21 @@ def build_router(admin: ChannelAdmin, workspace_principal: PrincipalDependency) 
     async def check_channel(workspace_id: IdPath, channel_id: IdPath, who: Admin):
         """检查机器人还缺什么（飞书查应用的发布版本、权限、事件；企业微信、钉钉看连没连上）"""
         return asdict(await _call(admin.check(who.user_id, workspace_id, channel_id)))
+
+    if web is not None:
+        @router.get(base + "/web-preview")
+        async def web_preview(workspace_id: IdPath, key: Annotated[str, Query(pattern=KEY_PATTERN)], who: Admin):
+            """预览页按本人打开认证访问的入口
+
+            预览页（/preview/<发布令牌>）上的悬浮窗把这里当 data-token-url，取到的当登录信息交给嵌入页换会话：已登录的
+            渠道管理员按本人打开认证访问的入口，能直接问（权限、对话都按本人，同接入方签了他的登录信息）。没登录的
+            （例如拿到预览链接的客户）这里 401，小窗只能看样子。入口不是本空间认证访问的、或已关闭时 404。"""
+            await _call(admin.authorize(who.user_id, workspace_id))
+            try:
+                session = await web.preview_session(key, workspace_id, who.user_id)
+            except WebChannelGone as error:
+                raise HTTPException(status_code=404, detail="这不是本空间认证访问的入口，或者已经关闭") from error
+            return JSONResponse({"token": session.token}, headers={"Cache-Control": "no-store"})
 
     @router.post(base + "/{channel_id}/web-key")
     async def reset_web_key(workspace_id: IdPath, channel_id: IdPath, who: Admin):

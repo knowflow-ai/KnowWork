@@ -29,8 +29,12 @@ FETCH_NAME = "knowledge_fetch"
 MAX_FETCH_BYTES = 50 * 1024 * 1024  # 一次放进工作区的合计上限
 IMAGE_ID = re.compile(r"^\[?IMG:(\d{1,6}):(\d{1,3})\]?$")
 # 当前模型不能看图时业务服务把 read_image 收掉了：说清楚看不了时怎么办，免得模型以为图里没东西或者编图里的内容
+# path 只在会话的工作区（容器）里，用户的页面上取不到：回答里放知识库的图照检索、阅读工具的规矩写图的 id（tools.py），
+# 页面按引用出处换成签名链接显示。不说清楚的话，模型看过图以后会把 path 当图片地址写进回答，网页端、嵌入页都显示不出来
 IMAGE_NOTE = ("图已放进工作区：要看图里的内容就用 read_image 读 path，带着要回答的问题看；"
-              "可用工具里没有 read_image 时当前模型看不了图，按检索到的文字作答，并说明图里的细节没法确认")
+              "可用工具里没有 read_image 时当前模型看不了图，按检索到的文字作答，并说明图里的细节没法确认。"
+              "path 只给你看图用，用户看不到：回答里要展示这张图，照样另起一行写它在检索或阅读结果里的 id（如 [IMG:2:0]），"
+              "不要把 path 写进回答")
 FILE_NOTE = "原文件已放进工作区，可以用 Python 等读 path"
 
 FETCH_SCHEMA = {
@@ -128,5 +132,6 @@ def fetch_tool(service: KnowledgeService, citations: CitationStore, sandbox: Ses
         FETCH_NAME, "把知识库里的图、页图或原文件放进本会话的工作区，交回路径。要看图里的具体内容（读数、流程、示意图的"
                     "含义）时先用它取图，再用 read_image 读返回的 path；图用检索或阅读结果里的图 id（如 IMG:2:0），"
                     f"图要连同周围文字一起看或跨页时取页图（给 source_id、doc_ref 和页码，一次最多 {MAX_FETCH_PAGES} 页）；"
-                    "要算表格里的数时取原文件交给 Python。",
+                    "要算表格里的数时取原文件交给 Python。交回的 path 只给你看图、算数用，回答里放图仍写图的 id"
+                    "（如 [IMG:2:0]），不写 path。",
         FETCH_SCHEMA, "read", concurrent=True, needs_sandbox=True), handler)

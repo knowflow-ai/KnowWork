@@ -26,9 +26,8 @@ import { resolveRootSession } from './state.mjs'
 export const name = 'knowwork-prompt-context'
 export const inject = ['agents', 'systemPrompt']
 
-// 服务端宿主上清空的两段：官方工作目录（宿主机路径）、官方执行环境的当前主机（「工具调用在本机执行」或「在某主机执行」：
-// 两条路的路径都是 /sessions/<会话>，模型不用知道这次走哪条，说「本机」反而误导，见 session-environment.mjs）
-const SILENCED = new Set(['working-directory:current', 'tool-environment:current'])
+// 服务端宿主上清空官方工作目录那段：写的是宿主机路径（/sessions/<会话>），模型在容器里看到的是 /workspace，说出来反而误导
+const SILENCED = new Set(['working-directory:current'])
 const LANGUAGE = 'knowwork:language'
 
 const LANGUAGE_RULES = {

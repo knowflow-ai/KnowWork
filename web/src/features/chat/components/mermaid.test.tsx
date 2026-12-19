@@ -23,7 +23,8 @@ describe('mermaid 图', () => {
     const { container } = render(<Markdown text={`看图：\n\n${FLOW}\n\n\`\`\`js\nlet a = 1\n\`\`\``} />);
     expect(await screen.findByRole('img', { name: '图' })).toContainHTML('<svg data-lines="2">');
     expect(mermaid.initialize).toHaveBeenCalledWith(expect.objectContaining({ securityLevel: 'strict' }));
-    expect(container.querySelector('code.language-js')).toHaveTextContent('let a = 1');
+    // 别的代码块是官方代码块（带语言名、复制，官方高亮）
+    expect(container.querySelector('[data-code-block-content]')).toHaveTextContent('let a = 1');
   });
 
   it('写错了先补上引号再试；还不行显示原文并说明', async () => {
@@ -39,17 +40,16 @@ describe('mermaid 图', () => {
     expect(mermaid.render).toHaveBeenCalledTimes(1);
   });
 
-  it('正在输出、代码块一直到正文末尾（可能还没写完）先显示代码；后面有了别的内容或输出结束再画', async () => {
+  it('回答还在输出时先显示代码（官方：输出中代码块都可能还在变），输出结束再画', async () => {
     mermaid.parse.mockImplementation(async () => true);
     const open = '```mermaid\ngraph LR\n  A --> B';
     const { container, rerender } = render(<Markdown text={open} streaming />);
-    // 先当普通代码块显示（组件库的代码块带高亮，字分在几个元素里）
+    // 先当代码块显示（官方代码块带高亮，字分在几个元素里）
     expect(container.querySelector('code')).toHaveTextContent('A --> B');
+    rerender(<Markdown text={`${FLOW}\n\n接着说明`} streaming />);
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(mermaid.render).not.toHaveBeenCalled();
-    rerender(<Markdown text={`${FLOW}\n\n接着说明`} streaming />);
-    expect(await screen.findByRole('img', { name: '图' })).toBeInTheDocument();
-    rerender(<Markdown text={FLOW} />);
+    rerender(<Markdown text={`${FLOW}\n\n接着说明`} />);
     await waitFor(() => expect(screen.getByRole('img', { name: '图' })).toBeInTheDocument());
   });
 

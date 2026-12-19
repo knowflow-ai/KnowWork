@@ -83,7 +83,8 @@ async def test_an_open_conversation_is_not_reopened(world):
 
 
 async def test_im_assistant_creates_the_owners_conversation(world):
-    """个人助理：消息到了，按官方分派会话的 ID 在主人名下新建对话（会话预设 im-assistant）并打开；再来同一个 ID 只激活。"""
+    """个人助理：消息到了，按官方分派会话的 ID 在主人名下新建对话（会话预设 im-assistant）并打开，默认置顶（侧栏不再单列一组，
+    用户能取消置顶）；再来同一个 ID 只激活，不再动置顶。"""
     session_id = "im-" + "a" * 32
     first = await world.activate(_body(session_id, kind="im"))
     assert first.status_code == 200, first.text
@@ -91,8 +92,14 @@ async def test_im_assistant_creates_the_owners_conversation(world):
         conversation = await world.service.get(conversation_id=session_id, workspace_id="ws_a", user_id="u1")
     assert (conversation.title, conversation.source, conversation.preset) == ("个人助理（飞书）", "feishu", "im-assistant")
     assert world.kernel.opened[-1].session_id == session_id
+    assert conversation.pinned_at is not None, "个人助理的对话默认置顶"
     opened = len(world.kernel.opened)
+    with in_workspace("ws_a"):
+        await world.service.set_pinned(conversation, False)
     assert (await world.activate(_body(session_id, kind="im"))).status_code == 200
+    with in_workspace("ws_a"):
+        again = await world.service.get(conversation_id=session_id, workspace_id="ws_a", user_id="u1")
+    assert again.pinned_at is None, "用户取消了置顶，再来消息不重新置顶"
     assert (await world.activate(_body(session_id, kind="im", user_id="u2"))).status_code == 404, "ID 归别人的不认"
     assert len(world.kernel.opened) >= opened
 

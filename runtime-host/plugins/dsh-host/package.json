@@ -26,7 +26,6 @@
     "./plugin-tools": "./src/plugin-tools.mjs",
     "./remote-fs": "./src/remote-fs.mjs",
     "./session-environment": "./src/session-environment.mjs",
-    "./tool-present": "./src/tool-present.mjs",
     "./remote-subprocess": "./src/remote-subprocess.mjs",
     "./remote-spill": "./src/remote-spill.mjs",
     "./approval-broker": "./src/approval-broker.mjs",

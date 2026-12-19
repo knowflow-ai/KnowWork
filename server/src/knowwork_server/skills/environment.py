@@ -2,7 +2,8 @@
 
 三处用：
 - 云端对话的沙箱（for_sandbox）：知道发往哪些域名的凭据只给占位符（按空间、会话、技能、变量名派生，每段会话不同），
-  真值由出网代理往绑定的域名代填（egress）；只能进环境变量的凭据（后备）只给这段会话加载过的技能，注入真值、输出打码。
+  真值由出网代理往绑定的域名代填（egress）；只能进环境变量的凭据（后备）只给这段会话加载过的技能，注入真值。这些放进会话沙箱的
+  守护进程（sandbox/environment_pipe.py），命令输出不经过业务服务，不打码（12-16 定）。
   凭据生效范围是这段会话能用的全部技能（12-07 定：模型本来就能随时加载清单里的任何技能，「加载过」挡不住什么），
   后备的仍按加载过；
 - 出网代理（egress）：按会话给出占位符、真值、允许发往的域名；
@@ -39,14 +40,6 @@ class EgressSecret:
     hosts: tuple[str, ...]
 
 
-@dataclass(frozen=True)
-class SandboxEnv:
-    """沙箱里命令的环境变量与要打码的真值（只有后备凭据的真值）。"""
-
-    env: dict[str, str]
-    hidden: tuple[str, ...]
-
-
 class SkillEnvironment:
     """执行命令时要带上的环境变量。placeholder_key 由部署主密钥派生，同一会话在各副本、各次连接上占位符一样。"""
 
@@ -60,9 +53,9 @@ class SkillEnvironment:
         message = f"{workspace_id}\x00{session_id}\x00{skill_id}\x00{name}".encode()
         return PLACEHOLDER_PREFIX + hmac.new(self._placeholder_key, message, hashlib.sha256).hexdigest()[:24]
 
-    async def for_sandbox(self, workspace_id: str, user_id: str, session_id: str, loaded: list[str]) -> SandboxEnv:
+    async def for_sandbox(self, workspace_id: str, user_id: str, session_id: str, loaded: list[str]) -> dict[str, str]:
+        """会话沙箱里命令的环境变量：代填的给占位符，后备的给加载过的技能的真值。"""
         env: dict[str, str] = {}
-        hidden: list[str] = []
         for entry, secrets, name, inject, _ in await self._credentials(workspace_id, user_id):
             if name in env:  # 清单顺序就是上层在前，同名时上层的赢
                 continue
@@ -70,8 +63,7 @@ class SkillEnvironment:
                 env[name] = self.placeholder(workspace_id, session_id, entry.skill_id, name)
             elif entry.name in loaded:
                 env[name] = secrets[name]
-                hidden.append(secrets[name])
-        return SandboxEnv(env=env, hidden=tuple(hidden))
+        return env
 
     async def egress(self, workspace_id: str, user_id: str, session_id: str) -> tuple[EgressSecret, ...]:
         found: dict[str, EgressSecret] = {}

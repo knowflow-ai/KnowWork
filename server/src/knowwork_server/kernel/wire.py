@@ -84,6 +84,8 @@ def _attachment(item: TurnAttachment) -> dict:
         body = {**body, "digestPath": item.digest_path, **({"digestPending": True} if item.digest_pending else {})}
     if item.working_copy_path is not None:
         body = {**body, "workingCopyPath": item.working_copy_path}
+    if item.image_media_type is not None:
+        body = {**body, "imageMediaType": item.image_media_type}
     if item.text_chars is None:
         return body
     reading = {"textChars": item.text_chars, **({"text": item.text} if item.text is not None else {}),

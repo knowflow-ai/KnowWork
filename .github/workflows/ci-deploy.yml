@@ -5,9 +5,9 @@ name: ci-deploy
 on:
   push:
     branches: [main]
-    paths: ["deploy/**", ".github/scripts/**", ".github/workflows/ci-deploy.yml"]
+    paths: ["deploy/**", ".github/scripts/**", ".github/workflows/ci-deploy.yml", ".github/workflows/release.yml"]
   pull_request:
-    paths: ["deploy/**", ".github/scripts/**", ".github/workflows/ci-deploy.yml"]
+    paths: ["deploy/**", ".github/scripts/**", ".github/workflows/ci-deploy.yml", ".github/workflows/release.yml"]
 
 concurrency:
   group: ci-deploy-${{ github.ref }}
@@ -39,6 +39,9 @@ jobs:
           shellcheck -s sh deploy/install.sh deploy/backup.sh deploy/restore.sh deploy/runtime-host/entrypoint.sh deploy/postgres/initdb/*.sh deploy/postgres/backup/*.sh .github/scripts/*.sh
           # GenOffice 补丁集的维护脚本是 bash，跟进它们读的 UPSTREAM
           shellcheck -x deploy/docker/office/*.sh
+      - name: 镜像构建输入没有漏
+        # 发版按构建输入决定要不要重建镜像：Dockerfile 拷进去的路径漏在清单外，只改它时新版本带着旧内容
+        run: python3 .github/scripts/check_image_inputs.py .github/workflows/release.yml IMAGE_INPUTS
       - name: Office 镜像脚本
         # 容器入口写 GenOffice 设置的脚本（新容器不起 Electron、拉起的容器照旧合并）
         run: node --test deploy/docker/office/tests/settings.test.mjs
