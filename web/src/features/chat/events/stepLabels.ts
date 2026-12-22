@@ -17,6 +17,9 @@ const LABELS: Readonly<Record<string, string>> = {
   knowledge_documents: '列出知识库里的文档',
   knowledge_gap: '记下知识库缺口',
   knowledge_fetch: '取知识库的图与文件',
+  // 官方网页工具（联网搜索插件）的说法（官方词典）
+  web_search: '网页搜索',
+  web_fetch: '网页获取',
   read_image: '看图',
   bash: '运行命令',
   read: '读取文件',
@@ -44,6 +47,7 @@ const TARGET_KEY: Readonly<Record<string, string>> = {
   write: 'file_path',
   edit: 'file_path',
   skill: 'name',
+  web_fetch: 'url',
 };
 
 // 会话工作目录（/sessions/<会话 id>）是内部路径，显示时去掉
@@ -59,6 +63,18 @@ function presentedNames(args: Record<string, unknown>): string {
     .map((path) => path.split('/').pop() ?? path)
     .join('、');
 }
+
+/** 官方 web_search 一次可以带几个查询 */
+function searchQueries(args: Record<string, unknown>): string {
+  const queries = Array.isArray(args.queries) ? args.queries : [];
+  return queries.filter((query): query is string => typeof query === 'string').join('、');
+}
+
+/** 目标要从几项里拼出来的工具 */
+const TARGET_OF: Readonly<Record<string, (args: Record<string, unknown>) => string>> = {
+  present: presentedNames,
+  web_search: searchQueries,
+};
 
 const MAX_TARGET = 80;
 
@@ -85,13 +101,12 @@ function clipLine(value: string): string {
 
 export function stepTarget(step: StepView): string {
   const key = TARGET_KEY[step.name] ?? extensionTool(step.name)?.target;
-  if (key || step.name === 'present') {
+  const targetOf = TARGET_OF[step.name];
+  if (key || targetOf) {
     try {
       const args = JSON.parse(step.arguments) as Record<string, unknown>;
-      if (step.name === 'present') {
-        const names = presentedNames(args);
-        if (names) return clipLine(names);
-      }
+      const joined = targetOf?.(args);
+      if (joined) return clipLine(joined);
       const value: unknown = key ? args[key] : undefined;
       if (typeof value === 'string' && value.trim()) return clipLine(value.replace(SESSION_ROOT, ''));
     } catch {

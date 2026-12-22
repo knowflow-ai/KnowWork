@@ -7,7 +7,8 @@
 - 授权、换令牌、刷新都带 resource（RFC 8707），令牌只对这个服务有效；刷新时对方没给新的刷新令牌就沿用旧的；
 - SDK 的 OAuthClientProvider 是给桌面客户端一口气走完的（本机起回调、等人登录），网页要拆成「跳过去」「回调回来」
   两次请求，所以流程在 oauth_login.py 里自己编排，这里只提供每一步；
-- 授权服务器的地址必须是 https（本机地址放行，开发与测试用）；不跟随重定向，凭据不会被带到别的主机。
+- 授权服务器的地址必须是 https；内网 IP 放行 http（私有化部署里授权服务常在内网、没有证书，登记时界面提示明文传输），
+  本机地址也放行（开发与测试用）。域名分不出在不在内网，不放行。不跟随重定向，凭据不会被带到别的主机。
 """
 
 import base64
@@ -45,6 +46,8 @@ MAX_ERROR_TEXT = 300
 CLIENT_NAME = "KnowWork"
 GRANT_TYPES = ["authorization_code", "refresh_token"]
 LOOPBACK_NAMES = frozenset({"localhost"})
+# 能用 http 的内网网段（RFC 1918 与 IPv6 的 RFC 4193）。不用 is_private：它还含链路本地（云主机的元数据地址）等网段
+PRIVATE_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"))
 # 探测 MCP 地址时发的 initialize：对方要登录时会回 401 并在 WWW-Authenticate 里指向资源元数据
 PROBE_BODY = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
               "params": {"protocolVersion": "2025-06-18", "capabilities": {},
@@ -72,6 +75,12 @@ class AuthServer:
     scope: str | None  # 对方建议的 scope；管理员可以另填
     iss_supported: bool  # 对方声明了在回调里带 iss（RFC 9207），回调没带就拒绝
     token_auth_methods: tuple[str, ...] | None
+
+    @property
+    def cleartext(self) -> bool:
+        """授权码、令牌会不会明文经过网络（登记时提示管理员）：哪个地址是 http 就算，本机地址不算。"""
+        urls = (self.authorization_endpoint, self.token_endpoint, self.registration_endpoint)
+        return any(urlparse(url).scheme == "http" and not _loopback(urlparse(url).hostname or "") for url in urls if url)
 
     def dump(self) -> dict[str, Any]:
         return {**asdict(self), "token_auth_methods": list(self.token_auth_methods or ()) or None}
@@ -140,14 +149,14 @@ def _short(text: str) -> str:
 
 
 def _require_secure(url: str, what: str) -> str:
-    """授权服务器的地址只认 https；本机地址放行（开发与测试）。"""
+    """授权服务器的地址只认 https；内网 IP 与本机地址放行 http。"""
     parsed = urlparse(url)
     host = (parsed.hostname or "").lower()
     if parsed.scheme == "https" and host:
         return url
-    if parsed.scheme == "http" and (host in LOOPBACK_NAMES or _loopback(host)):
+    if parsed.scheme == "http" and (_loopback(host) or _private(host)):
         return url
-    raise OAuthFailure(f"{what}不是 https 地址（{_short(url)}），为了令牌安全不接")
+    raise OAuthFailure(f"{what}不是 https 地址（{_short(url)}），为了令牌安全不接；只有内网 IP 能用 http")
 
 
 def _origin(url: str) -> str:
@@ -158,9 +167,17 @@ def _origin(url: str) -> str:
 
 def _loopback(host: str) -> bool:
     try:
-        return ipaddress.ip_address(host).is_loopback
+        return host in LOOPBACK_NAMES or ipaddress.ip_address(host).is_loopback
     except ValueError:
         return False
+
+
+def _private(host: str) -> bool:
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return False  # 域名
+    return any(address in network for network in PRIVATE_NETWORKS)
 
 
 def _with_params(url: str, params: dict[str, str]) -> str:

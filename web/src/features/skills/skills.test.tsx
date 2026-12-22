@@ -241,6 +241,40 @@ describe('技能页（使用端）', () => {
     expect(await screen.findByText('预览：合同初审')).toBeInTheDocument();
   });
 
+  it('扩展的位置：给「我的技能」分一组（分成两段、卡片灰字前加几个字）', async () => {
+    const { register } = await import('../../slots/registry');
+    register('skills.mine.group', {
+      useGroup: () => ({
+        label: '自动学来的',
+        rest: '我建的',
+        note: '这一组的说明',
+        ids: new Set(['p1', 'p4']),
+        marks: (id: string) => (id === 'p1' ? ['自动学习', '最近自动更新'] : id === 'p4' ? ['自动学习'] : []),
+      }),
+    });
+    api();
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=mine' });
+    const learned = await screen.findByRole('region', { name: '自动学来的' });
+    const mine = screen.getByRole('region', { name: '我建的' });
+    expect(within(learned).getByText('这一组的说明')).toBeInTheDocument();
+    expect(
+      within(learned)
+        .getAllByRole('article')
+        .map((card) => card.getAttribute('aria-label')),
+    ).toEqual(['my-notes', 'weekly']);
+    expect(
+      within(mine)
+        .getAllByRole('article')
+        .map((card) => card.getAttribute('aria-label')),
+    ).toEqual(['summary', 'tender-diff']);
+    expect(within(await rowOf('my-notes')).getByText(/自动学习 · 最近自动更新 · /)).toBeInTheDocument();
+    expect(screen.queryByRole('radio')).not.toBeInTheDocument();
+    expect(screen.getAllByRole('region').map((section) => section.getAttribute('aria-label'))).toEqual([
+      '我建的',
+      '自动学来的',
+    ]);
+  });
+
   it('扩展的位置：上沿「上传技能包」旁边的按钮（例如「创建技能」），每张卡片上的操作（例如「修改」，带上技能名）', async () => {
     const { register } = await import('../../slots/registry');
     register('skills.actions', { children: <button type="button">创建技能</button> });

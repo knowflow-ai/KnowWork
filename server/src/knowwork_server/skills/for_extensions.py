@@ -1,4 +1,5 @@
-"""给扩展用的技能入口（ApiContext.skills）：登记技能类型、按人取会话里能用的技能、读草稿、写运行事实。
+"""给扩展用的技能入口（ApiContext.skills）：登记技能类型、按人取会话里能用的技能、读草稿、写运行事实，
+列这个人能用的全部技能（含宿主自带的）。
 
 扩展做的是「某种技能」的编辑页与运行（例如带一份结构化定义的技能），技能本身的三层、授权、草稿、发布、
 审核都沿用这里，不另起一套：改草稿、发布直接调 service（SkillService，权限照旧在里面判）；提交到空间、审核就是
@@ -9,11 +10,12 @@
 from dataclasses import dataclass
 from typing import Any
 
+from .available import SkillAvailability
 from .catalog import SkillCatalog
 from .kinds import SkillKinds
 from .runs import SkillRunStore
 from .service import SkillService
-from .views import Actor, SkillView
+from .views import Actor, AvailableSkill, SkillView
 
 
 @dataclass(frozen=True)
@@ -30,11 +32,22 @@ class SessionSkill:
 
 
 class ExtensionSkills:
-    def __init__(self, service: SkillService, catalog: SkillCatalog, kinds: SkillKinds, runs: SkillRunStore) -> None:
+    def __init__(self, service: SkillService, catalog: SkillCatalog, kinds: SkillKinds, runs: SkillRunStore,
+                 available: SkillAvailability | None = None) -> None:
         self.service = service
         self.kinds = kinds
         self.runs = runs
         self._catalog = catalog
+        self._available = available
+
+    async def available_skills(self, workspace_id: str, user_id: str) -> tuple[AvailableSkill, ...]:
+        """这个人在对话里能用的全部技能，含宿主自带的（同「技能」页的「可以用的」、@ 菜单，口径只有这一份），
+        source 说是企业、自带、空间还是个人的。没接上时只有会话清单里的。"""
+        if self._available is not None:
+            return await self._available.for_user(workspace_id, user_id)
+        entries = await self._catalog.for_session(workspace_id, user_id)
+        return tuple(AvailableSkill(name=e.name, description=e.description, source=e.scope, version=e.version,
+                                    user_invocable=e.user_invocable, kind=e.kind) for e in entries)
 
     async def session_skills(self, workspace_id: str, user_id: str, *, kind: str | None = None) -> list[SessionSkill]:
         """这个人在这个空间的对话里能用的技能（已发布版本）；给了 kind 就只要这种类型的。"""

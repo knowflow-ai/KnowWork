@@ -58,14 +58,14 @@ async def fixed_role(user_id, workspace_id):
     return "editor"
 
 
-def compiler(grants=None, skills=None, models=None, host_denied=()):
+def compiler(grants=None, skills=None, models=None, host_denied=(), **plugin_sources):
     grants = grants or Grants({"ed": "editor"})
     clearance = ToolClearance(grants, builtin=frozenset({"kw_now"}))
     reg = AuthorizedToolRegistry(registry(), clearance)
     admin = Admin()
     sources = ProfileSources(all_tools=reg.all_tools, clearance=clearance, skills=skills or Skills((skill("a"),)),
                              models=models or Models(), knowledge=knowledge_from_admin(admin), role_of=fixed_role,
-                             host_denied=host_denied)
+                             host_denied=host_denied, **plugin_sources)
     return ProfileCompiler(sources), admin
 
 
@@ -134,3 +134,24 @@ async def test_member_role_lookup(sessionmaker):
     role_of = member_role_lookup(sessionmaker)
     assert await role_of("ed", ws) == "editor"
     assert await role_of("nobody", ws) is None
+
+
+async def test_plugin_hooks_are_asked_with_the_keys_in_effect():
+    """编档案时把这个人生效的预置插件键交给插件钩子：它给的设置进快照，要收掉的工具并进 denied_tools（编译器不认识具体插件）。"""
+    from knowwork_server.plugins.hooks import SessionPluginFacts
+
+    asked = []
+
+    async def plugins_of(workspace_id, user_id):
+        return ("goal", "web-search")
+
+    async def plugin_facts_of(workspace_id, user_id, keys, device):
+        asked.append((workspace_id, user_id, keys, device))
+        return SessionPluginFacts(settings={"web-search": {"fetch": "local"}}, denied=("web_search",))
+
+    comp, _ = compiler(plugins_of=plugins_of, plugin_facts_of=plugin_facts_of)
+    profile = await comp.compile(workspace_id=WS, user_id="ed", session_id="c_1", device=True)
+    assert asked == [(WS, "ed", ("goal", "web-search"), True)]
+    assert profile.plugins == ("goal", "web-search")
+    assert profile.plugin_settings == {"web-search": {"fetch": "local"}}
+    assert "web_search" in profile.denied_tools

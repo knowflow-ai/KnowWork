@@ -47,7 +47,7 @@ export function MemberPlugins({
   });
   const adopt = useAction((id: string) => adoptMemberPlugin(id), {
     invalidate: [uploadsKey(currentWorkspaceId())],
-    success: '已转成空间插件，默认启用、全体成员都能用（开了试装的等试装通过）。要改到「空间插件」里改',
+    success: '已转成空间插件，默认启用、全体成员都能用（开了试装的等试装通过）。要改到「插件」列表里改',
     failure: '没能转，请稍后重试',
   });
   const [confirming, setConfirming] = useState(false);
@@ -114,7 +114,7 @@ export function MemberPlugins({
             {
               key: 'adopt',
               label: '转成空间插件',
-              confirm: `把「${pluginTitle(p, p.ui[0]?.title)}」转成空间插件？转完默认启用、全体成员都能用，之后可以在「空间插件」里改启用方式和给谁用`,
+              confirm: `把「${pluginTitle(p, p.ui[0]?.title)}」转成空间插件？转完默认启用、全体成员都能用，之后可以在「插件」列表里改启用方式和给谁用`,
               disabled: adopt.pending,
               onClick: () => void adopt.run(p.id),
             },

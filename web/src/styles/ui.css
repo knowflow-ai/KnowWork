@@ -1357,6 +1357,12 @@
   color: var(--color-text-tertiary);
 }
 
+.kw-cap-section-note {
+  margin: -6px 0 12px;
+  color: var(--color-text-secondary);
+  font-size: var(--font-text-sm-size);
+}
+
 .kw-cap-card {
   display: flex;
   flex-direction: column;

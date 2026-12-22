@@ -33,6 +33,7 @@ class MentionSources:
     services: Listing  # MCP 服务：name（标识）、title、tools（工具数）、status（ready、connected、invalid）
     documents: Finding  # id（doc_ref）、title、base、base_name
     extensions: ExtensionListing | None = None  # 扩展登记的类型各一组：kind、label、effect、answer_mode、items（id、name、description）
+    presets: Listing | None = None  # 能 @ 的预置插件：id（键）、title、tools；上传的插件不在这里，页面按这段对话的插件清单列
     scopes: ConversationScopes | None = None  # 带了对话时按它的范围收窄
 
 
@@ -51,7 +52,7 @@ def build_router(sources: MentionSources, current_actor: Callable[..., Awaitable
 
     @router.get("")
     async def options(who: Who, conversation_id: ConversationId = None) -> dict:
-        """@ 菜单可选的知识库、MCP 服务、技能，以及扩展登记的类型；带上对话时按它的范围收窄"""
+        """@ 菜单可选的知识库、MCP 服务、技能、预置插件，以及扩展登记的类型；带上对话时按它的范围收窄"""
         scope = await scope_of(who, conversation_id)
         extensions = (await sources.extensions(who.workspace_id, who.user_id, conversation_id if scope else None)
                       if sources.extensions else [])
@@ -62,7 +63,9 @@ def build_router(sources: MentionSources, current_actor: Callable[..., Awaitable
             bases = [b for b in bases if scope.allows_base(str(b.get("id", "")))]
             services = [s for s in services if scope.allows_server(str(s.get("name", "")))]
             skills = [s for s in skills if scope.allows_skill(str(s.get("name", "")))]
+        presets = await sources.presets(who.workspace_id, who.user_id) if sources.presets else []
         return {"bases": bases, "services": services, "skills": skills,
+                **({"plugins": presets} if presets else {}),
                 **({"extensions": extensions} if extensions else {})}
 
     @router.get("/documents")

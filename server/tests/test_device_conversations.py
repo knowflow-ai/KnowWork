@@ -272,10 +272,13 @@ class RecordingProfiles:
         self.compiled: list = []
         self.bindings: dict[str, object] = {}
         self.skills_version = "a" * 64  # 技能清单的版本：测试里改它，当作这个人装了新技能
+        self.plugins = ("goal",)  # 这个人在这段对话所在空间生效的预置插件键：测试里改它，当作管理员关了
+        self.plugin_settings: dict = {}
 
     async def compile(self, conversation, selection=None):
         self.compiled.append(selection)
         return SimpleNamespace(version=repr(selection), selection=selection, skills_version=self.skills_version,
+                               plugins=self.plugins, plugin_settings=self.plugin_settings,
                                policy=lambda: SessionPolicy(deny=("knowwork__web_search",)))
 
     async def bound(self, conversation):
@@ -297,7 +300,10 @@ async def profiled(sessionmaker):
     pump = EventPump(kernel, sessionmaker, writer, broadcaster)
     feed = EventFeed(sessionmaker, writer, broadcaster, pump.produced_upto)
     profiles = RecordingProfiles()
-    service = ConversationService(kernel, sessionmaker, pump, feed, profiles=profiles, knowledge_catalog=catalog_of)
+    service = ConversationService(kernel, sessionmaker, pump, feed, profiles=profiles, knowledge_catalog=catalog_of,
+                                  device_plugin_denials={
+                                      "goal": SessionPolicy(deny=("create_goal", "get_goal"), deny_commands=("cmd-goal",)),
+                                      "plan": SessionPolicy()})
     yield service, DeviceConversations(service, pump), profiles, kernel, writer
     await pump.close()
     await writer.close()
@@ -383,6 +389,20 @@ async def test_every_device_contract_carries_the_skills_version(profiled):
     profiles.skills_version = "b" * 64
     prepared = await device.prepare_turn(conversation, sent(text="用新技能").turn(), sent(text="用新技能").selection())
     assert prepared.session["skillsVersion"] == "b" * 64
+
+
+async def test_a_device_contract_follows_the_preset_plugins_of_its_workspace(profiled):
+    """本机宿主的预设按这个人各空间生效插件的并集装（桌面端同步），这段对话所在空间没开的插件，合同里禁掉它的工具；
+    插件的会话设置照样带上（同云端）。开了的不禁。"""
+    _, device, profiles, *_ = profiled
+    conversation = await device.create(workspace_id="default", user_id=OWNER)
+    on = await device.session(conversation)
+    assert on["policy"] == {"deny": ["knowwork__web_search"]} and "pluginSettings" not in on
+    profiles.plugins, profiles.plugin_settings = (), {"plan": {"depth": 2}}
+    prepared = await device.prepare_turn(conversation, sent(text="接着做").turn(), sent(text="接着做").selection())
+    assert prepared.session["policy"] == {"deny": ["create_goal", "get_goal", "knowwork__web_search"],
+                                          "denyCommands": ["cmd-goal"]}
+    assert prepared.session["pluginSettings"] == {"plan": {"depth": 2}}
 
 
 async def test_the_device_takes_the_model_list_from_the_same_source(sessionmaker):

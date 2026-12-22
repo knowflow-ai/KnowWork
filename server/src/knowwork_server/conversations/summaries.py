@@ -83,6 +83,10 @@ class TurnEnded:
     status: str
     user_id: str | None = None
     started_at: datetime | None = None  # 这一轮开始的时刻（模块按它取这一轮自己的记录）；没看到开始帧时为 None
+    # 这一轮的工具调用次数与其中失败的次数（运行记录的 tools 是去重的名字，看不出调了几次）：模块按它定节奏，
+    # 例如累计调用次数到了就排一次复盘。进程重启后才收到结束帧的那一轮记不全，按 0 算
+    tool_calls: int = 0
+    tool_failures: int = 0
 
 
 Contributor = Callable[[TurnEnded], Awaitable[Mapping[str, Any] | None]]
@@ -95,7 +99,9 @@ class _Turn:
     started: datetime | None = None
     question: str | None = None  # 用户这一轮亲自发的第一条消息；后面的插话不算
     answer: str = ""             # 最后一条助手回答
-    tools: tuple[str, ...] = ()
+    tools: tuple[str, ...] = ()  # 用过的工具名，去重
+    calls: int = 0               # 工具调用次数，不去重
+    failures: int = 0            # 其中失败的次数（tool/result 的 isError）
 
 
 def _int(value: Any) -> int | None:
@@ -171,8 +177,13 @@ class RunSummaries:
                 self._put(conversation_id, replace(current, answer=text))
         elif event == "tool/call":
             name = payload.get("name")
-            if isinstance(name, str) and name and name not in current.tools:
-                self._put(conversation_id, replace(current, tools=(*current.tools, name)))
+            named = isinstance(name, str) and bool(name) and name not in current.tools
+            self._put(conversation_id, replace(current, calls=current.calls + 1,
+                                               tools=(*current.tools, name) if named else current.tools))
+        elif event == "tool/result":
+            message = payload.get("message") if isinstance(payload.get("message"), dict) else {}
+            if message.get("isError") is True:
+                self._put(conversation_id, replace(current, failures=current.failures + 1))
         elif event == "turn/end":
             self._turns = {k: v for k, v in self._turns.items() if k != conversation_id}
             turn = _int(payload.get("turn")) or current.turn
@@ -182,7 +193,7 @@ class RunSummaries:
             kind = reason.get("kind") if isinstance(reason.get("kind"), str) else None
             ended = TurnEnded(workspace_id=workspace_id, conversation_id=conversation_id, turn=turn,
                               question=current.question or "", answer=current.answer, status=status_of(kind),
-                              started_at=current.started)
+                              started_at=current.started, tool_calls=current.calls, tool_failures=current.failures)
             self._spawn(self._ended(ended, kind, current.tools, _time(data.get("time"))))
 
     def projected(self, conversation_id: str, workspace_id: str, ui: Any) -> None:

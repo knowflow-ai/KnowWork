@@ -26,6 +26,7 @@ from ..access.service import AccessService
 from ..attachments import Attachments, build_attachments
 from ..config import Settings, get_settings
 from ..conversations.background import BackgroundTurns, background_signer
+from ..conversations.transcripts import Transcripts
 from ..db.base import make_engine, make_held_engine, make_sessionmaker, make_workspace_sessionmaker
 from ..docparse import DocumentParsers
 from ..extensions import Extensions, WorkerContext, installed_extensions
@@ -41,7 +42,10 @@ from ..jobs.settings import JobSettings
 from ..kernel.tokens import derive_key
 from ..knowledge.answer_check import AnswerChecker
 from ..models import ModelClient, catalog_for_worker
+from ..plugins.npm_fetch import NpmFetcher
+from ..plugins.npm_job import NpmJob
 from ..plugins.trial_job import TrialJob
+from ..plugins.uploads import UploadService
 from ..sandbox import SandboxModule, SandboxSettings, build_sandbox
 from ..sandbox.egress import EGRESS_TOKEN_PURPOSE
 from ..sandbox.unavailable import UnavailableSandbox
@@ -135,6 +139,11 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
         # 开了试装：空间插件在这里试装（起一次性的宿主），api 进程上传时排任务
         launcher = build_launcher(settings, docker_engine=sandbox.docker_engine if sandbox else None, sandbox=sandbox)
         TrialJob(scoped, plugin_store(settings), PluginTrial(launcher)).register(runner)
+    if sandbox is not None:
+        # 从 npm 添加插件：在一次性的会话沙箱里取包、补齐依赖，取好了当一次上传处理
+        uploads = UploadService(scoped, AccessService(plain, mirror=False), plugin_store(settings),
+                                cloud=settings.plugin_trial != "off", npm=True)
+        NpmJob(scoped, uploads, NpmFetcher(sandbox.sandbox, settings.plugin_npm_registry)).register(runner)
     context = WorkerContext(settings=settings, engine=engine, sessionmaker=scoped, runner=runner, stores=stores,
                             sandbox=session_sandbox, models=models, gate=gate, mineru=attachments.mineru,
                             parser_kinds=parsers.kinds,
@@ -143,7 +152,7 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
                             identities=identity_lookup(plain),
                             turns=BackgroundTurns(settings.internal_url,
                                                   background_signer(settings.master_key.get_secret_value()), http),
-                            on_answers_judged=checker.on_judged)
+                            transcripts=Transcripts(plain), on_answers_judged=checker.on_judged)
     extensions = _setup_extensions(extensions, context)
     heartbeat = Heartbeat(plain, runner, gate, version=settings.version)  # 心跳表不分空间
     return Worker(engine=engine, sessionmaker=plain, runner=runner, attachments=attachments, sandbox=sandbox, settings=jobs,

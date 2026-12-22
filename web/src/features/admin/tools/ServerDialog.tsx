@@ -295,6 +295,7 @@ export function ServerDialog({
           redirectUri={probe?.redirectUri || server?.oauth?.redirectUri || ''}
           suggestedScope={probe?.scope || server?.oauth?.suggestedScope || ''}
           keepSecret={Boolean(server?.oauth?.hasSecret)}
+          cleartext={probe?.cleartext ?? server?.oauth?.cleartext ?? false}
           onChange={(oauth) => form.set('oauth', oauth)}
         />
       ) : form.values.auth === 'user_token' ? (

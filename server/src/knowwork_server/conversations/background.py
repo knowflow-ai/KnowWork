@@ -9,10 +9,11 @@
 
 - POST /internal/background/conversations                        建会话，body {user_id, title, preset?}（preset 是会话预设，
                                                                   同公开端口建对话：只给某类对话的工具跟着它走）
-- POST /internal/background/conversations/{id}/messages          发一轮，body {user_id, text, answer_mode, background_model?}
-                                                                  （background_model 为真：没人在旁边等的批量活，管理员选了
-                                                                  后台任务模型就换成它，models/defaults.py；评测这类要量用户
-                                                                  实际用的模型的不带，照旧用对话默认）
+- POST /internal/background/conversations/{id}/messages          发一轮，body {user_id, text, answer_mode, background_model?,
+                                                                  trigger?}（background_model 为真：没人在旁边等的批量活，
+                                                                  管理员选了后台任务模型就换成它，models/defaults.py；评测这类
+                                                                  要量用户实际用的模型的不带，照旧用对话默认。trigger 默认
+                                                                  user，系统替本人复盘这类发 learning，交给额度判定）
 - GET  /internal/background/conversations/{id}?user_id=          最近一轮：status（running / completed / cancelled /
                                                                   failed，还没开始是 pending）、asking（在等用户回答）、answer
 - POST /internal/background/conversations/{id}/cancel            取消正在跑的一轮，body {user_id}
@@ -24,7 +25,7 @@
 import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Annotated
+from typing import Annotated, Literal
 
 import httpx
 from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
@@ -79,6 +80,8 @@ class SendBody(BaseModel):
     text: str = Field(min_length=1, max_length=20_000)
     answer_mode: str = Field(default="agent", pattern=ANSWER_MODE_PATTERN)
     background_model: bool = False
+    # 谁发起的（额度判定用）：只认这两种，定时任务、长任务这类别的来源不能经这里冒充
+    trigger: Literal["user", "learning"] = "user"
 
 
 class UserBody(BaseModel):
@@ -144,7 +147,7 @@ def build_background_router(service: ConversationService, signer: TokenSigner, s
             model = await background_model() if body.background_model else None
             try:
                 message_id = await service.send(conversation, TurnInput(text=body.text, answer_mode=body.answer_mode,
-                                                                        model=model))
+                                                                        model=model), trigger=body.trigger)
             except (UnknownAnswerMode, MentionRejected) as error:
                 raise HTTPException(status_code=422, detail="不认识这个回答方式，或这个人现在不能用") from error
             except AnswerModeUnavailable as error:
@@ -250,11 +253,13 @@ class BackgroundTurns:
         return str(body["id"])
 
     async def send(self, workspace_id: str, user_id: str, conversation_id: str, text: str, *,
-                   answer_mode: str = "agent", background_model: bool = False) -> None:
-        """background_model：这是没人在旁边等的批量活（如 AI 起草），用管理员选的后台任务模型（没选跟对话默认一样）。"""
+                   answer_mode: str = "agent", background_model: bool = False, trigger: str = "user") -> None:
+        """background_model：这是没人在旁边等的批量活（如 AI 起草），用管理员选的后台任务模型（没选跟对话默认一样）。
+        trigger：系统替本人发起的复盘这类传 learning（额度判定据此区分），默认算本人发起。"""
         await self._call("POST", f"/{conversation_id}/messages", workspace_id,
                          json={"user_id": user_id, "text": text, "answer_mode": answer_mode,
-                               **({"background_model": True} if background_model else {})})
+                               **({"background_model": True} if background_model else {}),
+                               **({"trigger": trigger} if trigger != "user" else {})})
 
     async def state(self, workspace_id: str, user_id: str, conversation_id: str) -> TurnState:
         body = await self._call("GET", f"/{conversation_id}", workspace_id, params={"user_id": user_id})

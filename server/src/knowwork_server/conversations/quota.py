@@ -11,14 +11,16 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Literal
 
-Trigger = Literal["user", "schedule", "goal"]
+# learning：系统替本人在后台发起的复盘这类对话（不是他亲自发的）。用量记账时标成只算空间（models/recorder.py 的
+# space_tokens），要不要拦由配额扩展定
+Trigger = Literal["user", "schedule", "goal", "learning"]
 Scope = Literal["personal", "workspace"]
 
 
 @dataclass(frozen=True)
 class TurnStart:
-    """要开始的这一轮：在哪个空间、算谁的、哪段对话，用户发的、定时任务到点，还是长任务目标自动接着做的下一轮。user_id 是对话所属账号，渠道里没认出人时
-    是渠道账号（扩展要分真人可以查 profiles 的 kind）。"""
+    """要开始的这一轮：在哪个空间、算谁的、哪段对话，用户发的、定时任务到点、长任务目标自动接着做的下一轮，还是系统替他在
+    后台复盘（learning）。user_id 是对话所属账号，渠道里没认出人时是渠道账号（扩展要分真人可以查 profiles 的 kind）。"""
 
     workspace_id: str
     user_id: str

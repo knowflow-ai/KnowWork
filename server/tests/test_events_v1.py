@@ -666,6 +666,17 @@ def test_queued_messages_canceled_with_the_turn_are_reported_as_discarded():
     assert [e["item_id"] for e in events] == ["s1"], "插话（下一步收件箱）被一起取消也一样"
 
 
+def test_editing_a_queued_message_is_not_reported_as_discarded():
+    """排队栏里改原话：官方 inbox.replace 是同一个位置删一条、插回同一个编号，这次 splice 也带 outcome: canceled。
+    插回来的编号不算丢弃（同官方收件箱投影 dsh-agent-loop 的 inbox.ts：取消集合里去掉同一次插回的），否则前端把原话
+    放回输入框、提示「停止时没发出去」。"""
+    state, _ = one(S0, "session/event", session("turn/start", {"turn": 1}))
+    state, _ = one(state, "session/event", _spliced("next-turn", 0, ["m1"]))
+    state, events = one(state, "session/event", _spliced("next-turn", 0, ["m1"], removed=1, outcome="canceled"))
+    assert [e for e in events if e["type"] == "item.failed"] == []
+    assert state.queued_turn == ("m1",)
+
+
 def test_queue_snapshots_list_what_users_queued_for_the_next_turn():
     """排队栏（照官方 QueueDock）：下一轮里用户发的消息每次变化推一条整列快照，带原话（第一块文字，后面跟的附件、@ 说明
     不算）；编辑是同一个编号换内容；开轮领走后列表变空；不是用户发的（例如自动续跑）不列；没变就不推。"""

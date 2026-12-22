@@ -252,6 +252,8 @@
   justify-content: center;
   width: 36px;
   height: 36px;
+  /* 扩展的状态小圆点叠在右上角 */
+  position: relative;
   border: none;
   border-radius: var(--dsw-radius-md);
   background: transparent;

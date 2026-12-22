@@ -70,6 +70,8 @@ export interface OAuthSettings {
   readonly suggestedScope: string;
   /** 回调地址：对方不支持自动注册时，管理员要填到对方的应用里 */
   readonly redirectUri: string;
+  /** 对方的授权服务器走 http（只有内网 IP 放行）：授权码与令牌明文传输，要提示 */
+  readonly cleartext: boolean;
 }
 
 export interface OAuthInput {
@@ -169,6 +171,7 @@ function parseOAuth(value: unknown): OAuthSettings | null {
     scope: str(value.scope) ?? '',
     suggestedScope: str(value.suggestedScope) ?? '',
     redirectUri: str(value.redirectUri) ?? '',
+    cleartext: bool(value.cleartext),
   };
 }
 
@@ -274,6 +277,8 @@ export interface Probe {
   readonly dynamicRegistration: boolean;
   readonly scope: string;
   readonly redirectUri: string;
+  /** 同 OAuthSettings.cleartext */
+  readonly cleartext: boolean;
 }
 
 export interface ToolSettings {
@@ -326,6 +331,7 @@ export function mcpAdminApi(base: (path?: string) => string) {
         dynamicRegistration: bool(record.dynamicRegistration),
         scope: str(record.scope) ?? '',
         redirectUri: str(record.redirectUri) ?? '',
+        cleartext: bool(record.cleartext),
       };
     },
 

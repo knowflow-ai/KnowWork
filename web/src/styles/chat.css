@@ -20,6 +20,8 @@
   display: flex;
   flex-direction: column;
   height: 100%;
+  /* 顶上扩展那一条按这一栏的宽度让出右上角按钮的位置（下面的 kw-chat-top） */
+  container: kw-chat / inline-size;
 }
 
 /* 对话栏右上角的按钮（文件面板），浮在消息上面 */
@@ -43,6 +45,27 @@
 .kw-chat-scroll {
   flex: 1;
   overflow-y: auto;
+}
+
+/* 扩展放在对话顶上的一条（插槽 chat.top，例如运行条）：和消息列同宽居中；没有内容时不占地方 */
+.kw-chat-top {
+  flex: none;
+  width: 100%;
+  max-width: var(--kw-chat-max-width);
+  margin: 0 auto;
+  padding: 8px 16px 0;
+  box-sizing: border-box;
+}
+
+.kw-chat-top:empty {
+  display: none;
+}
+
+/* 栏不够宽时消息列会伸到右上角按钮底下：顶上那一条右边让出按钮的宽度（窄面板里按钮单独占一行，不用让） */
+@container kw-chat (width < 920px) {
+  .kw-chat:not(.kw-chat-compact) > .kw-chat-tools ~ .kw-chat-top {
+    padding-right: 96px;
+  }
 }
 
 /* 挂了范围的对话（扩展给它定了名字与回答方式）顶部那行名字，扩展没画自己的顶部时用：和消息列同宽居中 */
@@ -351,6 +374,11 @@
 
 :where(.kw-markdown) :where(ul, ol) ul {
   list-style-type: circle;
+}
+
+/* 同理：Tailwind 基础样式把 svg 都设成了块级，官方链接前的小图标会独占一行，这里改回行内（官方样式按行内对齐的） */
+:where(.kw-markdown) a > svg {
+  display: inline;
 }
 
 /* 引用上标：官方把 [n] 画成链接（kw-cite:n），去掉链接前的小图标，画成灰色小数字；点开出处气泡（Citation.tsx） */

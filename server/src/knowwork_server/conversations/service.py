@@ -94,7 +94,7 @@ class DeviceTurn:
 log = logging.getLogger(__name__)
 
 RESUME_RETRY_DELAYS = (0.1, 0.3, 1.0)
-# （工作空间，用户，是否本机对话）→ 这个人在这种对话里生效的插件：插件安装编号 →（显示的名字，工具名）。
+# （工作空间，用户，是否本机对话）→ 这个人在这种对话里生效的插件：插件编号（预置插件是键）→（显示的名字，工具名）。
 # 由 app.py 按插件模块装配（会话层不直接引用插件模块），@ 插件时用
 PluginMentionsOf = Callable[[str, str, bool], Awaitable[Mapping[str, tuple[str, tuple[str, ...]]]]]
 CATALOG_TIMEOUT = 3.0  # 知识库目录最多等这么久（KnowFlow 要远程列库），超了这轮就不带，宿主沿用上一轮的
@@ -179,8 +179,12 @@ class ConversationService:
                  scopes: ConversationScopes | None = None,
                  quota: QuotaPolicies | None = None,
                  models: TurnModels | None = None,
+                 device_plugin_denials: Mapping[str, SessionPolicy] | None = None,
                  resume_retry_delays: tuple[float, ...] = RESUME_RETRY_DELAYS) -> None:
         self._kernel = kernel
+        # 预置插件键 → 它给模型的工具（plugins/catalog.py）：本机宿主的预设按各空间生效键的并集装，这段对话所在空间没开的
+        # 插件在本机会话的合同里禁掉这些工具（方案 tech-design-preset-plugins 4.3）
+        self._device_plugin_denials = dict(device_plugin_denials or {})
         self._sessionmaker = sessionmaker
         # 侧栏会话状态与已读（states.py）
         self.states = ConversationStates(sessionmaker)
@@ -239,7 +243,8 @@ class ConversationService:
                            uploads=tuple(UploadRef(name=item.name, digest=item.digest)
                                          for item in (profile.uploads if profile is not None else ())),
                            preset=conversation.preset or None,
-                           skills_version=profile.skills_version if profile is not None else None)
+                           skills_version=profile.skills_version if profile is not None else None,
+                           plugin_settings=profile.plugin_settings if profile is not None else {})
 
     def _opened(self, conversation: Conversation) -> None:
         for credentials in (self._tool_credentials, self._skill_credentials):
@@ -390,12 +395,13 @@ class ConversationService:
 
     async def send(self, conversation: Conversation, turn: TurnInput,
                    selection: TurnSelection = NO_SELECTION, attachment_ids: tuple[str, ...] = (), *,
-                   visitor: str | None = None) -> str:
+                   visitor: str | None = None, trigger: Trigger = "user") -> str:
         """发一轮：准备（和设备上执行的对话共用，见 prepare_on_device）再送给我们的宿主。
-        visitor：网页嵌入公开访问的访客，附件只认他自己暂存的（访客共用渠道账号）。"""
+        visitor：网页嵌入公开访问的访客，附件只认他自己暂存的（访客共用渠道账号）。
+        trigger：这一轮是谁发起的，交给额度判定（后台对话里系统替本人复盘的是 learning）。"""
         self._host(conversation)  # 设备上执行的对话在这里就拒绝，后面的步骤都在宿主上
         # 额度最先判：认领附件会把附件挂进这段对话、放进沙箱，额度用完被拦的一轮不该先占掉附件
-        await self._within_quota(conversation)
+        await self._within_quota(conversation, trigger=trigger)
         turn = await self._checked(conversation, turn,
                                    await self._attached(conversation, attachment_ids, visitor, turn.model))
         async with self._lock(conversation.id):
@@ -449,11 +455,22 @@ class ConversationService:
     async def _device_spec(self, conversation: Conversation, profile: RuntimeProfile | None) -> SessionSpec:
         """设备上的开会话合同：令牌不在里面（设备按对话自己换，业务服务签的令牌只给我们的宿主用）。resume 同云端恢复打开的
         规矩：业务服务已经收到过回合的，设备上找不到会话记录时报错，不悄悄新开、丢掉前面的上下文。"""
-        return SessionSpec(session_id=conversation.id, policy=self.policy_for(profile),
+        return SessionSpec(session_id=conversation.id, policy=self._device_policy(profile),
                            resume=await self._has_turns(conversation.id),
                            owner=SessionOwner(workspace_id=conversation.workspace_id, user_id=conversation.user_id),
                            preset=conversation.preset or None,
-                           skills_version=profile.skills_version if profile is not None else None)
+                           skills_version=profile.skills_version if profile is not None else None,
+                           plugin_settings=profile.plugin_settings if profile is not None else {})
+
+    def _device_policy(self, profile: RuntimeProfile | None) -> SessionPolicy:
+        """本机会话的策略：在运行配置的基础上，收掉这段对话所在空间没开的预置插件的工具和 / 命令。本机宿主的预设按各空间生效键的并集装
+        （桌面端同步），所以别的空间开了、这个空间没开的插件在本机预设里也有，靠这里收掉（方案 tech-design-preset-plugins 4.3）。"""
+        policy = self.policy_for(profile)
+        enabled = set(profile.plugins) if profile is not None else set()
+        off = [denial for key, denial in self._device_plugin_denials.items() if key not in enabled]
+        return policy.model_copy(update={
+            "deny": tuple(sorted({*policy.deny, *(tool for denial in off for tool in denial.deny)})),
+            "deny_commands": tuple(sorted({*policy.deny_commands, *(c for denial in off for c in denial.deny_commands)}))})
 
     async def _rebind(self, conversation: Conversation, profile: RuntimeProfile | None) -> None:
         """配置版本和绑定的不同才改绑定（设备上的对话没有宿主会话要重开：开会话的合同每轮随这一轮交回，设备按它对齐）。"""
@@ -465,9 +482,15 @@ class ConversationService:
 
     async def _within_quota(self, conversation: Conversation, *, trigger: Trigger = "user") -> None:
         """开始一轮之前问扩展登记的额度判定（conversations/quota.py），超了抛 QuotaExceeded。放在一切有副作用的准备之前
-        （认领附件、@ 的绑定、开宿主会话），被拦的一轮什么都不留下；用完了后面的也不用算。没登记判定时什么都不调。"""
+        （认领附件、@ 的绑定、开宿主会话），被拦的一轮什么都不留下；用完了后面的也不用算。没登记判定时什么都不调。
+        能开始的话，顺带记下这一轮的用量算本人的还是只算空间（Conversation.space_usage），和上一轮一样就不写。"""
         await self._quota.before_turn(TurnStart(workspace_id=conversation.workspace_id, user_id=conversation.user_id,
                                                 conversation_id=conversation.id, trigger=trigger))
+        space_usage = trigger == "learning"
+        if conversation.space_usage != space_usage:
+            async with self._sessionmaker() as session, session.begin():
+                await session.execute(update(Conversation).where(Conversation.id == conversation.id)
+                                      .values(space_usage=space_usage))
 
     async def _attached(self, conversation: Conversation, ids: tuple[str, ...], visitor: str | None,
                         model: str | None) -> tuple[TurnAttachment, ...]:

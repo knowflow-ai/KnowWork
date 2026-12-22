@@ -128,7 +128,9 @@ def test_sandbox_image_is_build_only_behind_a_profile():
                    "libreoffice-writer-nogui", "libreoffice-calc-nogui", "libreoffice-impress-nogui", "poppler-utils",
                    "pandoc", "/opt/knowwork/office",
                    # 库按锁文件装（deploy/docker/sandbox/），间接依赖不漂移
-                   "--require-hashes --only-binary :all: -r /tmp/sandbox-python/requirements.txt", "npm ci --prefix /opt/knowwork/node"):
+                   "--require-hashes --only-binary :all: -r /tmp/sandbox-python/requirements.txt", "npm ci --prefix /opt/knowwork/node",
+                   # 任何位置的脚本不靠 NODE_PATH 也找得到 docx（模型改了 NODE_PATH、用 import 写法都不影响）
+                   "ln -s /opt/knowwork/node/node_modules /node_modules"):
         assert needle in dockerfile, needle
     locked = REPO / "deploy" / "docker" / "sandbox"
     python = (locked / "python" / "requirements.txt").read_text()

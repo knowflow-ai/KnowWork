@@ -9,7 +9,7 @@
  */
 
 import { createUserMessage } from '@deepseek-ai/dsh-llm'
-import { pluginKeysOf } from './plugin-catalog.mjs'
+import { pluginKeysOf, pluginSettingsOf } from './plugin-catalog.mjs'
 import { attachmentBlocks, attachmentsOf } from './attachment-handles.mjs'
 import { catalogOf } from './knowledge-catalog.mjs'
 import { mentionBlocks, mentionsOf } from './mentions.mjs'
@@ -47,21 +47,28 @@ function objectOf(raw, field) {
   return raw
 }
 
+/** 策略里的一串名字：不带就不写这一项 */
+function namesOf(raw, field) {
+  const names = raw[field]
+  if (names === undefined) return {}
+  if (!Array.isArray(names) || names.some(n => typeof n !== 'string')) {
+    throw new HostError(400, 'invalid_request', `policy.${field} 必须是字符串数组`)
+  }
+  return { [field]: [...names] }
+}
+
 function policyOf(raw) {
   if (raw === undefined) return {}
   objectOf(raw, 'policy')
-  const deny = raw.deny
-  if (deny !== undefined && (!Array.isArray(deny) || deny.some(n => typeof n !== 'string'))) {
-    throw new HostError(400, 'invalid_request', 'policy.deny 必须是字符串数组')
-  }
-  if (raw.gate === undefined) return deny === undefined ? {} : { deny: [...deny] }
+  const denied = { ...namesOf(raw, 'deny'), ...namesOf(raw, 'denyCommands') }
+  if (raw.gate === undefined) return denied
   const { requiredTool, maxNudges } = raw.gate ?? {}
   if (requiredTool !== undefined) requireString(requiredTool, 'policy.gate.requiredTool')
   if (maxNudges !== undefined && !(Number.isInteger(maxNudges) && maxNudges >= 0 && maxNudges <= 5)) {
     throw new HostError(400, 'invalid_request', 'policy.gate.maxNudges 必须是 0 到 5 的整数')
   }
   const gate = { ...(requiredTool === undefined ? {} : { requiredTool }), ...(maxNudges === undefined ? {} : { maxNudges }) }
-  return { ...(deny === undefined ? {} : { deny: [...deny] }), gate }
+  return { ...denied, gate }
 }
 
 /** 回调业务服务的短期令牌（工具桥受众 tools、技能提供方受众 skills）。宿主只转交，不解读。 */
@@ -94,7 +101,7 @@ function ownerOf(raw) {
  * 开会话的合同 → 校验过的样子。恢复会话必须重新给出策略：宿主不保存策略，每次打开都以业务服务此刻的为准。
  * @returns {{ sessionId: string, resume: boolean, policy: object, toolAccess?: { token: string },
  *   skillAccess?: { token: string }, owner?: { workspaceId: string, userId: string }, plugins: string[],
- *   preset?: string, skillsVersion?: string }}
+ *   preset?: string, skillsVersion?: string, pluginSettings: Readonly<Record<string, object>> }}
  */
 export function sessionContractOf(body) {
   objectOf(body, '开会话的合同')
@@ -114,6 +121,16 @@ export function sessionContractOf(body) {
     ...body.preset === undefined ? {} : { preset: presetOf(body.preset) },
     uploads: uploadsOf(body.uploads),
     ...body.skillsVersion === undefined ? {} : { skillsVersion: skillsVersionOf(body.skillsVersion) },
+    pluginSettings: settingsOf(body.pluginSettings),
+  }
+}
+
+/** 生效的预置插件按空间的设置（server 的 kernel.v1 SessionSpec.plugin_settings）；两端都认，不带就是没有 */
+function settingsOf(raw) {
+  try {
+    return pluginSettingsOf(raw)
+  } catch (error) {
+    throw new HostError(400, 'invalid_request', error.message)
   }
 }
 
@@ -172,6 +189,7 @@ export function provision(contract) {
   state.toolAccess = contract.toolAccess
   state.skillAccess = contract.skillAccess
   state.skillsVersion = contract.skillsVersion
+  state.pluginSettings = contract.pluginSettings
   state.owner = contract.owner
   return state
 }

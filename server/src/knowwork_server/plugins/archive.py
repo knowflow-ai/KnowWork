@@ -31,19 +31,21 @@ import json
 import posixpath
 import re
 import tarfile
+import zlib
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 import yaml
 
 from .data_tables import TablesInvalid, parse_tables
+from .placement import foreign_modules
 from .ui_manifest import ManifestInvalid, UiManifest, read_ui_manifest
 
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 MAX_UNPACKED_BYTES = 400 * 1024 * 1024
 MAX_ENTRIES = 30_000
 MAX_MANIFEST_BYTES = 256 * 1024
-MAX_SCANNED_FILE_BYTES = 2 * 1024 * 1024
+MAX_SCANNED_FILE_BYTES = 8 * 1024 * 1024  # 打成一个文件的客户端代码有到 5MB 的
 MAX_SCANNED_TOTAL_BYTES = 32 * 1024 * 1024
 MAX_DESCRIPTION_CHARS = 500
 MAX_TITLE_CHARS = 80
@@ -58,14 +60,25 @@ _DOC = re.compile(r"^(?:locale/[A-Za-z0-9-]+\.json|.+\.(?:md|markdown|ya?ml)|REA
 _DETAIL_PATH = re.compile(r"^[^\\:]+\.(?:md|markdown)$")
 
 # npm 包名：可带 @scope/，小写字母、数字、点、下划线、连字符
-_NAME = re.compile(r"^(?:@[a-z0-9][a-z0-9._-]{0,48}/)?[a-z0-9][a-z0-9._-]{0,63}$")
-_VERSION = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]{0,40}$")
+NAME_PATTERN = re.compile(r"^(?:@[a-z0-9][a-z0-9._-]{0,48}/)?[a-z0-9][a-z0-9._-]{0,63}$")
+VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]{0,40}$")
 _CODE_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
 
+OFFICIAL_PAGE = "official-page"
+# 官方客户端里有自己一页的插件：侧栏登记一个入口、主区登记同名的一页，两个插槽名写在同一个文件里（压缩过的
+# 代码用反引号写字符串，三种引号都认）。注释里碰巧都提到的会认错，只是多一个入口，打开后页面照实说没有
+_PAGE_SEATS = (re.compile(r"""['"`]sidebar\.panellist['"`]"""), re.compile(r"""['"`]main['"`]"""))
+OFFICIAL_CONFIG = "official-config"
+# 官方客户端里有配置页的插件：往官方插件管理页的配置插槽，或官方设置里登记了自己的（桌面端单页模式能单独打开）
+_CONFIG_SEAT = re.compile(r"""['"`](?:plugins\.(?:bundle|row)\.config|settings\.section)['"`]""")
+
 # 能力 → 命中的写法。键的顺序就是界面上的顺序
-_CAPABILITIES: tuple[tuple[str, re.Pattern[str]], ...] = (
+_CAPABILITIES: tuple[tuple[str, re.Pattern[str] | None], ...] = (
     ("fs", re.compile(r"""['"](?:node:)?fs(?:/promises)?['"]""")),
-    ("process", re.compile(r"""['"](?:node:)?(?:child_process|worker_threads|cluster)['"]""")),
+    ("fs-write", None),  # 导入了 fs 又用到写的方法，见 _writes_files
+    ("process", re.compile(r"""['"](?:node:)?(?:child_process|cluster)['"]""")),
+    ("threads", re.compile(r"""['"](?:node:)?worker_threads['"]""")),
+    ("all-sessions", None),  # 能读到宿主上全部会话，见 _ALL_SESSIONS
     ("network", re.compile(r"""['"](?:node:)?(?:https?|http2|net|dgram|tls|dns)['"]|\bfetch\s*\(|\bWebSocket\b"""
                            r"""|['"](?:undici|axios|node-fetch|got|ws)['"]""")),
     ("env", re.compile(r"\bprocess\.env\b")),
@@ -73,8 +86,18 @@ _CAPABILITIES: tuple[tuple[str, re.Pattern[str]], ...] = (
     # 用调它的智能体调这段对话里的工具（知识库、MCP）、派子智能体：权限不超过用的人，列出来给审批的人看
     ("agent-tools", re.compile(r"\.tools\.execute\s*\(")),
     ("subagents", re.compile(r"\bstartActivation\s*\(")),
+    (OFFICIAL_PAGE, None),  # 官方客户端里自己的一页，见 _PAGE_SEATS
+    (OFFICIAL_CONFIG, _CONFIG_SEAT),
 )
 CAPABILITY_KEYS = tuple(key for key, _ in _CAPABILITIES)
+# 读宿主上全部会话的写法：DSH 官方专管全部会话的服务（查询、持久化、会话控制、跨会话引用），或把会话、智能体整个列出来。
+# 桌面端的宿主只有一个人的会话；共享宿主上是所有人的，官方服务不分是谁的。按编号取自己这段会话（sessions.get）不算
+_ALL_SESSIONS = re.compile(r"\b(?:sessionQuery|sessionPersistence|sessionController|sessionReferenceResolver"
+                           r"|listSessions|searchSessions)\b|\b(?:sessions|agents)(?:\?\.|\.)list\s*\(")
+_FS_IMPORT = next(pattern for key, pattern in _CAPABILITIES if key == "fs")
+# 只认 Node 才有这么叫的写法，不认 rm、cp、rename 这类太短的；经官方 ctx.fs 写的落在会话的执行环境里，不算
+_FS_WRITE = re.compile(r"(?<!ctx\.fs\.)\b(?:writeFile|appendFile|mkdir|mkdtemp|unlink|copyFile|rmdir)(?:Sync)?\b"
+                       r"|\b(?:createWriteStream|rmSync|renameSync|cpSync)\b")
 # 代码里导入的官方包：import … from '@deepseek-ai/x'、import('@deepseek-ai/x/y')、require('@deepseek-ai/x')
 _OFFICIAL_IMPORT = re.compile(r"""(?:from\s*|import\s*\(?\s*|require\s*\(\s*)['"](@deepseek-ai/[a-z0-9][a-z0-9._-]*)""")
 _BUNDLED_OFFICIAL = re.compile(r"^node_modules/(@deepseek-ai/[a-z0-9][a-z0-9._-]*)/")
@@ -114,7 +137,7 @@ class InspectedArchive:
     ui_manifest: UiManifest = field(default_factory=UiManifest)  # 界面清单（ui_manifest.py）
     # 配置补丁里插入新条目以外的操作（停用、改动别的条目、往别的分组里插），按条目编号列；空间插件要进共享宿主，有这些不收
     other_patches: tuple[str, ...] = ()
-    # 配置补丁插入的、不是加载本包代码的模块（包名或包名/子路径以外的，分组展开）；空间插件要进共享宿主，有这些不收
+    # 配置补丁插入的、不是加载本包代码的模块（包名或包名/子路径以外的，分组展开）；空间插件要进共享宿主，有这些不能给云端对话用
     foreign_modules: tuple[str, ...] = ()
     # 清单里声明的数据表（knowwork.data.tables，data_tables.py 规整过的样子：表名 → 声明）
     data_tables: dict = field(default_factory=dict)
@@ -144,9 +167,9 @@ def _manifest(raw: bytes) -> dict:
 
 def _identity(manifest: dict) -> tuple[str, str, str, str]:
     name, version = manifest.get("name"), manifest.get("version")
-    if not isinstance(name, str) or not _NAME.fullmatch(name):
+    if not isinstance(name, str) or not NAME_PATTERN.fullmatch(name):
         raise ArchiveInvalid("invalid_name", "package.json 里的 name 不是合法的包名")
-    if not isinstance(version, str) or not _VERSION.fullmatch(version):
+    if not isinstance(version, str) or not VERSION_PATTERN.fullmatch(version):
         raise ArchiveInvalid("invalid_version", "package.json 里的 version 要写成 1.2.3 这样的版本号")
     dsh = manifest.get("dsh")
     bundle = dsh.get("bundle") if isinstance(dsh, dict) else None
@@ -174,6 +197,7 @@ def _inspect(data: bytes) -> InspectedArchive:
     sizes: dict[str, int] = {}  # 包里每个文件的大小（界面清单核对界面文件用）
     manifest: dict | None = None
     found: set[str] = set()
+    reads_all: set[str] = set()  # 有读全部会话的写法的文件
     imported: set[str] = set()
     bundled: set[str] = set()
     docs: dict[str, str] = {}
@@ -210,7 +234,14 @@ def _inspect(data: bytes) -> InspectedArchive:
             elif _scannable(inner, member.size) and scanned + member.size <= MAX_SCANNED_TOTAL_BYTES:
                 scanned += member.size
                 text = _read(archive, member).decode("utf-8", errors="ignore")
-                found.update(key for key, pattern in _CAPABILITIES if key not in found and pattern.search(text))
+                found.update(key for key, pattern in _CAPABILITIES
+                             if pattern is not None and key not in found and pattern.search(text))
+                if _FS_IMPORT.search(text) and _FS_WRITE.search(text):
+                    found.add("fs-write")
+                if _ALL_SESSIONS.search(text):
+                    reads_all.add(inner)
+                if all(seat.search(text) for seat in _PAGE_SEATS):
+                    found.add(OFFICIAL_PAGE)
                 imported.update(_OFFICIAL_IMPORT.findall(text))
                 _refuse_ui_imports(inner, text)
     if manifest is None:
@@ -230,6 +261,8 @@ def _inspect(data: bytes) -> InspectedArchive:
     _require_rows(docs.get(patch), name, bool(ui_manifest.tools or ui_manifest.ui))
     data_tables = _data_tables(manifest)
     title, description = _presentation(docs, name, description)
+    if reads_all - _client_only(manifest):
+        found.add("all-sessions")
     return InspectedArchive(name=name, version=version, description=description,
                             digest=hashlib.sha256(data).hexdigest(), size=len(data),
                             capabilities=_capabilities(found, ui_manifest),
@@ -243,6 +276,8 @@ def _inspect(data: bytes) -> InspectedArchive:
 def _capabilities(found: set[str], ui_manifest: UiManifest) -> tuple[str, ...]:
     """宿主代码里扫出来的，加上界面声明了要连外部地址（「界面联网」）。"""
     reaches = any(item.connect_domains or item.resource_domains for item in ui_manifest.ui)
+    if not ui_manifest.official_client:  # 没声明官方客户端界面的，代码里碰巧有这两个词
+        found = found - {OFFICIAL_PAGE, OFFICIAL_CONFIG}
     return tuple(key for key in CAPABILITY_KEYS if key in found) + (("ui-network",) if reaches else ())
 
 
@@ -262,6 +297,21 @@ def _refuse_ui_imports(inner: str, text: str) -> None:
         if target == "ui" or target.startswith("ui/"):
             raise ArchiveInvalid("host_imports_ui", f"宿主代码 {inner} 引用了 ui/ 下的 {spec}：ui/ 下只放界面的文件，"
                                  "宿主代码要用的放到别的目录")
+
+
+def _client_only(manifest: dict) -> set[str]:
+    """官方客户端界面的入口文件（exports 的 ./client）：只在浏览器里跑，不进共享宿主；它同时是宿主入口的不算。"""
+    exports = manifest.get("exports")
+    if not isinstance(exports, dict):
+        return set()
+
+    def files(entry: object) -> set[str]:
+        if isinstance(entry, str):
+            return {entry.removeprefix("./")}
+        return set().union(*(files(item) for item in entry.values())) if isinstance(entry, dict) else set()
+
+    host = files({key: value for key, value in exports.items() if key != "./client"}) | files(manifest.get("main"))
+    return files(exports.get("./client")) - host
 
 
 def _scannable(inner: str, size: int) -> bool:
@@ -415,10 +465,8 @@ def _require_rows(patch: str | None, name: str, has_code: bool) -> None:
 def _foreign_modules(patch: str | None, name: str) -> tuple[str, ...]:
     """补丁插入的别的模块（照官方 Creator 的打包规则，插入的只能是本包或本包导出的）：去重，按出现的先后。"""
     operations = _operations(patch) if patch else None
-    modules = (module for operation in operations or () if isinstance(operation, dict)
-               for _row, module in _rows(operation.get("insert"))
-               if module != name and not module.startswith(f"{name}/"))
-    return tuple(dict.fromkeys(modules))[:MAX_COMPONENTS]
+    return foreign_modules(name, (module for operation in operations or () if isinstance(operation, dict)
+                                  for _row, module in _rows(operation.get("insert"))))[:MAX_COMPONENTS]
 
 
 def _components(patch: str | None, name: str, title: str, description: str) -> tuple[Component, ...]:
@@ -447,3 +495,71 @@ def read_files(data: bytes, limit: Callable[[str], int | None]) -> dict[str, byt
                 found[path] = _read(archive, member)
     return found
 
+
+@dataclass(frozen=True)
+class Survey:
+    """补齐依赖前后要看的几样（npm_fetch.py）。"""
+
+    names: frozenset[str]  # 全部普通文件相对包根的路径
+    manifest: bytes | None  # 包自己的 package.json
+    imports: frozenset[str]  # 插件自己的代码导入的官方包（同上传检查的看法：不看它带的依赖和 ui/）
+    platform_only: frozenset[str]  # 带着的依赖里声明了只能装在某些系统、处理器上的
+
+
+# 员工电脑和服务器可能是的：带着的依赖要每一种都能用
+_SYSTEMS, _PROCESSORS = ("darwin", "linux", "win32"), ("x64", "arm64")
+
+
+def survey(data: bytes) -> Survey:
+    """一趟看完。包是从外面取来的，上限同上传检查：边解压边数，超了就停。同步、吃 CPU：调用方放到线程里跑。"""
+    names: set[str] = set()
+    imports: set[str] = set()
+    platform_only: set[str] = set()
+    manifest: bytes | None = None
+    entries = unpacked = scanned = 0
+    try:
+        with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as archive:
+            for member in archive:
+                entries += 1
+                unpacked += member.size
+                if entries > MAX_ENTRIES:
+                    raise ArchiveInvalid("too_many_files", f"压缩包里的条目超过 {MAX_ENTRIES} 个")
+                if unpacked > MAX_UNPACKED_BYTES:
+                    raise ArchiveInvalid("unpacked_too_large", f"解开后超过 {MAX_UNPACKED_BYTES // (1024 * 1024)}MB 上限")
+                if not member.isfile():
+                    continue
+                inner = member.name.partition("/")[2]
+                names.add(inner)
+                dependency = _DEPENDENCY_MANIFEST.search(inner)
+                if inner == "package.json" and member.size <= MAX_MANIFEST_BYTES:
+                    manifest = _read(archive, member)
+                elif dependency and member.size <= MAX_MANIFEST_BYTES:
+                    if _platform_only(_read(archive, member)):
+                        platform_only.add(dependency.group(1))
+                elif _scannable(inner, member.size) and scanned + member.size <= MAX_SCANNED_TOTAL_BYTES:
+                    scanned += member.size
+                    imports.update(_OFFICIAL_IMPORT.findall(_read(archive, member).decode("utf-8", errors="ignore")))
+    except (tarfile.TarError, EOFError, OSError, zlib.error) as error:
+        raise ArchiveInvalid("invalid_archive", "取回来的不是完整的 .tgz 压缩包") from error
+    return Survey(frozenset(names), manifest, frozenset(imports), frozenset(platform_only))
+
+
+_DEPENDENCY_MANIFEST = re.compile(r"(?:^|/)node_modules/((?:@[^/]+/)?[^/]+)/package\.json$")
+
+
+def _platform_only(raw: bytes) -> bool:
+    """package.json 的 os、cpu 有没有把哪种系统、处理器排除在外（写法同 npm：列出来的才行，带 ! 的不行）。"""
+    try:
+        manifest = json.loads(raw)
+    except ValueError:
+        return False
+    return isinstance(manifest, dict) and (_excludes(manifest.get("os"), _SYSTEMS)
+                                           or _excludes(manifest.get("cpu"), _PROCESSORS))
+
+
+def _excludes(declared: object, needed: tuple[str, ...]) -> bool:
+    listed = [declared] if isinstance(declared, str) else declared
+    if not isinstance(listed, list) or not listed or listed == ["any"]:
+        return False
+    allowed = {item for item in listed if isinstance(item, str) and not item.startswith("!")}
+    return any(f"!{one}" in listed or (allowed and one not in allowed) for one in needed)

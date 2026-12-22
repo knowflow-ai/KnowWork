@@ -5,7 +5,7 @@
  */
 import { Bolt, Terminal } from '@openai/apps-sdk-ui/components/Icon';
 import { Link } from 'react-router';
-import { MY_PLUGINS } from '../../admin/plugins/PluginsPage';
+import { MY_PLUGINS } from '../../admin/plugins/queries';
 import { cx } from '../../../ui/cx';
 import { pointerMoved, useScrollIntoView } from './scrollActive';
 import type { MouseEvent } from 'react';

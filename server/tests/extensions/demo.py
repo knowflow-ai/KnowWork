@@ -1,4 +1,4 @@
-"""测试用的扩展与授权校验器：一个公开路由、一个内部端口路由、一种后台任务、一条自己的迁移分支。"""
+"""测试用的扩展与授权校验器：一个公开路由、一个 MCP 端点、一个内部端口路由、一种后台任务、一条自己的迁移分支。"""
 
 from pathlib import Path
 
@@ -6,6 +6,7 @@ from fastapi import APIRouter
 
 from knowwork_server.extensions import LicenseState
 from knowwork_server.jobs import JobKind
+from knowwork_server.mcp_endpoints import McpEndpoint, McpTool
 
 PING_KIND = JobKind("demo.ping")
 
@@ -30,6 +31,12 @@ class Demo:
         async def ping():
             return {"pong": True}
 
+        async def whoami(actor, arguments):
+            return {"user": actor.user_id, "workspace": actor.workspace_id}
+
+        # 挂在 /api/v1/mcp/<扩展名>：装配失败的扩展（broken-inside）登记过也要一起去掉
+        ctx.mcp.register(McpEndpoint(name=self.name, scope="demo:read", title="演示", instructions="只有 whoami",
+                                     tools=(McpTool("whoami", "我是谁", {"type": "object"}, whoami),)))
         return [router]
 
     def setup_internal(self, ctx):

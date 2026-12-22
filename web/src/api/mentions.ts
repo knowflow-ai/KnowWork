@@ -4,7 +4,7 @@
  * 七种：知识库、目录（发送时展开成目录下的知识库）、文件、标签（都带所在知识库）、MCP 服务、技能、插件；
  * 另外是扩展登记的类型（例如数据源，type 是 extension，kind 是它的类型），选了的效果由扩展做，发消息时服务端核对权限。
  * 限定检索只认 id，名字只用来显示和告诉模型。@ 的 MCP 服务、插件只是「这一轮优先用它的工具」，不代表授权（插件的名字与
- * 工具名发消息时服务端按插件记录换上）。插件不在这个接口里：输入框按这段对话的插件清单列（plugin-ui/surface.ts、
+ * 工具名发消息时服务端按插件记录换上）。能 @ 的预置插件在这个接口里；上传的插件不在：输入框按这段对话的插件清单列（plugin-ui/surface.ts、
  * plugins/newChatMenu.ts），有界面的 @ 时还打开界面。
  */
 import { request } from './http';
@@ -81,11 +81,20 @@ export interface MentionExtension {
   readonly items: readonly MentionExtensionItem[];
 }
 
+/** 能 @ 的预置插件：id 是它的键，tools 是此刻能用的工具；没有界面（形状同上传的插件，菜单里合成一组） */
+export interface MentionPreset {
+  readonly id: string;
+  readonly title: string;
+  readonly tools: readonly string[];
+  readonly ui: readonly never[];
+}
+
 export interface MentionOptions {
   readonly bases: readonly MentionBase[];
   readonly services: readonly MentionService[];
   readonly skills: readonly MentionSkill[];
   readonly extensions: readonly MentionExtension[];
+  readonly plugins: readonly MentionPreset[];
 }
 
 const base = (path = '') => workspacePath(`/conversations/mention-options${path}`);
@@ -125,6 +134,12 @@ function parseService(value: unknown): MentionService | undefined {
   if (!name) return undefined;
   const status = value.status === 'connected' || value.status === 'invalid' ? value.status : 'ready';
   return { name, title: text(value.title) ?? name, tools: num(value.tools) ?? 0, status };
+}
+
+function parsePreset(value: unknown): MentionPreset | undefined {
+  if (!isRecord(value)) return undefined;
+  const id = text(value.id);
+  return id ? { id, title: text(value.title) ?? id, tools: strings(value.tools), ui: [] } : undefined;
 }
 
 function parseExtensionItem(value: unknown): MentionExtensionItem | undefined {
@@ -168,6 +183,7 @@ export async function getMentionOptions(conversationId?: string): Promise<Mentio
     services: listOf(body.services, parseService),
     skills: listOf(body.skills, parseSkill),
     extensions: listOf(body.extensions, parseExtension),
+    plugins: listOf(body.plugins, parsePreset),
   };
 }
 

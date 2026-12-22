@@ -6,8 +6,10 @@ from importlib.metadata import EntryPoint
 import httpx
 import pytest
 
+from knowwork_server.access.members import DEFAULT_WORKSPACE_ID
 from knowwork_server.app import build_runtime, create_internal_app, create_public_app
 from knowwork_server.config import Settings
+from knowwork_server.db.migrate import upgrade_to_head
 from knowwork_server.extensions import ENTRY_GROUP, discover
 from knowwork_server.ops.worker import build_worker
 from knowwork_server.storage import namespaced_stores
@@ -54,6 +56,7 @@ async def test_unlicensed_extension_has_no_routes():
     runtime = build_runtime(SETTINGS, extensions=discover(found(DEMO)))
     try:
         assert (await get(create_public_app(runtime), "/api/demo/ping")).status_code == 404
+        assert (await get(create_public_app(runtime), "/api/v1/mcp/demo")).status_code == 404
         assert (await get(create_internal_app(runtime), "/internal/demo/ping")).status_code == 404
     finally:
         await runtime.stop()
@@ -86,6 +89,41 @@ async def test_failing_internal_setup_drops_the_whole_extension():
             ("broken-inside", "扩展装配失败，详情见业务服务日志")]
         assert (await get(create_public_app(runtime), "/api/demo/ping")).status_code == 404
         assert (await get(create_internal_app(runtime), "/internal/demo/ping")).status_code == 404
+        assert [s.path for s in runtime.mcp_servers] == ["/api/v1/mcp"], "登记过的 MCP 端点一起去掉"
+    finally:
+        await runtime.stop()
+
+
+async def test_extension_mcp_endpoint_is_served_under_its_name(fresh_url):
+    """扩展登记的 MCP 端点挂在 /api/v1/mcp/<名字>，身份判定同知识检索：要带它的范围、绑定空间、是成员。"""
+    await upgrade_to_head(fresh_url)
+    runtime = build_runtime(Settings(database_url=fresh_url, master_key="m" * 32, host_token="h" * 32),
+                            extensions=discover(found(DEMO, verifier("granting_demo"))))
+    try:
+        assert await runtime.access.reload()
+        owner = await runtime.identity.users.create_user(email="o@example.com", name="所有者", password="p" * 12)
+        await runtime.access.ensure_default_workspace(owner.id)
+        assert [s.path for s in runtime.mcp_servers] == ["/api/v1/mcp", "/api/v1/mcp/demo"]
+        for server in runtime.mcp_servers:
+            await server.start()
+        app = create_public_app(runtime)
+
+        async def whoami(*scopes, workspace_id=DEFAULT_WORKSPACE_ID):
+            headers = {"accept": "application/json, text/event-stream"}
+            if scopes:
+                issued = await runtime.identity.api_keys.create(user_id=owner.id, name="t", scopes=list(scopes),
+                                                                workspace_id=workspace_id)
+                headers["authorization"] = f"Bearer {issued.plaintext}"
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kw") as http:
+                return await http.post("/api/v1/mcp/demo", headers=headers, json={
+                    "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "whoami", "arguments": {}}})
+
+        assert (await whoami()).status_code == 401
+        assert (await whoami("knowledge:read")).status_code == 403, "范围不对"
+        assert (await whoami("demo:read", workspace_id=None)).status_code == 403, "没绑空间"
+        called = await whoami("demo:read")
+        assert called.status_code == 200, called.text
+        assert called.json()["result"]["structuredContent"] == {"user": owner.id, "workspace": DEFAULT_WORKSPACE_ID}
     finally:
         await runtime.stop()
 

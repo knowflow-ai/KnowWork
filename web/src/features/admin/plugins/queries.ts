@@ -3,6 +3,9 @@ import { useQuery } from '@tanstack/react-query';
 import { listWorkspaceUploads, type UploadedPlugin } from '../../../api/plugins';
 import { currentWorkspaceId } from '../../../stores/workspace';
 
+/** 成员自己开关插件的地方：主菜单的插件页 */
+export const MY_PLUGINS = '/plugins';
+
 export const builtinKey = (workspaceId: string) => ['admin', 'plugins', workspaceId] as const;
 export const uploadsKey = (workspaceId: string) => ['admin', 'plugins', workspaceId, 'uploads'] as const;
 export const myBuiltinKey = (workspaceId: string) => ['me', 'plugins', workspaceId] as const;

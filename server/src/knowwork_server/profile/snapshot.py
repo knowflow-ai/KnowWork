@@ -128,9 +128,9 @@ class ProfileKnowledgeSource(_Frozen):
 
 
 HOST_FIELDS = ("schema_version", "workspace_id", "user_id", "role", "member", "tools", "denied_tools", "skills",
-               "plugins", "uploads")
+               "plugins", "uploads", "plugin_settings")
 # 没有时快照里不带的项：加这些字段之前存下的快照版本号不变（版本号是内容的摘要）
-OPTIONAL_EMPTY = ("plugins", "uploads")
+OPTIONAL_EMPTY = ("plugins", "uploads", "plugin_settings")
 
 
 class ProfileUpload(_Frozen):
@@ -161,9 +161,11 @@ class RuntimeProfile(_Frozen):
     plugins: tuple[str, ...] = ()
     # 要在共享宿主里装的空间插件（按包名排好序）：换了版本摘要就变，宿主会话按新合同重开
     uploads: tuple[ProfileUpload, ...] = ()
+    # 生效的预置插件按空间的设置（键 → 设置，plugins/hooks.py 的回调给的），进合同的 pluginSettings；变了宿主会话按新合同重开
+    plugin_settings: dict[str, dict[str, Any]] = Field(default_factory=dict)
 
     def payload(self) -> dict[str, Any]:
-        """没有插件时不带 plugins、uploads 这两项：加这些字段之前存下的快照版本号不变（版本号是内容的摘要）。"""
+        """没有插件时不带 plugins、uploads、plugin_settings 这几项：加这些字段之前存下的快照版本号不变（版本号是内容的摘要）。"""
         payload = self.model_dump(mode="json")
         for key in OPTIONAL_EMPTY:
             if not payload[key]:

@@ -155,9 +155,17 @@ export const UPLOAD_MODES: readonly { readonly value: PluginMode; readonly label
 ];
 
 /** 静态扫描出的能力（只提示）：键 → 给人看的说法 */
+/** 能力里的一项：插件在官方客户端里有自己的一页（桌面端能嵌进来打开，插槽 plugins.page） */
+export const OFFICIAL_PAGE = 'official-page';
+/** 能力里的一项：插件带了自己的配置页（同样在桌面端打开） */
+export const OFFICIAL_CONFIG = 'official-config';
+
 export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
-  fs: '读写文件',
+  fs: '用到文件接口',
+  'fs-write': '写文件',
   process: '执行命令',
+  threads: '开工作线程',
+  'all-sessions': '读全部会话',
   network: '联网',
   env: '读环境变量',
   'llm-stream': '监听模型调用',
@@ -165,6 +173,8 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   subagents: '派子智能体',
   // 界面在清单里声明了能连、能加载资源的外部地址（宿主代码的「联网」是上面那项）
   'ui-network': '界面联网',
+  [OFFICIAL_PAGE]: '有自己的页面',
+  [OFFICIAL_CONFIG]: '有配置页',
 };
 
 export const PLUGIN_ARCHIVE_MAX_BYTES = 100 * 1024 * 1024;
@@ -210,6 +220,16 @@ export interface UploadedPlugin {
   readonly appOnlyTools: readonly string[];
   /** 包里带了官方客户端的界面：我们的页面不显示，工具和技能照常 */
   readonly officialClient: boolean;
+  /** 从哪来：upload 上传的、npm 从 npm 添加的 */
+  readonly source: 'upload' | 'npm';
+  /** 正在从 npm 取这一版（还没有压缩包） */
+  readonly fetching: boolean;
+  /** 待生效的新版本（取包、试装通过了才换上）；没有为 undefined */
+  readonly update?: PluginUpdate;
+  /** 为什么不能给云端对话用；能用时为空 */
+  readonly cloudBlockers: readonly string[];
+  /** 装上以后要知道的（只改官方界面的装上没有效果这类） */
+  readonly notes: readonly string[];
 }
 
 export interface PluginSettings {
@@ -226,6 +246,8 @@ export interface WorkspaceUploads {
   readonly cloudAvailable: boolean;
   /** 部署开没开插件界面联网：没开时界面在清单里声明的地址不生效 */
   readonly uiNetwork: boolean;
+  /** 能不能从 npm 添加（取包在会话沙箱里做，部署没开沙箱就不行） */
+  readonly npmAvailable: boolean;
 }
 
 /** 「我的插件」里上传的一行 */
@@ -312,6 +334,11 @@ function uploadedOf(value: unknown): UploadedPlugin | undefined {
     ui: parseList(value.ui, parsePluginUi),
     appOnlyTools: strings(value.app_only_tools),
     officialClient: bool(value.official_client),
+    source: value.source === 'npm' ? 'npm' : 'upload',
+    fetching: bool(value.fetching),
+    update: updateOf(value.update),
+    cloudBlockers: strings(value.cloud_blockers),
+    notes: strings(value.notes),
   };
 }
 
@@ -365,15 +392,25 @@ export async function listWorkspaceUploads(): Promise<WorkspaceUploads> {
     settings: settingsOf(r.settings),
     cloudAvailable: bool(r.cloud_available),
     uiNetwork: bool(r.ui_network),
+    npmAvailable: bool(r.npm_available),
   };
 }
 
-export async function uploadWorkspacePlugin(archive: Blob, targets: readonly PluginTarget[]): Promise<void> {
-  await request<unknown>(workspacePath(`/plugins/uploads${targetQuery(targets)}`), {
+export async function uploadWorkspacePlugin(
+  archive: Blob,
+  targets: readonly PluginTarget[],
+): Promise<UploadedPlugin | undefined> {
+  const made = await request<unknown>(workspacePath(`/plugins/uploads${targetQuery(targets)}`), {
     method: 'POST',
     raw: archive,
     contentType: 'application/gzip',
   });
+  return uploadedOf(made);
+}
+
+/** 从 npm 添加空间插件：后台取包、补齐依赖，再走和上传一样的检查、试装；空间里已有的是升级 */
+export async function addNpmPlugin(name: string, version: string): Promise<void> {
+  await request<unknown>(workspacePath('/plugins/uploads/npm'), { method: 'POST', body: { name, version } });
 }
 
 const TIER_VALUES: readonly Action[] = ['use', 'edit', 'owner'];

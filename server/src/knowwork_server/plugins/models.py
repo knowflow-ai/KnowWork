@@ -21,7 +21,9 @@ ID = String(64)
 
 MODE_OFF, MODE_ON, MODE_OPTIONAL = "off", "on", "optional"
 MODES = (MODE_OFF, MODE_ON, MODE_OPTIONAL)
-SOURCE_BUILTIN, SOURCE_UPLOAD = "builtin", "upload"
+# 从哪来：预置、管理员或成员上传、管理员从 npm 添加。后两种登记和用法一样（UPLOADED），只是给管理员看的来源不同
+SOURCE_BUILTIN, SOURCE_UPLOAD, SOURCE_NPM = "builtin", "upload", "npm"
+UPLOADED = (SOURCE_UPLOAD, SOURCE_NPM)
 TARGET_CLOUD, TARGET_DEVICE = "cloud", "device"  # 适用于：云端对话、本机对话（桌面端）
 TARGETS = (TARGET_CLOUD, TARGET_DEVICE)
 # 上传的插件：检查中（开了试装时空间插件上传后先试装，plugins/trial_job.py）、可用、没通过（原因在 status_reason）

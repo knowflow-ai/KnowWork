@@ -43,6 +43,13 @@ async def test_every_operation_has_a_chinese_title_and_group(http):
     assert [t["name"] for t in schema["tags"]][:2] == ["对外知识接口", "对话"]
 
 
+async def test_mcp_endpoints_are_listed_on_the_front_page(http):
+    """MCP 端点不是普通接口（OpenAPI 里没有），文档首页按装上的端点列出地址、范围、工具和客户端配置示例。"""
+    description = (await http.get("/api/openapi.json")).json()["info"]["description"]
+    assert "`/api/v1/mcp`" in description and "`knowledge:read`" in description
+    assert "knowledge_search" in description and '"mcpServers"' in description
+
+
 async def test_auth_schemes_are_declared_and_public_endpoints_marked(http):
     schema = (await http.get("/api/openapi.json")).json()
     assert set(schema["components"]["securitySchemes"]) == {"ApiKey", "Session"}

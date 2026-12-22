@@ -5,7 +5,7 @@ import { test } from 'node:test'
 import { HostError, createTurnIntake, provision, sessionContractOf } from '../plugins/dsh-host/src/intake.mjs'
 import { createTurnImages } from '../plugins/dsh-host/src/turn-images.mjs'
 import { MENTION_PREFIX } from '../plugins/dsh-host/src/mentions.mjs'
-import { dropSession, getSession } from '../plugins/dsh-host/src/state.mjs'
+import { dropSession, getSession, pluginSettingsOf } from '../plugins/dsh-host/src/state.mjs'
 
 const TOKEN = 't'.repeat(40)
 
@@ -37,8 +37,25 @@ test('开会话的合同建成会话状态：策略、令牌、属主都在；�
   }
   assert.throws(() => sessionContractOf({ sessionId: 'c_1', resume: true }), (e) => e instanceof HostError && e.code === 'policy_required')
   for (const bad of [{ sessionId: 'a b' }, { sessionId: 'c_1', tools: { token: 'short' } }, { sessionId: 'c_1', owner: { userId: 'u' } },
-    { sessionId: 'c_1', policy: { deny: 'bash' } }, { sessionId: 'c_1', policy: { gate: { maxNudges: 9 } } }]) {
+    { sessionId: 'c_1', policy: { deny: 'bash' } }, { sessionId: 'c_1', policy: { denyCommands: 'goal' } }, { sessionId: 'c_1', policy: { gate: { maxNudges: 9 } } }]) {
     assert.throws(() => sessionContractOf(bad), (e) => e instanceof HostError && e.status === 400, JSON.stringify(bad))
+  }
+})
+
+test('预置插件的会话设置（pluginSettings）进会话状态，插件按自己的键读；不带就是空的；格式不对、太大拒收', () => {
+  const state = provision(sessionContractOf({ sessionId: 'c_intake_settings', pluginSettings: { 'web-search': { fetch: 'remote' } } }))
+  try {
+    assert.deepEqual(pluginSettingsOf('c_intake_settings', 'web-search'), { fetch: 'remote' })
+    assert.equal(pluginSettingsOf('c_intake_settings', 'goal'), undefined)
+    assert.equal(pluginSettingsOf('c_nobody', 'web-search'), undefined)
+    assert.ok(Object.isFrozen(state.pluginSettings['web-search']), '插件拿到的是冻结的副本，改不了别的插件看到的')
+  } finally {
+    dropSession(state)
+  }
+  assert.deepEqual(sessionContractOf({ sessionId: 'c_1' }).pluginSettings, {})
+  for (const pluginSettings of [[], { 'Bad Key': {} }, { goal: 'x' }, { goal: [] }, { goal: { x: 'a'.repeat(5000) } }]) {
+    assert.throws(() => sessionContractOf({ sessionId: 'c_1', pluginSettings }), (e) => e instanceof HostError && e.status === 400,
+      JSON.stringify(pluginSettings).slice(0, 60))
   }
 })
 

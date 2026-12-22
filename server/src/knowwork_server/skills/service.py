@@ -319,6 +319,33 @@ class SkillService:
             await session.refresh(row)
             return skill_view(row)
 
+    async def restore(self, actor: Actor, skill_id: str, release_id: str, *, scope: str | None = None,
+                      expected_revision: int | None = None) -> SkillView:
+        """回到某个发布过的版本：把那一版的包写回草稿，权限同改草稿。个人技能随即生效，并用回那条旧版本记录
+        （publish_current 按包摘要复用，不另记一条）；空间、企业技能只改草稿，发不发布照旧由有权的人定。
+        撤销一次改动、技能页「回到这一版」都用它。那一版认领的工具要是已被同范围别的技能认领，照样拒绝。"""
+        async with self._tx(actor.workspace_id) as session:
+            await lock_scope(session, actor.workspace_id)
+            row = await self._load(session, actor, skill_id, scope, lock=True)
+            self._authorize(actor, row, "edit")
+            _check_revision(row, expected_revision)
+            release = await session.scalar(select(SkillRelease).where(SkillRelease.id == release_id,
+                                                                      SkillRelease.skill_id == row.id))
+            if release is None:
+                raise SkillNotFound()
+            ensure_unclaimed(release.manifest, row.name,
+                             await self._claims_in_scope(session, actor, row.scope_key, row.id))
+            row.description = str(release.manifest.get("description") or row.description)
+            row.draft_digest = release.archive_digest
+            row.draft_manifest = dict(release.manifest)
+            row.draft_revision += 1
+            row.has_unpublished_changes = release.archive_digest != row.published_digest
+            if row.scope == "personal":
+                await publish_current(session, row, actor.user_id)
+            await session.flush()
+            await session.refresh(row)
+            return skill_view(row)
+
     # ---- 读 ----
 
     async def own_archive(self, actor: Actor, skill_id: str) -> tuple[SkillView, bytes]:

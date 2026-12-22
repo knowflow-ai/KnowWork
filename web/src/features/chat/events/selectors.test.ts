@@ -57,15 +57,15 @@ describe('summarizeProcess', () => {
 
   it('运行中显示当前步骤', () => {
     expect(summarizeProcess(run())).toBe('思考中');
-    expect(summarizeProcess(run({ steps: [step('done'), step('running', 'web_search')] }))).toBe(
-      '正在执行：web_search',
+    expect(summarizeProcess(run({ steps: [step('done'), step('running', 'custom_tool')] }))).toBe(
+      '正在执行：custom_tool',
     );
     expect(summarizeProcess(run({ steps: [step('awaiting-approval', 'write')] }))).toBe('等待批准：write');
   });
 
   it('模型还在写工具的参数（工具没开始跑）时说它在做什么，不是一直「思考中」', () => {
     expect(summarizeProcess(run(), ['write'])).toBe('正在写入文件');
-    expect(summarizeProcess(run(), ['web_search'])).toBe('正在执行：web_search');
+    expect(summarizeProcess(run(), ['custom_tool'])).toBe('正在执行：custom_tool');
     expect(summarizeProcess(run({ steps: [step('running', 'read')] }), ['write'])).toBe('正在读取文件');
   });
 

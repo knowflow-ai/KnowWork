@@ -12,6 +12,8 @@ from .locale import resolve_turn_language
 def session_body(spec: SessionSpec) -> dict:
     """开会话（或以恢复方式重开）的请求体。令牌只在业务服务签了才有：设备上的宿主用设备自己换来的令牌，不在这里。"""
     policy: dict = {"deny": list(spec.policy.deny)} if spec.policy.deny else {}
+    if spec.policy.deny_commands:
+        policy = {**policy, "denyCommands": list(spec.policy.deny_commands)}
     if spec.policy.gate is not None:
         gate = {} if spec.policy.gate.required_tool is None else {"requiredTool": spec.policy.gate.required_tool}
         if spec.policy.gate.max_nudges is not None:
@@ -27,6 +29,8 @@ def session_body(spec: SessionSpec) -> dict:
         **({"preset": spec.preset} if spec.preset is not None else {}),
         **({"uploads": [{"name": item.name, "digest": item.digest} for item in spec.uploads]} if spec.uploads else {}),
         **({"skillsVersion": spec.skills_version} if spec.skills_version is not None else {}),
+        **({"pluginSettings": {key: dict(value) for key, value in spec.plugin_settings.items()}}
+           if spec.plugin_settings else {}),
     }
 
 

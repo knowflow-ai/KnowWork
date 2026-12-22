@@ -1,8 +1,11 @@
 /** 上传的插件在列表里的几种说法：适用于、用到的能力、试装结果、界面。管理页和「我的插件」共用。 */
 import {
   CAPABILITY_LABELS,
+  OFFICIAL_CONFIG,
+  OFFICIAL_PAGE,
   PLUGIN_TARGETS,
   type PluginTarget,
+  type PluginUpdate,
   type UploadStatus,
 } from '../../../api/plugins';
 import type { PluginUi } from '../../../api/pluginUis';
@@ -19,15 +22,32 @@ export function capabilitiesText(capabilities: readonly string[]): string {
   return capabilities.map((key) => CAPABILITY_LABELS[key] ?? key).join('、');
 }
 
+/** 详情里说清为什么不能给云端对话用、装上以后要知道什么；没有要说的就不列 */
+export function placementFacts(plugin: {
+  readonly cloudBlockers: readonly string[];
+  readonly notes: readonly string[];
+}): readonly DescriptionItem[] {
+  return [
+    ...(plugin.cloudBlockers.length > 0
+      ? [{ key: 'placement', label: '不能给云端对话用', value: plugin.cloudBlockers.join('；') }]
+      : []),
+    ...(plugin.notes.length > 0 ? [{ key: 'notes', label: '注意', value: plugin.notes.join('；') }] : []),
+  ];
+}
+
 export interface Trialed {
   readonly status: UploadStatus;
   readonly reason: string;
   readonly tools: readonly string[];
+  /** 正在从 npm 取（还没开始试装） */
+  readonly fetching?: boolean;
+  /** 待生效的新版本：取包、试装通过了才换上 */
+  readonly update?: PluginUpdate;
 }
 
 /** 还有在试装的：列表每隔一会儿刷新一次，直到出结果 */
 export const anyChecking = (plugins: readonly Trialed[] | undefined) =>
-  (plugins ?? []).some((plugin) => plugin.status === 'checking');
+  (plugins ?? []).some((plugin) => plugin.status === 'checking' || plugin.update?.status === 'checking');
 export const CHECKING_REFRESH_MS = 2000;
 
 /** 详情里空间插件的试装结果和新增的工具。没开试装时服务端不试装，只在桌面端跑（个人插件只给本机，调用方不给它算这一项） */
@@ -51,6 +71,7 @@ export function trialFacts(plugin: Trialed, cloudAvailable: boolean): readonly D
 }
 
 export interface WithUi {
+  readonly capabilities: readonly string[];
   readonly ui: readonly PluginUi[];
   readonly appOnlyTools: readonly string[];
   readonly officialClient: boolean;
@@ -86,9 +107,22 @@ export function uiFacts(plugin: WithUi, uiNetwork = true): readonly DescriptionI
     items.push({
       key: 'officialClient',
       label: '官方客户端界面',
-      value: '包里带了官方客户端的界面，这里不显示；插件的工具和技能照常可用',
+      value: officialClientText(plugin.capabilities),
     });
   return items;
+}
+
+/** 带了官方客户端界面的插件，在我们这里能看到哪些 */
+function officialClientText(capabilities: readonly string[]): string {
+  const shown = [
+    ...(capabilities.includes(OFFICIAL_PAGE) ? ['有自己的页面，点「打开」'] : []),
+    ...(capabilities.includes(OFFICIAL_CONFIG)
+      ? ['有自己的设置，点「我的设置」，每个人在自己电脑上设，这里不能统一配']
+      : []),
+  ];
+  return shown.length > 0
+    ? `在桌面端的插件页里：${shown.join('；')}。在官方客户端别处加的界面不显示`
+    : '包里带了官方客户端的界面，这里不显示；插件的工具和技能照常可用';
 }
 
 /** 各个界面声明的地址合在一起（去重） */

@@ -372,6 +372,19 @@
     - id: tool-skill
       name: '@deepseek-ai/dsh-tool-skill'
 
+    # 预置插件「联网搜索」的服务（官方 dsh-web，照官方 dsh-base 挂全局），搜索、读取都只走我们的提供方：搜索回调业务服务；
+    # 网页默认在这段对话的会话容器里读，不从宿主进程发请求（web-access.mjs）。给模型用的工具在预设里（plugin-catalog.mjs）
+    - id: web
+      name: '@deepseek-ai/dsh-web'
+      config:
+        searchProvider: knowwork
+        fetchProvider: knowwork
+    - id: knowwork-web-access
+      name: '@knowwork/dsh-host/web-access'
+      inject: [environments]
+      config:
+        localFetch: sandbox
+
     # 预置插件「长任务目标」的服务（官方 dsh-goal，照官方 dsh-base 挂全局）：目标的读写与会话里的记录。
     # 给模型用的工具 dsh-tool-goal 不在这里，在预设里（plugin-catalog.mjs），只有启用了这个插件的会话才有
     - id: goal

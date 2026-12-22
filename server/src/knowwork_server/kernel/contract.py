@@ -33,6 +33,8 @@ class SessionPolicy(_Frozen):
     """宿主不保存策略：打开和恢复会话时都由业务服务给出。"""
 
     deny: tuple[str, ...] = ()
+    # 这段对话里没有的 / 命令（官方命令的稳定编号 definitionId）：列不出来，敲了按没有这个命令处理
+    deny_commands: tuple[str, ...] = ()
     gate: SkillGate | None = None
 
 
@@ -62,7 +64,8 @@ class SessionSpec(_Frozen):
     # 属主：不给时宿主上属主级插件（定时任务等）对这个会话不可用
     owner: SessionOwner | None = None
     # 这段对话启用的预置插件键（plugins/catalog.py），业务服务已按档位与个人开关算好、排序。宿主按它装官方 Agent 预设；
-    # 不带就是没有。设备上的本机宿主用官方预设，不认这一项
+    # 不带就是没有。设备上的本机宿主不认这一项：桌面端同步时按各空间生效键的并集改写本机的预设定义，这段对话所在空间没开的
+    # 插件由业务服务在 policy.deny 里禁掉它的工具（方案 tech-design-preset-plugins 4.3）
     plugins: tuple[Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")], ...] = Field(default=(), max_length=32)
     # 会话预设（照官方：一段会话选一种 Agent 预设，例如造插件的创造模式）：宿主的环境层登记的预设键，宿主把它和上面的
     # 预置插件一起装进这段会话的预设；不认识的键宿主拒绝开会话
@@ -73,6 +76,10 @@ class SessionSpec(_Frozen):
     # 这段对话此刻技能清单的版本（运行配置里技能那一项的摘要）：设备上的本机宿主每一轮对齐合同时看它变了就重取清单
     # （云端技能变了由业务服务重开会话）；不带就是不比
     skills_version: str | None = Field(default=None, pattern=r"^[0-9a-f]{64}$")
+    # 生效的预置插件按空间的设置（插件键 → 小的 JSON 对象，plugins/hooks.py 登记的回调给的）：宿主插件按自己的键读。两端都认，
+    # 不带就是没有（方案 tech-design-preset-plugins 4.4）
+    plugin_settings: dict[Annotated[str, Field(pattern=r"^[a-z][a-z0-9-]{0,47}$")], dict[str, Any]] = Field(
+        default_factory=dict, max_length=32)
 
 
 class OutlineEntry(_Frozen):

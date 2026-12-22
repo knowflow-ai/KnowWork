@@ -18,6 +18,7 @@ import { useIsWorkspaceAdmin, useMe, useMyWorkspaces } from '../features/auth/qu
 import { toast } from '../ui/toastStore';
 import { Notifications } from './Notifications';
 import { SidebarCount } from './SidebarCount';
+import { SidebarStatus } from './SidebarStatus';
 
 /** compact：侧栏收起时只显示头像。 */
 export function UserMenu({
@@ -60,6 +61,7 @@ export function UserMenu({
     <div className="kw-sidebar-footer">
       {/* 站内通知：账号按钮旁边（同 DSH 官方账号通知的位置），收起侧栏时叠在头像上面 */}
       <Notifications />
+      {compact ? null : <SidebarStatus compact={false} />}
       <Menu>
         <Menu.Trigger>
           <button

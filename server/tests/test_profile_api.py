@@ -183,7 +183,7 @@ async def test_plugin_mentions_take_the_records_name_and_tools(sessionmaker):
         assert (await http.post(url, headers=AUTH, json={"text": "录一笔", "mentions": [picked]})).status_code == 202
         refused = await http.post(url, headers=AUTH, json={"text": "x", "mentions": [{**picked, "id": other}]})
         assert refused.status_code == 422 and refused.json()["detail"] == "没有这个插件，或它在这段对话里用不了"
-        for malformed in ({**picked, "id": "ledger"}, {**picked, "id": "pi_XYZ"}):
+        for malformed in ({**picked, "id": "Ledger"}, {**picked, "id": "pi_XYZ"}):
             assert (await http.post(url, headers=AUTH, json={"text": "x", "mentions": [malformed]})).status_code == 422
     assert asked == [False, False], "云端对话按云端生效的插件核对"
     [turn] = kernel.sent

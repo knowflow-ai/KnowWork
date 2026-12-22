@@ -10,6 +10,7 @@ import {
 } from './candidates';
 
 const OPTIONS: MentionOptions = {
+  plugins: [],
   bases: [
     {
       id: 'b.kb1',

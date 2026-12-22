@@ -28,7 +28,7 @@ x-logging: &logging
     max-file: "5"
 
 x-server-image: &server-image
-  image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-server:${KNOWWORK_VERSION:-v0.2.0}
+  image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-server:${KNOWWORK_VERSION:-v0.2.1}
   pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
 
 x-hardening: &hardening
@@ -44,6 +44,8 @@ x-server-env: &server-env
   KNOWWORK_HOST_BASE_URL: http://runtime-host:7300
   KNOWWORK_MODEL_UPSTREAM_BASE_URL: ${KNOWWORK_MODEL_UPSTREAM_BASE_URL:-https://api.deepseek.com/v1}
   KNOWWORK_MODEL_UPSTREAM_API_KEY: ${KNOWWORK_MODEL_UPSTREAM_API_KEY:-}
+  # 从 npm 添加插件用的软件源（在会话沙箱里取）
+  KNOWWORK_PLUGIN_NPM_REGISTRY: ${KNOWWORK_PLUGIN_NPM_REGISTRY:-https://registry.npmjs.org}
   # 插件界面联网（默认关，见 .env.example）：列插件界面时按它筛插件声明的地址
   KNOWWORK_PLUGIN_UI_NETWORK: ${KNOWWORK_PLUGIN_UI_NETWORK:-off}
   KNOWWORK_PLUGIN_UI_DOMAINS: ${KNOWWORK_PLUGIN_UI_DOMAINS:-}
@@ -75,7 +77,7 @@ x-server-env: &server-env
 # 并把含 ca.pem、cert.pem、key.pem 的证书目录挂进来、填到 TLS_CERT_PATH。
 x-sandbox-env: &sandbox-env
   KNOWWORK_SANDBOX_DOCKER_ENABLED: ${KNOWWORK_SANDBOX_DOCKER_ENABLED:-false}
-  KNOWWORK_SANDBOX_IMAGE: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.0}}
+  KNOWWORK_SANDBOX_IMAGE: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.1}}
   KNOWWORK_SANDBOX_DOCKER_HOST: ${KNOWWORK_SANDBOX_DOCKER_HOST:-}
   KNOWWORK_SANDBOX_DOCKER_TLS_CERT_PATH: ${KNOWWORK_SANDBOX_DOCKER_TLS_CERT_PATH:-}
   KNOWWORK_SANDBOX_ALLOW_INTERNET: ${KNOWWORK_SANDBOX_ALLOW_INTERNET:-true}
@@ -165,7 +167,7 @@ services:
     logging: *logging
 
   runtime-host:
-    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.0}
+    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.1}
     pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
     <<: *hardening
     restart: unless-stopped
@@ -179,6 +181,8 @@ services:
       # 会话沙箱：模型的文件读写与命令经它落到会话容器。不配时插件退回 127.0.0.1:8001（本机开发的默认值），
       # 在容器里连的是宿主自己，写文件、执行命令都报「沙箱服务暂时不可用」
       KNOWWORK_SANDBOX_BASE_URL: http://api:8001/internal/extensions/sandbox
+      # 联网搜索：宿主把搜索（和交给服务商的网页读取）送到这里，服务商的 Key 只在业务服务
+      KNOWWORK_WEB_BASE_URL: http://api:8001/internal/extensions/web
       # 内容检查（敏感词）：宿主把要查的文字送到这里，词表只在业务服务。不配就不查（插件不退回默认地址）
       KNOWWORK_CONTENT_SAFETY_BASE_URL: http://api:8001/internal/extensions/content-safety
       # 宿主上的插件自己发起一轮前（定时任务到点）请业务服务激活对话：核对人和对话、装好令牌、开起事件泵
@@ -346,7 +350,7 @@ services:
   sandbox-image:
     # 会话沙箱镜像：只用于拉取或本地构建，不常驻；api 按会话用它创建容器。
     # 拉取：docker compose --profile sandbox pull sandbox-image（install.sh 会做）；本地构建：把 pull 换成 build。
-    image: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.0}}
+    image: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.1}}
     build:
       context: ..
       dockerfile: deploy/docker/sandbox.Dockerfile
@@ -357,7 +361,7 @@ services:
     logging: *logging
 
   gateway:
-    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-gateway:${KNOWWORK_VERSION:-v0.2.0}
+    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-gateway:${KNOWWORK_VERSION:-v0.2.1}
     pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
     <<: *hardening
     restart: unless-stopped

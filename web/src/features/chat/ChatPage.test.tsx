@@ -330,6 +330,40 @@ describe('ChatPage', () => {
     expect(screen.getByText(/没有发出去，已放回输入框/)).toBeInTheDocument();
   });
 
+  it.each([
+    ['插话发送', '/c1/queue/m1/steer'],
+    ['删除排队消息', '/c1/queue/m1'],
+  ])(
+    '排队栏里点「%s」：官方删掉排着的那条也记成取消，但这是自己点的，不放回输入框、不提示',
+    async (button, path) => {
+      renderWithApp(<ChatPage />, { route: '/chat/c1', path: '/chat/:conversationId' });
+      act(() => streams[0]?.onStatus?.('connected'));
+      push(ev.runStarted(1, 5));
+      await userEvent.type(screen.getByRole('textbox'), '只看线上渠道');
+      fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+      await waitFor(() => expect(calls.some((c) => c.url.endsWith('/c1/messages'))).toBe(true));
+      push(
+        wire({
+          id: '2',
+          type: 'item.updated',
+          run: null,
+          item: 'queue',
+          kind: 'queue',
+          data: { items: [{ id: 'm1', text: '只看线上渠道' }] },
+        }),
+      );
+      await userEvent.click(await screen.findByRole('button', { name: button }));
+      await waitFor(() => expect(calls.some((c) => c.url.endsWith(path))).toBe(true));
+      push(ev.discarded(3, 'm1'));
+      push(
+        wire({ id: '4', type: 'item.updated', run: null, item: 'queue', kind: 'queue', data: { items: [] } }),
+      );
+      await waitFor(() => expect(screen.queryByRole('button', { name: button })).not.toBeInTheDocument());
+      expect(screen.getByRole('textbox')).toHaveValue('');
+      expect(screen.queryByText(/没有发出去，已放回输入框/)).not.toBeInTheDocument();
+    },
+  );
+
   it('新对话：按了发送马上换成这条消息和「思考中」，不等建会话；建好进会话页', async () => {
     const original = globalThis.fetch;
     let created: () => void = () => undefined;

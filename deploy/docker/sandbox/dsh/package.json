@@ -1,12 +1,13 @@
 {
   "name": "knowwork-sandbox-dsh",
   "private": true,
-  "description": "沙箱镜像里的 DSH 官方辅助程序（流式执行的 dsh-ssh、PTC、会话沙箱的守护进程）与自查插件用的 dsh-tools、sucrase，装在 /opt/dsh-ssh。@deepseek-ai/* 必须和宿主锁定的 DSH 同一版（宿主按摘要核对守护进程）；sucrase 和 web/package.json 同一版",
+  "description": "沙箱镜像里的 DSH 官方辅助程序（流式执行的 dsh-ssh、PTC、会话沙箱的守护进程、读网页的 dsh-web-fetch-http）与自查插件用的 dsh-tools、sucrase，装在 /opt/dsh-ssh。@deepseek-ai/* 必须和宿主锁定的 DSH 同一版（宿主按摘要核对守护进程）；sucrase 和 web/package.json 同一版",
   "dependencies": {
     "@deepseek-ai/dsh-environment": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-ptc-runtime-node": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-ssh": "0.2.3-alpha.4",
     "@deepseek-ai/dsh-tools": "0.2.3-alpha.4",
+    "@deepseek-ai/dsh-web-fetch-http": "0.2.3-alpha.4",
     "sucrase": "3.35.0"
   }
 }

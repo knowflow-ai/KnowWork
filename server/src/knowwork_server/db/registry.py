@@ -34,6 +34,7 @@ MODEL_MODULES = (
     "knowwork_server.host_credentials.models",
     "knowwork_server.assistant.models",
     "knowwork_server.notifications.models",
+    "knowwork_server.websearch.models",
 )
 
 # 带 workspace_id 的业务表。identity 的表是全局的（账号跨空间），不在此列。
@@ -63,6 +64,8 @@ RLS_TABLES = (
     "usage_record",
     "usage_daily",
     "model_default",
+    "web_search_setting",
+    "web_search_usage_daily",
     "knowledge_source",
     "citation_catalog",
     "citation",

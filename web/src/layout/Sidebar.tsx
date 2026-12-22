@@ -27,6 +27,7 @@ import { SchedulesEntry } from '../features/schedules/SchedulesEntry';
 import { RecentSessions } from '../features/sidebar/RecentSessions';
 import { NEW_CHAT_ARIA, NEW_CHAT_KEYS, SIDEBAR_SHORTCUT_TEXT } from './shortcuts';
 import { Entry } from './SidebarEntry';
+import { SidebarStatus } from './SidebarStatus';
 import { UserMenu } from './UserMenu';
 import './shell.css';
 
@@ -41,6 +42,7 @@ function Head({ collapsed, onToggle }: { readonly collapsed: boolean; readonly o
         <button type="button" className="kw-sidebar-open" aria-label="展开侧栏" onClick={onToggle}>
           <img className="kw-sidebar-open-mark" src={brand.logoUrl ?? DEFAULT_MARK} alt="" />
           <SidebarIcon className="kw-sidebar-open-icon" />
+          <SidebarStatus compact />
         </button>
       </Tooltip>
     );

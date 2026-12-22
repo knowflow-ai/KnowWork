@@ -84,6 +84,34 @@ async def test_a_turn_is_running_at_start_and_complete_at_the_end(env):
     assert seen[0].started_at == datetime.fromtimestamp(START / 1000, UTC), "带上开始时刻：模块按它取这一轮自己的记录"
 
 
+async def test_modules_get_how_many_tool_calls_the_turn_made_and_how_many_failed(env):
+    """运行记录里的工具是去重的名字；模块（例如按工具调用次数排复盘）另拿这一轮的调用次数与失败次数。"""
+    sessionmaker, summaries, cid = env
+    seen: list[TurnEnded] = []
+
+    async def counting(ended):
+        seen.append(ended)
+
+    summaries.contribute("learning", counting)
+    failed = {"turn": 1, "message": {"toolCallId": "t2", "isError": True, "content": [{"type": "text", "text": "没有"}]}}
+    ok = {"turn": 1, "message": {"toolCallId": "t1", "isError": False, "content": [{"type": "text", "text": "好"}]}}
+    feed(summaries, cid, frame("turn/start", {"turn": 1}), frame("user/message", user("查一下")),
+         frame("tool/call", {"turn": 1, "callId": "t1", "name": "knowledge_search"}),
+         frame("tool/result", ok),
+         frame("tool/call", {"turn": 1, "callId": "t2", "name": "knowledge_search"}),
+         frame("tool/result", failed),
+         frame("tool/call", {"turn": 1, "callId": "t3", "name": "knowledge_read"}),
+         frame("turn/end", {"turn": 1, "reason": {"kind": "completed"}}))
+    await summaries.drain()
+    assert [(e.tool_calls, e.tool_failures) for e in seen] == [(3, 1)]
+    assert (await summary(sessionmaker, cid, 1)).tools == ["knowledge_search", "knowledge_read"], "运行记录的工具名照旧去重"
+
+    seen.clear()
+    feed(summaries, cid, frame("turn/start", {"turn": 2}), frame("turn/end", {"turn": 2, "reason": {"kind": "completed"}}))
+    await summaries.drain()
+    assert [(e.tool_calls, e.tool_failures) for e in seen] == [(0, 0)], "下一轮重新计"
+
+
 async def test_turns_opened_by_the_host_record_what_opened_them(env):
     """定时任务到点、后台任务做完开的一轮：运行记录里记成「定时任务：提示词」「后台任务完成：摘要」，不留空；
     用户这一轮里塞进来的通知不算。"""

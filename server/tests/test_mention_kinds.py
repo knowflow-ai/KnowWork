@@ -102,9 +102,14 @@ async def test_menu_narrows_to_the_scope_of_the_conversation():
     kinds.add(MentionKind("data_source", "数据源", "问数只查这个数据源", sources, scoped=scoped_sources))
     scopes = ConversationScopes()
     scopes.add(scope)
+
+    async def presets(workspace_id, user_id):
+        return [{"id": "web-search", "title": "联网搜索", "tools": ["web_search"]}]
+
     app = FastAPI()
     app.include_router(build_router(MentionSources(bases=bases, skills=skills, services=services, documents=documents,
-                                                   extensions=kinds.listing, scopes=scopes), token_actor("d" * 48)))
+                                                   extensions=kinds.listing, scopes=scopes, presets=presets),
+                                    token_actor("d" * 48)))
     base = "/api/workspaces/default/conversations/mention-options"
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t",
                                  headers={"authorization": f"Bearer {'d' * 48}"}) as http:
@@ -117,6 +122,7 @@ async def test_menu_narrows_to_the_scope_of_the_conversation():
     assert ([s["name"] for s in narrowed["skills"]], [s["name"] for s in narrowed["services"]]) == (["经营周报"], ["mail"])
     assert [i["id"] for i in narrowed["extensions"][0]["items"]] == ["p1"], "扩展的那组由扩展自己按范围收窄"
     assert plain == everything and len(everything["bases"]) == 3, "没有范围的对话和不带对话一样"
+    assert [p["id"] for p in narrowed["plugins"]] == ["web-search"]
     assert [d["id"] for d in docs["documents"]] == ["d1"], "文件也只找范围里的库"
     assert broken.status_code == 503
 

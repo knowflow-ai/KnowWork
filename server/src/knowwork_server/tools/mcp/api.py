@@ -82,7 +82,7 @@ def build_router(admin: McpAdmin, current_principal: Callable[..., Awaitable[Pri
         found = await _call(admin.probe(who.user_id, workspace_id, body.url))
         return ProbeView(oauth=found.oauth, needs_credentials=found.needs_credentials,
                          dynamic_registration=found.dynamic_registration, scope=found.scope,
-                         redirect_uri=found.redirect_uri)
+                         redirect_uri=found.redirect_uri, cleartext=found.cleartext)
 
     @router.post("", status_code=201, response_model=McpServerView, response_model_by_alias=True)
     async def create(workspace_id: IdPath, body: McpServerCreate, who: Who):

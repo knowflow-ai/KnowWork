@@ -22,6 +22,9 @@ class Conversation(Base):
     # 不进本人的「最近」和搜索（链接照样能打开）：后台会话（background.py，扩展在 worker 里替这个人发起的，例如评测
     # 逐题发问），和只在扩展页面里用的回答方式开的会话（例如扩展页面右栏里的对话，见 service.create）
     background: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    # 现在这一轮是不是系统替本人发起的（quota.py 的 learning）：是的话用量只算空间、不算本人额度。每轮开始时按发起方核对，
+    # 本人接着在同一段对话里发，就变回算他的
+    space_usage: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     # 从哪个渠道来的：IM 机器人认人时私聊的会话记在本人名下，「最近」里按 source（平台）打来源标记；网页上开的为空
     channel_id: Mapped[str | None] = mapped_column(String(64), nullable=True)
     source: Mapped[str] = mapped_column(String(16), default="", server_default="")

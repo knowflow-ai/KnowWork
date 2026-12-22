@@ -51,6 +51,7 @@ class UsageEntry:
     duration_ms: int | None
     status: str  # ok | interrupted | blocked（内容检查拦下）| failed（模型出错、不再重来）
     occurred_at: datetime
+    space_only: bool = False  # 系统替本人发起的那一轮用的：只算空间，不算本人额度
 
 
 def _count(usage: dict, key: str) -> int | None:

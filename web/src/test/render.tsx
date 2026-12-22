@@ -3,7 +3,7 @@ import { vi } from 'vitest';
 import type { ReactElement } from 'react';
 import { render } from '@testing-library/react';
 import { QueryClient } from '@tanstack/react-query';
-import { MemoryRouter, Route, Routes } from 'react-router';
+import { MemoryRouter, parsePath, Route, Routes } from 'react-router';
 import { Providers } from '../app/Providers';
 
 interface Options {
@@ -22,7 +22,7 @@ export function renderWithApp(
   const queryClient = client ?? new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <Providers client={queryClient}>
-      <MemoryRouter initialEntries={[state === undefined ? route : { pathname: route, state }]}>
+      <MemoryRouter initialEntries={[state === undefined ? route : { ...parsePath(route), state }]}>
         <Routes>
           <Route path={path} element={ui} />
           {Object.entries(extraRoutes).map(([p, el]) => (

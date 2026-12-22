@@ -36,6 +36,8 @@ NarrowingOf = Callable[[str, str], Awaitable[ProfileNarrowing | None]]
 PluginsOf = Callable[[str, str], Awaitable[tuple[str, ...]]]
 # (workspace_id, user_id) → 这个人的云端对话要在共享宿主里装的空间插件（包名、试装通过的那份包的摘要）
 UploadsOf = Callable[[str, str], Awaitable[tuple[ProfileUpload, ...]]]
+# (workspace_id, user_id, 生效的预置插件键, 是不是在用户设备上执行) → 插件登记的会话设置（.settings）与要收掉的工具（.denied），见 plugins/hooks.py
+PluginFactsOf = Callable[[str, str, tuple[str, ...], bool], Awaitable[Any]]
 
 
 class SkillSource(Protocol):
@@ -77,6 +79,7 @@ class ProfileSources:
     narrowing_of: NarrowingOf | None = None
     plugins_of: PluginsOf | None = None
     uploads_of: UploadsOf | None = None
+    plugin_facts_of: PluginFactsOf | None = None
 
 
 class ProfileCompiler:
@@ -84,10 +87,12 @@ class ProfileCompiler:
         self._s = sources
 
     async def compile(self, *, workspace_id: str, user_id: str, session_id: str,
-                      selection: TurnSelection = NO_SELECTION, preset: str = "") -> RuntimeProfile:
-        """preset：对话的会话预设，决定宿主官方工具里哪些跟着预设走（现在只有个人助理的 im_*）。"""
+                      selection: TurnSelection = NO_SELECTION, preset: str = "",
+                      device: bool = False) -> RuntimeProfile:
+        """preset：对话的会话预设，决定宿主官方工具里哪些跟着预设走（现在只有个人助理的 im_*）。device：在用户设备上执行，
+        预置插件的就绪检查要用（plugins/hooks.py）。"""
         try:
-            facts = await self._facts(workspace_id, user_id, session_id, selection, preset)
+            facts = await self._facts(workspace_id, user_id, session_id, selection, preset, device)
         except ProfileUnavailable:
             raise
         except Exception as error:
@@ -96,7 +101,7 @@ class ProfileCompiler:
         return compile_profile(facts)
 
     async def _facts(self, workspace_id: str, user_id: str, session_id: str,
-                     selection: TurnSelection, preset: str = "") -> ProfileFacts:
+                     selection: TurnSelection, preset: str = "", device: bool = False) -> ProfileFacts:
         clearance = self._s.clearance
         deployed = self._s.host_denied if preset == IM_ASSISTANT_PRESET else (*self._s.host_denied, *IM_TOOLS)
         specs = tuple(await self._s.all_tools(ToolContext(workspace_id=workspace_id, session_id=session_id,
@@ -107,6 +112,9 @@ class ProfileCompiler:
         # 这一轮用的模型（输入框选的，没选按 default）能不能看图
         capabilities = await self._s.models.capabilities_of(workspace_id, selection.model) or frozenset()
         host_denied = deployed if "vision" in capabilities else (*deployed, *VISION_TOOLS)
+        plugins = await self._s.plugins_of(workspace_id, user_id) if self._s.plugins_of else ()
+        plugin_facts = (await self._s.plugin_facts_of(workspace_id, user_id, plugins, device)
+                        if self._s.plugin_facts_of else None)
         return ProfileFacts(
             workspace_id=workspace_id, user_id=user_id, role=await self._s.role_of(user_id, workspace_id),
             member=True, tools=specs, permitted_tools=clearance.permitted(user_id, workspace_id, [s.name for s in specs]),
@@ -114,8 +122,10 @@ class ProfileCompiler:
             knowledge=await self._s.knowledge(user_id, workspace_id), selection=selection,
             host_denied=host_denied,
             narrowing=await self._s.narrowing_of(workspace_id, session_id) if self._s.narrowing_of else None,
-            plugins=await self._s.plugins_of(workspace_id, user_id) if self._s.plugins_of else (),
-            uploads=await self._s.uploads_of(workspace_id, user_id) if self._s.uploads_of else ())
+            plugins=plugins,
+            uploads=await self._s.uploads_of(workspace_id, user_id) if self._s.uploads_of else (),
+            plugin_settings=plugin_facts.settings if plugin_facts is not None else {},
+            plugin_denied=tuple(plugin_facts.denied) if plugin_facts is not None else ())
 
 
 def knowledge_from_admin(admin: SourceLister) -> KnowledgeOf:

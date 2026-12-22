@@ -99,6 +99,8 @@ class UsageRecord(Base):
     duration_ms: Mapped[int | None] = mapped_column(Integer)
     cost: Mapped[Decimal | None] = mapped_column(COST)
     status: Mapped[str] = mapped_column(String(16))  # ok | interrupted | blocked | failed（见 usage.py）
+    # 系统替本人发起的那一轮用的（例如复盘）：只算空间，不算本人额度
+    space_only: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     day: Mapped[date] = mapped_column(Date, index=True)
 
@@ -114,6 +116,8 @@ class UsageDaily(Base):
     input_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
     output_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
     total_tokens: Mapped[int] = mapped_column(BigInteger, default=0)
+    # total_tokens 里只算空间、不算本人额度的那部分（UsageRecord.space_only）
+    space_tokens: Mapped[int] = mapped_column(BigInteger, default=0, server_default="0")
     cost: Mapped[Decimal] = mapped_column(COST, default=Decimal(0))
 
 

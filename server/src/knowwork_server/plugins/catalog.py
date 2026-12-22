@@ -6,11 +6,14 @@
 
 from dataclasses import dataclass
 
+from ..kernel.contract import SessionPolicy
+
 
 @dataclass(frozen=True)
 class CatalogCommand:
     """插件带的一个 / 命令（宿主那边由插件登记，同一份写在这里）：还没建对话的新对话页靠它列出命令。名字、说明、编号
-    照官方插件登记的原样写；建了对话以后以宿主列的为准。"""
+    照官方插件登记的原样写；建了对话以后以宿主列的为准。编号还用来在本机会话里收掉没开的插件的命令（plugin_denials），
+    目录里的命令都要写。"""
 
     name: str
     description: str
@@ -38,6 +41,14 @@ class CatalogPlugin:
     commands: tuple[CatalogCommand, ...] = ()
     detail: str = ""  # 插件详情里的说明文档（Markdown，我们写的使用说明）
     components: tuple[CatalogComponent, ...] = ()
+    # 这个插件给模型的工具名（官方插件登记的原名）。桌面端的预设按各空间生效键的并集装，本机会话所在空间没开的插件
+    # 按它禁掉这些工具（连同上面的命令，plugin_denials；方案 tech-design-preset-plugins 4.3、4.5）
+    tools: tuple[str, ...] = ()
+
+    @property
+    def mentionable(self) -> bool:
+        """能不能在输入框里 @：有给模型的工具、又没有自己的 / 命令（有命令的已经能主动启动）。"""
+        return bool(self.tools) and not self.commands
 
 
 _GOAL_DETAIL = """\
@@ -60,6 +71,27 @@ _GOAL_DETAIL = """\
 """
 
 
+_WEB_SEARCH_DETAIL = """\
+让对话能查公网：搜最新的信息，也能打开一个网页读正文。回答里会带上网址，可以点开核对。
+
+**怎么用**
+
+- 直接问就行，智能体觉得需要时会自己搜；也可以说「上网查一下」。
+- 给它一个网址，说「读一下这个网页」。
+
+**管理员要先配什么**
+
+- 搜索要选一家搜索服务商，填本空间自己的 API Key，费用记在这个 Key 的账上；没配时对话里只有网页读取，没有搜索。
+- 网页读取默认自己抓：云端对话在它的沙箱里抓，桌面端的本机对话在员工自己的电脑上抓，不另外收费。也可以改成交给服务商读取，按次收费。
+
+**读不了的网页**
+
+- 要登录才能看的、要运行脚本才显示内容的、PDF 文件；网站拒绝访问的也读不到。
+
+搜索词会发给搜索服务商；带不带用户的原话由管理员定。
+"""
+
+
 CATALOG: tuple[CatalogPlugin, ...] = (
     CatalogPlugin(
         key="goal", name="长任务目标",
@@ -70,6 +102,7 @@ CATALOG: tuple[CatalogPlugin, ...] = (
                                  hint="[<objective>|clear|edit <objective>|pause|resume]",
                                  definition_id="@deepseek-ai/dsh-command-goal"),),
         detail=_GOAL_DETAIL,
+        tools=("get_goal", "create_goal", "update_goal"),
         # 前两个在这个插件的预设里（开了的会话才有），后两个挂在宿主全局（只管有目标的会话），见 plugin-catalog.mjs
         components=(
             CatalogComponent("@deepseek-ai/dsh-tool-goal", "目标管理工具", "让 AI 设置、查看和更新当前会话目标。"),
@@ -78,8 +111,26 @@ CATALOG: tuple[CatalogPlugin, ...] = (
             CatalogComponent("@deepseek-ai/dsh-goal-round-driver", "目标自动续行",
                              "在条件和额度允许时，让 AI 继续推进当前会话的目标。"),
         )),
+    CatalogPlugin(
+        key="web-search", name="联网搜索",
+        description="对话里能搜公网上的最新信息、读网页正文，回答带上网址；搜索要先由空间管理员选好服务商、填它的 API Key",
+        detail=_WEB_SEARCH_DETAIL,
+        tools=("web_search", "web_fetch"),
+        # 第一个在这个插件的预设里，后两个：网页服务挂在宿主全局，读取的代码由我们的提供方（web-access.mjs）直接用
+        components=(
+            CatalogComponent("@deepseek-ai/dsh-tool-web", "网页搜索与读取工具", "让 AI 搜索网页并读取页面内容。"),
+            CatalogComponent("@deepseek-ai/dsh-web", "网页访问服务", "统一管理网页搜索和内容获取的服务提供方。"),
+            CatalogComponent("@deepseek-ai/dsh-web-fetch-http", "公开网页获取", "读取无需登录的 HTTP 或 HTTPS 网页内容。"),
+        )),
 )
 
 
 def catalog_keys() -> frozenset[str]:
     return frozenset(plugin.key for plugin in CATALOG)
+
+
+def plugin_denials(catalog: tuple[CatalogPlugin, ...] = CATALOG) -> dict[str, SessionPolicy]:
+    """键 → 这个插件没开时要从会话里收掉的东西：给模型的工具、用户的 / 命令。"""
+    return {plugin.key: SessionPolicy(deny=plugin.tools,
+                                      deny_commands=tuple(c.definition_id for c in plugin.commands if c.definition_id))
+            for plugin in catalog}

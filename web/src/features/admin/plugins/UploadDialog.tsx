@@ -14,7 +14,7 @@ import { Dialog, DialogActions } from '../../../ui/Dialog';
 import { Field } from '../../../ui/Field';
 
 const TARGET_HELP: Readonly<Record<PluginTarget, string>> = {
-  cloud: '在服务器上每个人自己的隔离环境里运行',
+  cloud: '装进服务器上所有人共用的宿主；会写文件、起进程的插件不能放',
   device: '装到桌面端，在员工自己的电脑上运行',
 };
 

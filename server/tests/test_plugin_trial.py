@@ -91,6 +91,14 @@ def test_judge_needs_every_enabled_component_active_and_reports_new_tools():
     assert not absent.ok and "找不到这个插件的组件" in absent.reason
 
 
+def test_waiting_for_a_missing_service_is_told_apart_from_a_broken_plugin():
+    idle, broken = PluginEntry("a", "kw-x", True, "pending"), PluginEntry("b", "kw-x/b", True, "failed", "boom")
+    waiting = judge(inventory(idle), "", ["kw-x"], frozenset())
+    assert not waiting.ok and waiting.waiting
+    assert not judge(inventory(idle, broken), "", ["kw-x", "kw-x/b"], frozenset()).waiting, "有一个真坏了就不算在等"
+    assert not judge(inventory(PluginEntry("a", "kw-x", True, None)), "", ["kw-x"], frozenset()).waiting
+
+
 # ---- 上传、排任务、写回 ----
 
 class FakeTrial:
@@ -146,6 +154,30 @@ async def upload(http, ws, data: bytes) -> dict:
                               headers={"x-user": "boss"})
     assert switched.status_code == 200, switched.text
     return plugin
+
+
+async def test_device_only_plugins_may_wait_for_desktop_services_but_stay_out_of_the_shared_host(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    waiting = FakeTrial(TrialResult(False, "kw-demo-trial 一直没有就绪（pending）", (), waiting=True))
+    first = await upload(http, ws, archive())
+    path = f"/api/workspaces/{ws}/plugins/uploads/{first['id']}"
+    admin = {"x-user": "boss"}
+    assert (await http.put(path, json={"targets": ["device"]}, headers=admin)).status_code == 200
+    await runner_with(sessionmaker, blobs, waiting).run_once(ws)
+    row = await uploads_row(sessionmaker, ws, first["id"])
+    assert (row.status, row.trialed_digest) == ("ready", None)
+    assert [item.name for item in await uploads.effective(ws, "alice", "device")] == ["kw-demo-trial"]
+    refused = await http.put(path, json={"targets": ["cloud", "device"]}, headers=admin)
+    assert refused.status_code == 422 and "没有在服务端试装通过" in refused.json()["detail"]
+    assert await uploads.effective(ws, "alice", "cloud") == ()
+
+
+async def test_cloud_plugins_still_fail_when_they_never_get_ready(env):
+    ws, http, _uploads, blobs, sessionmaker = env
+    first = await upload(http, ws, archive())
+    waiting = FakeTrial(TrialResult(False, "kw-demo-trial 一直没有就绪（pending）", (), waiting=True))
+    await runner_with(sessionmaker, blobs, waiting).run_once(ws)
+    assert (await uploads_row(sessionmaker, ws, first["id"])).status == "failed"
 
 
 async def test_uploads_are_checked_before_they_take_effect(env):

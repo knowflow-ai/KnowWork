@@ -43,6 +43,16 @@ _SECRET_VALUE = re.compile(
 )
 
 
+def redact_secrets(text: str) -> str:
+    """把一段文字里像凭据的片段换成「[已脱敏]」（同审计 detail 的规则）：别的模块往外交文字（例如对话过程摘录）时也用它。"""
+    return _SECRET_VALUE.sub(REDACTED, text)
+
+
+def secret_key(name: str) -> bool:
+    """键名像口令、令牌、密钥（同审计 detail 的规则）：这种键的值不往外交。"""
+    return _SECRET_KEY.search(name) is not None
+
+
 def _clean_value(value: Any) -> Any:
     if value is None or isinstance(value, bool | int | float):
         return value

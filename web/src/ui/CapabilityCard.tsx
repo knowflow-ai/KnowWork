@@ -15,10 +15,13 @@ import type { IdentityHue } from './identity';
 export function CapabilitySection({
   title,
   count,
+  note,
   children,
 }: {
   readonly title: string;
   readonly count: number;
+  /** 标题下面一行灰字（这一组是什么、怎么管） */
+  readonly note?: ReactNode;
   readonly children: ReactNode;
 }) {
   return (
@@ -27,6 +30,7 @@ export function CapabilitySection({
         {title}
         <span className="kw-cap-section-count">{count}</span>
       </h2>
+      {note ? <p className="kw-cap-section-note">{note}</p> : null}
       {children}
     </section>
   );

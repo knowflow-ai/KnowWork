@@ -2,7 +2,8 @@
  * 插件页的一张卡片（ui/CapabilityCard）：右上角开关，只在自己能开关时放；管理员定了的（全员启用、禁用）左下角写
  * 「管理员已开启」带一把锁，原来是一个灰掉的开关，看着像关了（2026-12-12 设计稿）。名字点开详情（管理页同一个详情），
  * 试装中、没通过的在卡片里写结果。mine 时是「我的插件」页签：自己装的，多「修改」（扩展登记在 plugins.item.actions）、
- * 「…」里的提交到空间（已提交的是撤回提交）与删除；管理员退回的在卡片里写原因。带右侧界面、能用的给「打开」：新开一段对话，进去就在右边打开这个界面。
+ * 「…」里的提交到空间（已提交的是撤回提交）与删除；管理员退回的在卡片里写原因。右下角是直接用起来的按钮：有界面、有自己页面的
+ * 「打开」，没有的「在对话里用」（同技能页）；这里用不了的不放（rows.ts 算）。看详情点名字，不另放「查看」。
  */
 import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
@@ -24,7 +25,33 @@ import { TrialNote } from '../admin/plugins/TrialNote';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
 import { startPluginConversation } from './newConversation';
 import { recentPluginConversation } from './recent';
-import type { PluginRow } from './rows';
+import type { PluginRow, PluginUse } from './rows';
+
+/** 最近打开过这个插件界面的那段对话，还在、还能用它才算 */
+async function recentWith(plugin: string): Promise<string | undefined> {
+  const recent = recentPluginConversation(plugin);
+  if (!recent) return undefined;
+  try {
+    const uis = await listPluginUis(recent);
+    return uis.plugins.some((item) => item.id === plugin) ? recent : undefined;
+  } catch {
+    // 那段对话删了或打不开：当没有，新开一段
+    return undefined;
+  }
+}
+
+/** 本机的界面、没界面的：进新对话（rows.ts 的 use）；要打开界面的先看最近那段对话，免得每点一次多一段空对话 */
+function useStart() {
+  const navigate = useNavigate();
+  return useMutation({
+    mutationFn: async (use: PluginUse) => {
+      const target = use.state.openPlugin;
+      const recent = target ? await recentWith(target.plugin) : undefined;
+      return recent ? { to: `/chat/${recent}`, state: { openPlugin: target } } : use;
+    },
+    onSuccess: ({ to, state }) => navigate(to, { state }),
+  });
+}
 
 /**
  * 从插件页打开一个右侧界面：最近在哪段对话里打开过它、那段对话还在还能用这个插件，就回到那里；不然建一段对话并预热
@@ -33,15 +60,8 @@ import type { PluginRow } from './rows';
 async function conversationFor(
   panel: NonNullable<PluginRow['panel']>,
 ): Promise<{ id: string; created: boolean }> {
-  const recent = recentPluginConversation(panel.plugin);
-  if (recent) {
-    try {
-      const uis = await listPluginUis(recent);
-      if (uis.plugins.some((plugin) => plugin.id === panel.plugin)) return { id: recent, created: false };
-    } catch {
-      // 那段对话删了或打不开：新建一段
-    }
-  }
+  const recent = await recentWith(panel.plugin);
+  if (recent) return { id: recent, created: false };
   return { id: await startPluginConversation(() => createConversation(panel.title)), created: true };
 }
 
@@ -56,7 +76,11 @@ function useOpenPanel() {
     onSuccess: ({ id, created, panel }) => {
       if (created) void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
       navigate(`/chat/${id}`, {
-        state: { source: 'server', openPlugin: { plugin: panel.plugin, ui: panel.ui } },
+        // 新建的在云端；最近那段可能是本机的，不说死，会话页自己问
+        state: {
+          ...(created ? { source: 'server' } : {}),
+          openPlugin: { plugin: panel.plugin, ui: panel.ui },
+        },
       });
     },
     onError: (error) => toast.error(readableError(error, '没能打开这个插件，请稍后重试')),
@@ -73,6 +97,7 @@ export function PluginCard({
   readonly onChanged: () => Promise<unknown>;
 }) {
   const [viewing, setViewing] = useState(false);
+  const start = useStart();
   const open = useOpenPanel();
   const toggle = useMutation({
     mutationFn: row.toggle,
@@ -126,7 +151,12 @@ export function PluginCard({
       onCheckedChange={(enabled) => toggle.mutate(enabled)}
     />
   );
-  const status = row.locked ? (
+  const openers = row.own ? slotItems('plugins.page').filter((item) => item.usable()) : [];
+  // 有自己的页面、这里打得开的，「打开」就是那一页，不再放第二个
+  const use = row.own?.page && openers.length > 0 ? undefined : row.use;
+  const status = row.desktopOnly ? (
+    <span title="它只能在桌面端的本机对话里用">{row.status}</span>
+  ) : row.locked ? (
     <span className="kw-cap-card-lock" title={row.fixed}>
       <Lock aria-hidden />
       {row.status}
@@ -147,6 +177,14 @@ export function PluginCard({
         onOpen={() => setViewing(true)}
         actions={
           <>
+            {row.own
+              ? openers.map(({ Component }, index) => (
+                  <Component
+                    key={`page-${index}`}
+                    plugin={{ name: row.name, title: row.title, ...row.own! }}
+                  />
+                ))
+              : null}
             {row.panel ? (
               <Button
                 color="secondary"
@@ -157,18 +195,18 @@ export function PluginCard({
               >
                 打开
               </Button>
-            ) : mine && row.source === 'personal' ? null : (
-              // 没有界面可打开的：底部一个「查看」打开详情（同点名字），每张卡片底部都有一个动作
+            ) : use ? (
               <Button
                 color="secondary"
-                variant="ghost"
+                variant="outline"
                 size="sm"
-                aria-label={`查看「${row.title}」`}
-                onClick={() => setViewing(true)}
+                aria-label={`${use.label}「${row.title}」`}
+                loading={start.isPending}
+                onClick={() => start.mutate(use)}
               >
-                查看
+                {use.label}
               </Button>
-            )}
+            ) : null}
             {extra.map(({ Component }, index) => (
               <Component key={index} plugin={{ id: row.id, name: row.name, title: row.title }} />
             ))}

@@ -218,10 +218,45 @@ export interface MySkillsExtra {
   readonly Component: ComponentType<{ readonly keyword: string }>;
 }
 
+/**
+ * 扩展给「我的技能」分出的一组（例如系统替本人学来的技能）：列表分成两段，其余的（rest，本人自己的）在前、
+ * 这一组（label，标题下面一行 note）在后；卡片灰字那行前面加 marks 给的字（和灰字同一分量）。是个钩子（照 GoalPanelOwner.useOwns，
+ * 登记表启动时就定了，每次渲染调的个数和顺序都一样），扩展在里面取自己的数据；还没取到、或这一组是空的时返回
+ * undefined，页面照原样不分段。只认第一个登记的。
+ */
+export interface MySkillsGroup {
+  readonly useGroup: () =>
+    | {
+        readonly label: string;
+        readonly rest: string;
+        readonly note?: ReactNode;
+        readonly ids: ReadonlySet<string>;
+        readonly marks?: (skillId: string) => readonly string[];
+      }
+    | undefined;
+}
+
 /** 技能卡片、技能行上扩展加的操作：kind 是扩展登记的技能类型（普通技能没有），扩展按它决定给不给 */
 export interface SkillItemAction {
   readonly Component: ComponentType<{
     readonly skill: { readonly id: string; readonly name: string; readonly kind?: string };
+  }>;
+}
+
+/**
+ * 插件自带的页面、配置页（在 DSH 官方客户端里的）的「打开」「我的设置」，page、config 是它有没有这一样。
+ * 只有本机宿主上有官方客户端，网页端打不开，不画。
+ */
+export interface PluginPageOpener {
+  /** 这里打不打得开：打不开时卡片不放这两个按钮 */
+  readonly usable: () => boolean;
+  readonly Component: ComponentType<{
+    readonly plugin: {
+      readonly name: string;
+      readonly title: string;
+      readonly page: boolean;
+      readonly config: boolean;
+    };
   }>;
 }
 
@@ -337,11 +372,19 @@ export interface AuditSentences {
   readonly sentences: Readonly<Record<string, string>>;
 }
 
+/** 扩展的 API Key 权限范围（例如扩展的对外 MCP 端点要的）：后端照样认任何合格式的范围名，这里只管建 Key 时能选、列表里显示中文名。 */
+export interface ApiKeyScopeItem {
+  readonly value: string;
+  readonly label: string;
+}
+
 export interface ExtensionSlots {
   /** 使用端侧栏「新对话」下面的入口（例如知识库），按注册顺序排 */
   'app.nav': NavItem;
   /** 左栏会话区的本机文件夹（见 SidebarWorkspacesItem，只登记一份） */
   'app.sidebar.workspaces': SidebarWorkspacesItem;
+  /** 左栏底部账号旁边的一个状态按钮（见 SidebarStatusItem） */
+  'app.sidebar.status': SidebarStatusItem;
   /** 管理后台侧栏的菜单项 */
   'admin.nav': AdminNavEntry;
   /** 审计页里扩展动作的句子（见 AuditSentences） */
@@ -356,6 +399,8 @@ export interface ExtensionSlots {
   'app.routes': RouteObject;
   /** 个人设置页的标签页，排在内置标签页之后 */
   'settings.tabs': TabItem;
+  /** 创建 API Key 时能选的权限范围，排在内置的后面（见 ApiKeyScopeItem）；列表里也按它显示中文名 */
+  'settings.apiKeyScopes': ApiKeyScopeItem;
   /** 个人设置「我的用量」最上面的一块（例如本月额度）；没注册时只有用量明细 */
   'settings.usage.top': PanelItem;
   /** 插件页「我的插件」上沿、「上传插件」旁边的按钮（例如扩展的「创建插件」）：这个人在这里能装个人插件时放出来（只给
@@ -363,6 +408,8 @@ export interface ExtensionSlots {
   'plugins.actions': PanelItem;
   /** 插件页「我的插件」每张卡片上的操作（例如扩展的「修改」）：只给自己装的、云端能用的个人插件 */
   'plugins.item.actions': PluginItemAction;
+  /** 插件卡片上打开插件自带页面、配置页的按钮（开着、装得上、有页面或配置页的才问） */
+  'plugins.page': PluginPageOpener;
   /** 技能页「我的技能」上沿、「上传技能包」旁边的按钮（例如扩展的「创建技能」）：能不能用由扩展自己判断，用不了就不画 */
   'skills.actions': PanelItem;
   /** 技能页「我的技能」每张卡片上的操作（例如扩展的「修改」） */
@@ -373,8 +420,12 @@ export interface ExtensionSlots {
   'skills.kind.preview': KindPreview;
   /** 「我的技能」下面扩展加的一块（例如扩展那种技能还没发布的草稿）；keyword 是搜索框里的字 */
   'skills.mine.extra': MySkillsExtra;
+  /** 扩展给「我的技能」分出的一组：列表分两段、卡片上加标记（见 MySkillsGroup） */
+  'skills.mine.group': MySkillsGroup;
   /** 管理后台「模型」页的标签页（例如扩展自己的服务配置），排在内置标签页之后 */
   'admin.models.tabs': TabItem;
+  /** 管理后台「技能」页的标签页（例如扩展自己的技能相关设置），排在内置标签页之后 */
+  'admin.skills.tabs': TabItem;
   /** 管理后台「用量」页的标签页（例如额度），排在「统计」之后；没注册时用量页没有标签栏 */
   'admin.usage.tabs': TabItem;
   /** 对话里点引用时打开原文预览（按定位高亮）；没有注册的知识源仍跳它给的原文链接 */
@@ -423,6 +474,14 @@ export interface ExtensionSlots {
 /** 一块由扩展给出的页面内容。 */
 export interface PanelItem {
   readonly children: ReactNode;
+}
+
+/**
+ * 左栏底部账号旁边的状态按钮（位置同官方的更新按钮：设置入口旁边），没事时什么都不画。收起侧栏时放不下字，
+ * 改画在「展开侧栏」按钮上，compact 为真，只画一个不能点的小圆点。
+ */
+export interface SidebarStatusItem {
+  readonly Component: ComponentType<{ readonly compact: boolean }>;
 }
 
 export type SlotName = keyof ExtensionSlots;

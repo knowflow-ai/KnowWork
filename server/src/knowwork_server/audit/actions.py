@@ -165,8 +165,10 @@ ROUTE_ACTIONS: dict[tuple[str, str], ActionSpec] = {
 
 
 # 不记审计的写接口：宿主回调的内容检查（模型输出时每几十个字查一次，记了会把审计表刷满）。命中的那一次由检查服务
-# 另记 content_safety.blocked，不会漏
-UNAUDITED_ROUTES: frozenset[tuple[str, str]] = frozenset({("POST", "/api/extensions/content-safety/check")})
+# 另记 content_safety.blocked，不会漏。联网搜索的回调同样不逐次记：按天按人另记用量（websearch/service.py）
+UNAUDITED_ROUTES: frozenset[tuple[str, str]] = frozenset({
+    ("POST", "/api/extensions/content-safety/check"),
+    ("POST", "/api/extensions/web/search"), ("POST", "/api/extensions/web/fetch")})
 
 
 def _derived(method: str, route: str) -> ActionSpec:

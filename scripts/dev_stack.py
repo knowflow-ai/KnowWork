@@ -172,6 +172,7 @@ def main() -> int:
                      "KNOWWORK_MODEL_BASE_URL": f"{internal}/internal/model/v1",
                      "KNOWWORK_TOOLS_BASE_URL": f"{internal}/internal/extensions/tools",
                      "KNOWWORK_SKILLS_BASE_URL": f"{internal}/internal/extensions/skills",
+                     "KNOWWORK_WEB_BASE_URL": f"{internal}/internal/extensions/web",
                      "KNOWWORK_CONTENT_SAFETY_BASE_URL": f"{internal}/internal/extensions/content-safety",
                      "KNOWWORK_ACTIVATION_BASE_URL": f"{internal}/internal/host/v1",
                      # 宿主官方凭据服务的记录（个人助理的机器人密钥）存业务服务，同部署

@@ -96,6 +96,8 @@ class Settings(BaseSettings):
     # Docker，同会话沙箱）；process 直接起进程（只给本机开发，插件代码没有隔离）；别的名字是扩展提供的沙箱后端
     # （sandbox/providers.py），试装宿主起在它上面，要会话沙箱也用它
     plugin_trial: str = Field(default="off", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
+    # 从 npm 添加插件时用的软件源（在会话沙箱里取，要沙箱能访问它）；国内可以换成镜像站，或公司自己的 npm 仓库
+    plugin_npm_registry: str = Field(default="https://registry.npmjs.org", pattern=r"^https?://[^\s'\"]+$")
     # 插件界面联网（方案 tech-design-plugin-ui 8.3）：界面在清单里声明能连的地址（connectDomains）、能加载资源的地址
     # （resourceDomains），照 ChatGPT Apps 的 widgetCSP。off（默认）声明了也不生效，界面什么地址都连不了；on 按清单放行。
     # plugin_ui_domains 是部署允许的地址（逗号分隔，写法同清单，可以写 https://*.corp.com）：设了就只放行清单里落在它里面的，
@@ -154,6 +156,8 @@ class Settings(BaseSettings):
     # 工具令牌续期：单次签发 / 轮换的超时与一轮内的并发上限。
     tool_token_call_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
     tool_token_renew_concurrency: int = Field(default=8, ge=1, le=64)
+    # 对外 MCP 端点（mcp_endpoints.py）每把 API Key 同时进行的请求数，超了回 429；每个端点、每个副本各算一份
+    mcp_max_concurrency: int = Field(default=4, ge=1, le=256)
 
     # 部署的版本号，系统信息页显示；镜像构建或 compose 传入，本机开发是 dev。
     version: str = "dev"

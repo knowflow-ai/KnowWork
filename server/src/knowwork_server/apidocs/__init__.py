@@ -5,9 +5,12 @@
 - 每个接口的标题取处理函数说明的第一行，其余行是详细说明；
 - 按路径分成中文的组（TAGS、tag_of），扩展的接口用它自己路由上的组名；
 - 声明两种认证：API Key（Authorization: Bearer ak_…）与浏览器登录的 Cookie，页面上「Authorize」填了 Key 就能试；
-  登录、初始化、品牌、健康检查这些不用认证的单独标出。
+  登录、初始化、品牌、健康检查这些不用认证的单独标出；
+- MCP 端点（mcp_endpoints.py）不是普通接口，OpenAPI 里没有：首页按装上的端点（含扩展登记的）列出地址、范围、工具与
+  客户端配置示例。
 """
 
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -16,6 +19,8 @@ from fastapi.openapi.docs import get_swagger_ui_html
 from fastapi.openapi.utils import get_openapi
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
+
+from ..mcp_endpoints import McpServer, McpTool
 
 DOCS_PATH = "/api/docs"
 OPENAPI_PATH = "/api/openapi.json"
@@ -28,8 +33,34 @@ DESCRIPTION = """KnowWork 的全部接口。
   API Key 在「个人设置 → API Key」新建，建的时候选权限范围，只能调范围内的接口。
 - **工作空间**：路径里的 `{workspace_id}` 是空间编号，只有一个空间时是 `default`。
 - **错误**：统一返回 `{"detail": "说明"}`，说明面向用户，不含内部细节。
-- **对外知识接口**：`/api/v1/knowledge*`，权限范围 `knowledge:read`；同样的能力也以 MCP 提供（`/api/v1/mcp`，流式 HTTP）。
+- **对外知识接口**：`/api/v1/knowledge*`，权限范围 `knowledge:read`；同样的能力也以 MCP 提供（见下面的 MCP 端点）。
 """
+MCP_HEAD = """
+## MCP 端点
+
+给外部智能体用的 MCP 服务（Streamable HTTP，无状态）。用 API Key 认证（`Authorization: Bearer ak_…`），Key 要绑定工作空间、
+带上端点要求的范围；能查到什么按 Key 所属的人的权限算。每把 Key 同时进行的请求数有上限，超了返回 429。
+"""
+MCP_EXAMPLE = """
+客户端配置示例（把地址换成你的域名，填上自己的 API Key）：
+
+```json
+{{"mcpServers": {{"knowwork": {{"type": "http", "url": "https://<你的域名>{path}",
+  "headers": {{"Authorization": "Bearer ak_…"}}}}}}}}
+```
+"""
+
+
+def _tool_name(tool: McpTool) -> str:
+    return f"{tool.name}（另要范围 `{tool.scope}`）" if tool.scope else tool.name
+
+
+def mcp_description(servers: Sequence[McpServer]) -> str:
+    if not servers:
+        return ""
+    lines = [f"- `{s.path}`：{s.endpoint.title}，范围 `{s.endpoint.scope}`，工具 "
+             f"{'、'.join(_tool_name(t) for t in s.endpoint.tools)}" for s in servers]
+    return MCP_HEAD + "\n" + "\n".join(lines) + "\n" + MCP_EXAMPLE.format(path=servers[-1].path)
 
 # 组名与说明，按这个顺序排
 TAGS: tuple[tuple[str, str], ...] = (
@@ -61,7 +92,7 @@ TAGS: tuple[tuple[str, str], ...] = (
 _SEGMENTS = {
     "conversations": "对话", "attachments": "对话", "answer-modes": "对话", "chat-models": "对话", "runs": "运行记录", "usage": "用量", "insights": "问答大盘", "channels": "渠道", "assistant": "渠道",
     "knowledge-sources": "知识源", "knowledge-bases": "知识源", "mcp-servers": "工具（MCP）", "enterprise-mcp": "工具（MCP）", "skills": "技能",
-    "skill-submissions": "技能", "platform-skills": "技能", "workflow-runs": "工作流", "jobs": "后台任务", "audit-logs": "审计", "content-safety": "内容安全", "plugins": "插件", "plugin-uis": "插件", "members": "成员与权限",
+    "skill-submissions": "技能", "platform-skills": "技能", "workflow-runs": "工作流", "jobs": "后台任务", "audit-logs": "审计", "content-safety": "内容安全", "plugins": "插件", "plugin-uis": "插件", "web-search": "插件", "members": "成员与权限",
     "departments": "成员与权限", "groups": "成员与权限", "grants": "成员与权限", "invitations": "成员与权限",
     "users": "成员与权限", "org-departments": "成员与权限", "member-rules": "成员与权限",
 }
@@ -133,8 +164,9 @@ def _operation(path: str, operation: dict[str, Any]) -> None:
         operation["security"] = []
 
 
-def build_schema(app: FastAPI) -> dict[str, Any]:
-    schema = get_openapi(title="KnowWork 接口文档", version=app.version, description=DESCRIPTION, routes=app.routes)
+def build_schema(app: FastAPI, mcp: Sequence[McpServer] = ()) -> dict[str, Any]:
+    schema = get_openapi(title="KnowWork 接口文档", version=app.version, description=DESCRIPTION + mcp_description(mcp),
+                         routes=app.routes)
     for path, item in schema.get("paths", {}).items():
         for method, operation in item.items():
             if method in ("get", "post", "put", "patch", "delete"):
@@ -154,14 +186,14 @@ def build_schema(app: FastAPI) -> dict[str, Any]:
     return schema
 
 
-def install(app: FastAPI) -> None:
-    """挂上接口文档。要在全部路由都挂好之后调：OpenAPI 描述第一次被请求时才生成，之后缓存。"""
+def install(app: FastAPI, mcp: Sequence[McpServer] = ()) -> None:
+    """挂上接口文档。要在全部路由都挂好之后调：OpenAPI 描述第一次被请求时才生成，之后缓存。mcp：装上的 MCP 端点。"""
     app.mount(f"{DOCS_PATH}/assets", StaticFiles(directory=STATIC), name="api-docs-assets")
     cache: dict[str, Any] = {}
 
     def openapi() -> dict[str, Any]:
         if "schema" not in cache:
-            cache["schema"] = build_schema(app)
+            cache["schema"] = build_schema(app, mcp)
         return cache["schema"]
 
     app.openapi = openapi  # type: ignore[method-assign]

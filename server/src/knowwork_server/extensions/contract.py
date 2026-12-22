@@ -28,6 +28,7 @@ from ..conversations.mention_kinds import MentionKinds
 from ..conversations.quota import QuotaPolicies
 from ..conversations.scopes import ConversationScopes
 from ..conversations.summaries import Contributor
+from ..conversations.transcripts import Transcripts
 from ..conversations.turn_context import TurnContextHook
 from ..conversations.turn_state import TurnStateHook
 from ..docparse.kinds import ParserKinds
@@ -47,6 +48,7 @@ from ..jobs.gate import Gate, LocalGate
 from ..knowledge.answer_check import AnswerJudged
 from ..knowledge.links import LinkSigner
 from ..knowledge.provided import ProvidedSources
+from ..mcp_endpoints import McpEndpoints
 from ..models.client import ModelClient
 from ..models.recorder import UsageReader
 from ..office import OfficeRuntime
@@ -116,9 +118,12 @@ class ApiContext:
     profiles: ProfileLookup | None = None
     # 按用户 id 取他的登录邮箱与各外部来源的账号名、工号、手机号（identity/lookup.py），给扩展按「本人」写规则；没给时按取不到身份处理
     identities: IdentityLookup | None = None
-    # 登记回合结束时要做的事（conversations/summaries.py 的 contribute(名字, 函数)）：拿到这一轮的提问、回答、状态与提问人，
-    # 例如记忆排后台提取；返回的字典写进运行记录的 facts[名字]，返回 None 就不写。没给时登记了也不会被调用
+    # 登记回合结束时要做的事（conversations/summaries.py 的 contribute(名字, 函数)）：拿到这一轮的提问、回答、状态、提问人
+    # 与工具调用次数，例如记忆排后台提取；返回的字典写进运行记录的 facts[名字]，返回 None 就不写。没给时登记了也不会被调用
     on_turn_ended: Callable[[str, Contributor], None] = lambda name, contributor: None
+    # 对话过程的只读摘录（conversations/transcripts.py）：用户的话、助手回答、工具调用与结果、技能加载，截断并遮掉凭据，
+    # 只给会话的主人。扩展要回看一段对话怎么做下来的（例如复盘）时用；没给时扩展不挂这类功能
+    transcripts: Transcripts | None = None
     # 企业技能的管理（系统管理员）：上传、换版本、发布、启停、删除、发给哪些空间、从空间技能收为企业技能。
     # 存储与会话里的三段清单在开源，管理的接口与页面由扩展提供；没给时扩展不挂企业技能的管理视图
     platform_skills: PlatformSkillAdmin | None = None
@@ -195,6 +200,9 @@ class ApiContext:
     # 审计页里扩展资源的名字（audit/names.py，audit_names.add(资源类型, 取名函数)）：例如知识库，审计写「修改了知识库『差旅』」
     # 而不是编号。动作名在路由上用 audit.actions.audited 声明，句子由前端插槽 audit.sentences 给
     audit_names: NameResolvers = field(default_factory=NameResolvers)
+    # 对外的 MCP 端点（mcp_endpoints.py）：扩展 mcp.register(McpEndpoint(...)) 登记一组工具和要求的 API Key 范围，挂在
+    # /api/v1/mcp/<名字>。判身份（范围、绑定的空间、是成员）、无状态、限并发都由业务服务做，处理函数拿到调用者和校验过的参数
+    mcp: McpEndpoints = field(default_factory=McpEndpoints)
 
 
 @dataclass(frozen=True)
@@ -223,6 +231,8 @@ class WorkerContext:
     identities: IdentityLookup | None = None
     # 替用户发起后台对话（conversations/background.py）：建会话、按回答方式发一轮、看状态、取消；会话不进本人的「最近」
     turns: BackgroundTurns | None = None
+    # 同 ApiContext.transcripts（后台任务回看一段对话，例如按它起草复盘的输入）
+    transcripts: Transcripts | None = None
     # 登记「判断回答答上了没有」（knowledge/answer_check.py）判完一批后要做的事：on_answers_judged(名字, 函数)，函数在任务
     # 收尾的事务里拿到（会话, 空间），只在这次确实判出了结果时叫，例如知识库接着排一次找建议。出错只记日志
     on_answers_judged: Callable[[str, AnswerJudged], None] = lambda name, hook: None

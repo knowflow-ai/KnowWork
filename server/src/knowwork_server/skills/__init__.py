@@ -68,12 +68,13 @@ def build_skills(master_key: str, sessionmaker: async_sessionmaker, access: Acce
     kinds = SkillKinds()
     service = SkillService(sessionmaker, access, blobs, basic_tools=basic_tools, env_box=env_box, kinds=kinds)
     bundled_skills = BundledSkills(bundled)
+    available = SkillAvailability(catalog, bundled_skills)
     runs = SkillRunStore(sessionmaker)
     submissions = SubmissionService(sessionmaker, access, blobs, limits=service.limits)
     return Skills(
         service=service,
         submissions=submissions,
-        available=SkillAvailability(catalog, bundled_skills),
+        available=available,
         layers=UpperSkills(sessionmaker, access, bundled_skills, kinds=kinds),
         platform=PlatformSkillAdmin(sessionmaker, access, service),
         environment=SkillEnvironment(sessionmaker, catalog, env_box,
@@ -83,7 +84,7 @@ def build_skills(master_key: str, sessionmaker: async_sessionmaker, access: Acce
         runs=runs,
         run_query=SkillRunQuery(sessionmaker),
         kinds=kinds,
-        for_extensions=ExtensionSkills(service, catalog, kinds, runs),
+        for_extensions=ExtensionSkills(service, catalog, kinds, runs, available),
     )
 
 

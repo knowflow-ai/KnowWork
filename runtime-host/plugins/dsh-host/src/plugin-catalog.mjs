@@ -17,6 +17,19 @@ export const BUILTIN_PLUGINS = Object.freeze({
       { id: 'command-goal', name: '@deepseek-ai/dsh-command-goal' },
     ],
   },
+  // 联网搜索：官方的网页工具（web_search、web_fetch）。它们用的网页服务 dsh-web 和我们的提供方 web-access.mjs 挂在环境层的全局，
+  // 去哪里搜、在哪里读由提供方定；没配搜索服务商等情况由业务服务在策略里收掉对应的工具。
+  // 照官方 standard 预设的配置，改两处：一次搜索最多带 5 个查询（官方 10，按次计费，收一收）；读取放宽到 60 秒（官方默认 30，
+  // 云端这段对话第一次用执行环境时要先起容器）
+  'web-search': {
+    rows: [
+      {
+        id: 'tool-web',
+        name: '@deepseek-ai/dsh-tool-web',
+        config: { fetch: true, searchTimeoutMs: 60_000, fetchTimeoutMs: 60_000, searchMaxQueries: 5 },
+      },
+    ],
+  },
 })
 
 const KEY = /^[a-z][a-z0-9-]{0,47}$/
@@ -29,4 +42,25 @@ export function pluginKeysOf(raw) {
     throw new Error(`plugins 必须是不超过 ${MAX_PLUGINS} 个插件键的数组`)
   }
   return [...new Set(raw)].sort()
+}
+
+export const MAX_SETTINGS_BYTES = 4096 // 同业务服务 plugins/hooks.py 的上限：一个插件的设置只放小东西
+
+/**
+ * 合同里的 pluginSettings（插件键 → 这个插件按空间的设置，业务服务 plugins/hooks.py 登记的回调给的）：校验过、冻结的副本；
+ * 不带就是没有。宿主插件按自己的键读（state.mjs 的 pluginSettingsOf，方案 tech-design-preset-plugins 4.4）
+ */
+export function pluginSettingsOf(raw) {
+  if (raw === undefined) return Object.freeze({})
+  const isObject = (value) => value !== null && typeof value === 'object' && !Array.isArray(value)
+  if (!isObject(raw) || Object.keys(raw).length > MAX_PLUGINS) {
+    throw new Error(`pluginSettings 必须是不超过 ${MAX_PLUGINS} 个插件键的对象`)
+  }
+  return Object.freeze(Object.fromEntries(Object.entries(raw).map(([key, value]) => {
+    if (!KEY.test(key) || !isObject(value)) throw new Error('pluginSettings 的键要是插件键、值要是对象')
+    if (Buffer.byteLength(JSON.stringify(value)) > MAX_SETTINGS_BYTES) {
+      throw new Error(`pluginSettings 里 ${key} 的设置超过 ${MAX_SETTINGS_BYTES} 字节`)
+    }
+    return [key, Object.freeze(structuredClone(value))]
+  })))
 }

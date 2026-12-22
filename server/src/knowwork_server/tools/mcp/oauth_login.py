@@ -46,6 +46,7 @@ class Probe:
     dynamic_registration: bool
     scope: str | None
     redirect_uri: str
+    cleartext: bool = False  # 授权服务器走 http（内网 IP），授权码与令牌明文传输：界面提示
 
 
 @dataclass(frozen=True)
@@ -123,7 +124,8 @@ class McpOAuthLogin:
         server = found.server
         return Probe(oauth=server is not None, needs_credentials=found.challenged,
                      dynamic_registration=server is not None and server.registration_endpoint is not None,
-                     scope=server.scope if server else None, redirect_uri=self.redirect_uri)
+                     scope=server.scope if server else None, redirect_uri=self.redirect_uri,
+                     cleartext=server is not None and server.cleartext)
 
     async def prepare(self, url: str, *, client_id: str | None, client_secret: str | None,
                       scope: str | None) -> Prepared:

@@ -101,7 +101,8 @@ CONTENT_CODES = {"CONTENT_BLOCKED": "content_blocked", "CHECK_UNAVAILABLE": "che
 # 记一条 agent/inbox/spliced（起点、移掉几条、插入哪些，同 Array.splice）。用户点停止时官方连排着的一起取消，那次移除带
 # outcome: canceled，但不写移掉的是哪条，要照官方对话界面（dsh-client-ui-trajectory）回放坐标认出来；开轮、开步时领走
 # 是不带 outcome 的移除。被取消的那条从没进会话（不会有它的 user/message），投影成一条 item.failed 告诉前端，
-# 不然页面上那条一直挂着「思考中」
+# 不然页面上那条一直挂着「思考中」。官方的普通删除也带 outcome: canceled：排队栏里删掉一条、插话（先删再交给这一轮）
+# 在日志里和随停止取消分不出来，只有发起操作的页面知道，前端自己记着跳过（useDiscardedBack）
 INBOX_EVENT = "agent/inbox/spliced"
 INBOX_TARGETS = {"next-turn": "queued_turn", "next-step": "queued_step"}
 # 排队栏（2026-12-18 起，照官方 QueueDock）：下一轮里用户发的消息每次变化推一条整列快照（item_id 固定 queue），带原话
@@ -528,11 +529,14 @@ def _inbox(state: ProjectionState, payload: dict, seq: int, time: int) -> tuple[
     if start < 0 or removed < 0 or start + removed > len(queued):  # 重启前排进来的，坐标对不上：不认
         reset = replace(state, **{field: ()})
         return _queue_shown(reset, [], [], seq, time) if field == "queued_turn" else (reset, [])
+    put_in = [str(m.get("id")) for m in inserted if isinstance(m, dict) and m.get("id")]
     gone = queued[start:start + removed]
-    queued[start:start + removed] = [str(m.get("id")) for m in inserted if isinstance(m, dict) and m.get("id")]
+    queued[start:start + removed] = put_in
+    # 同一次插回的编号不算丢弃：排队栏改原话是官方 inbox.replace，删一条插回同一个编号，也带 outcome: canceled
+    # （同官方收件箱投影 dsh-agent-loop 0.2.3-alpha.4 的 src/inbox.ts：取消集合里去掉这次 inserted 的）
     events = [] if payload.get("outcome") != "canceled" else [
         _event("item.failed", seq=seq, turn=None, time=time, item_id=message_id, kind="message",
-               data={"role": "user", "reason": "canceled"}) for message_id in gone]
+               data={"role": "user", "reason": "canceled"}) for message_id in gone if message_id not in put_in]
     state = replace(state, **{field: tuple(queued)})
     if field != "queued_turn":
         return state, events

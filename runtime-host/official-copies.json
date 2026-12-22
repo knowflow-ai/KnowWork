@@ -781,6 +781,32 @@
       ],
       "note": "收起左栏：网页 ⌥⌘B（桌面端 ⌘B）",
       "sha256": "9c400ab358e6026afa4c14b9098b12907ae7f515f261e0f9eed2958dcf8f9ac5"
+    },
+    {
+      "source": "@deepseek-ai/dsh-web-deepseek-api/src/search.ts",
+      "copies": [
+        "server/src/knowwork_server/websearch/deepseek.py"
+      ],
+      "note": "搜索的请求、结果映射与错误对应",
+      "sha256": "09fb7f8951fc965582c12e82740e0913925f18935031d57e2b5efca811dc58c9"
+    },
+    {
+      "source": "@deepseek-ai/dsh-web-deepseek-api/src/fetch.ts",
+      "copies": [
+        "server/src/knowwork_server/websearch/deepseek.py"
+      ],
+      "note": "网页读取的请求、结果映射与错误对应",
+      "sha256": "98c9e201312a061c8fcadaa1d8091f581655152d9db43dc61b2e16d4d59f21c6"
+    },
+    {
+      "source": "@deepseek-ai/dsh-web-deepseek-api/src/index.ts",
+      "excerpt": "function latestUserQuestion(",
+      "block": true,
+      "copies": [
+        "runtime-host/plugins/dsh-host/src/web-access.mjs"
+      ],
+      "note": "用户原话的取法（没导出）",
+      "sha256": "36f10ba7180a6333729baf1e856088de6bc7b41dc7e25ddecd8bc69c043aa944"
     }
   ]
 }

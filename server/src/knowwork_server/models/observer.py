@@ -19,14 +19,18 @@ OwnerLookup = Callable[[str], Awaitable[str | None]]
 CancelTurn = Callable[[str], Awaitable[None]]
 # 对话 → 库里最近记下的请求模型（conversations.runlog.last_requested_model）
 ModelLookup = Callable[[str], Awaitable[str | None]]
+# 对话 → 现在这一轮是不是系统替本人发起的（用量只算空间）
+SpaceOnly = Callable[[str], Awaitable[bool]]
 
 
 class UsageObserver:
     def __init__(self, recorder, owner_of: OwnerLookup, cancel_turn: CancelTurn, *, default_model: str,
-                 max_calls_per_turn: int, model_of: ModelLookup | None = None) -> None:
+                 max_calls_per_turn: int, model_of: ModelLookup | None = None,
+                 space_only: SpaceOnly | None = None) -> None:
         self._recorder = recorder
         self._owner_of = owner_of
         self._model_of = model_of
+        self._space_only = space_only
         self._cancel_turn = cancel_turn
         self._default_model = default_model
         self._limit = max_calls_per_turn
@@ -74,7 +78,8 @@ class UsageObserver:
             if user_id is None:
                 log.warning("usage for unknown conversation %s dropped", entry.conversation_id)
                 return
-            await self._recorder.record(replace(entry, user_id=user_id))
+            space_only = self._space_only is not None and await self._space_only(entry.conversation_id)
+            await self._recorder.record(replace(entry, user_id=user_id, space_only=space_only))
         except Exception:
             log.exception("recording usage for %s failed", entry.conversation_id)
 

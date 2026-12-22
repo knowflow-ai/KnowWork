@@ -41,7 +41,7 @@ export function optionId(index: number): string {
 export function activeOption(menu: MentionMenu): string | undefined {
   return menu.open && menu.rows[menu.active] ? optionId(menu.active) : undefined;
 }
-const EMPTY: MentionOptions = { bases: [], services: [], skills: [], extensions: [] };
+const EMPTY: MentionOptions = { bases: [], services: [], skills: [], extensions: [], plugins: [] };
 const SEARCH_DELAY = 200;
 /** 直接输入查找时，工作文件夹里露前几项 */
 const FLAT_FILES = 5;
@@ -83,6 +83,7 @@ function narrowed(options: MentionOptions, by: MentionNarrowing | undefined): Me
     extensions: by.extension
       ? options.extensions.map((e) => ({ ...e, items: e.items.filter((i) => by.extension!(e.kind, i.id)) }))
       : options.extensions,
+    plugins: options.plugins,
   };
 }
 

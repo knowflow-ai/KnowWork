@@ -60,9 +60,12 @@ function Components({ items }: { readonly items: readonly PluginComponent[] }) {
 
 export function PluginDetail({
   view,
+  settings,
   onClose,
 }: {
   readonly view: PluginDetailView;
+  /** 这个插件自己的设置（PluginSettings.tsx），只有管理页给 */
+  readonly settings?: ReactNode;
   readonly onClose: () => void;
 }) {
   const document: ReactNode =
@@ -77,6 +80,7 @@ export function PluginDetail({
         {view.subtitle ? <p className="kw-plugin-detail-sub">{view.subtitle}</p> : null}
         {view.description ? <p className="kw-plugin-detail-desc">{view.description}</p> : null}
       </div>
+      {settings}
       {document}
       {view.components.length > 0 ? (
         <section className="kw-detail-section">

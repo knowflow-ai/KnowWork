@@ -9,6 +9,7 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
+from knowwork_server.app import _space_usage_lookup
 from knowwork_server.conversations.answer_modes import AnswerMode, AnswerModes
 from knowwork_server.conversations.background import (
     AUDIENCE,
@@ -21,6 +22,7 @@ from knowwork_server.conversations.background import (
 from knowwork_server.conversations.listeners import Broadcaster
 from knowwork_server.conversations.models import Conversation, RunEvent, RunSummary
 from knowwork_server.conversations.pump import EventPump, PumpTimings
+from knowwork_server.conversations.quota import QuotaPolicies, TurnStart
 from knowwork_server.conversations.replay import EventFeed
 from knowwork_server.conversations.service import ConversationService
 from knowwork_server.conversations.writer import BatchWriter
@@ -48,8 +50,16 @@ async def world(app_db):
     writer = BatchWriter(sessionmaker)
     broadcaster = Broadcaster()
     pump = EventPump(kernel, sessionmaker, writer, broadcaster, timings=PumpTimings(idle_timeout=0.2))
+    asked: list[TurnStart] = []
+
+    async def record(start: TurnStart) -> None:
+        asked.append(start)
+
+    quota = QuotaPolicies()
+    quota.set(record)
     service = ConversationService(kernel, sessionmaker, pump, EventFeed(sessionmaker, writer, broadcaster,
-                                                                         pump.produced_upto), answer_modes=MODES)
+                                                                         pump.produced_upto), answer_modes=MODES,
+                                  quota=quota)
     picks: dict[str, str | None] = {"background": None}
 
     async def background_model() -> str | None:
@@ -63,7 +73,7 @@ async def world(app_db):
     local = LocalBackground(service, member=lambda user, ws: (user, ws) in MEMBERS)
     yield SimpleNamespace(kernel=kernel, service=service, http=http, sessionmaker=sessionmaker,
                           turns=BackgroundTurns("http://internal", background_signer(MASTER), http), local=local,
-                          picks=picks)
+                          picks=picks, asked=asked)
     await http.aclose()
     await pump.close()
     await engine.dispose()
@@ -110,6 +120,20 @@ async def test_batch_work_asks_with_the_background_model_once_one_is_picked(worl
     third = await turns.create("ws_a", "u1", title="评测：上个月净收入")
     await turns.send("ws_a", "u1", third, "上个月净收入多少")
     assert kernel.sent[-1].model is None, "没声明的照旧用对话默认模型"
+
+
+async def test_system_started_turns_tell_the_quota_check_they_are_learning(world):
+    """复盘这类系统替本人发起的后台对话标成 learning，额度怎么算交给配额扩展；不标的照旧算本人发起（user）。
+    定时任务、长任务这类别的来源不能经后台对话冒充。"""
+    turns = world.turns
+    review = await turns.create("ws_a", "u1", title="复盘")
+    await turns.send("ws_a", "u1", review, "复盘这段对话", trigger="learning")
+    draft = await turns.create("ws_a", "u1", title="起草：订单表")
+    await turns.send("ws_a", "u1", draft, "起草")
+    assert [(start.conversation_id, start.trigger) for start in world.asked] == [(review, "learning"), (draft, "user")]
+    with pytest.raises(BackgroundTurnError) as caught:
+        await turns.send("ws_a", "u1", draft, "起草", trigger="schedule")
+    assert caught.value.status == 422
 
 
 async def test_background_conversations_can_carry_a_session_preset(world):
@@ -209,3 +233,15 @@ async def test_local_background_takes_a_chosen_id_and_checks_like_the_internal_p
             assert (await session.get(Conversation, "exc_1")).background is True
         page = await world.service.list_page(workspace_id="ws_a", user_id="u1")
     assert [c.id for c in page.items] == ["exc_2"], "不藏起来的进本人的「最近」"
+
+
+async def test_usage_of_a_review_is_marked_for_the_space_until_the_person_takes_over(world):
+    """系统替本人发起的那一轮标成只算空间；本人接着在同一段对话里发，就变回算他的。"""
+    space_only = _space_usage_lookup(world.sessionmaker)
+    conversation_id = await world.turns.create("ws_a", "u1", title="复盘")
+    with in_workspace("ws_a"):
+        assert not await space_only(conversation_id)
+        await world.turns.send("ws_a", "u1", conversation_id, "复盘", trigger="learning")
+        assert await space_only(conversation_id)
+        await world.turns.send("ws_a", "u1", conversation_id, "再问一句")
+        assert not await space_only(conversation_id)

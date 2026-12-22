@@ -12,7 +12,7 @@
 """
 
 import logging
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -67,6 +67,9 @@ class ProfileFacts:
     narrowing: ProfileNarrowing | None = None
     plugins: tuple[str, ...] = ()  # 这个人此刻生效的预置插件键（plugins 模块算好的）
     uploads: tuple[ProfileUpload, ...] = ()  # 要在共享宿主里装的空间插件（plugins 模块算好的）
+    # 生效的预置插件登记的会话设置与配置不全时要收掉的工具（plugins/hooks.py，编译器不认识具体插件）
+    plugin_settings: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    plugin_denied: tuple[str, ...] = ()
 
 
 def compile_profile(facts: ProfileFacts) -> RuntimeProfile:
@@ -84,11 +87,12 @@ def compile_profile(facts: ProfileFacts) -> RuntimeProfile:
         entry for entry in facts.skills if getattr(entry, "name", None) in narrowing.skills)
     return RuntimeProfile(
         workspace_id=facts.workspace_id, user_id=facts.user_id, role=facts.role, member=True,
-        tools=tools, denied_tools=_denied((n for n in names if n not in allowed), facts.host_denied),
+        tools=tools, denied_tools=_denied((n for n in names if n not in allowed), (*facts.host_denied, *facts.plugin_denied)),
         skills=_skills(skills, selection.skills), knowledge=knowledge, bound_knowledge=bound,
         dropped_conditions=selection.dropped_conditions, pins=selection.pins,
         plugins=tuple(sorted(set(facts.plugins))),
-        uploads=tuple(sorted(set(facts.uploads), key=lambda item: (item.name, item.digest))))
+        uploads=tuple(sorted(set(facts.uploads), key=lambda item: (item.name, item.digest))),
+        plugin_settings={key: dict(value) for key, value in sorted(facts.plugin_settings.items())})
 
 
 def _within(selection: TurnSelection, allowed: tuple[str, ...] | None) -> TurnSelection:

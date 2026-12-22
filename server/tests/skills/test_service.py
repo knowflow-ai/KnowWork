@@ -118,6 +118,37 @@ async def test_personal_upload_publishes_and_reuses_versions(env):
     assert sorted(r.version for r in releases) == sorted(["1.0.0", same_label.draft_digest[:12]])
 
 
+async def test_restoring_an_earlier_release_puts_its_package_back(env):
+    """回到某个发布过的版本：把那一版的包写回草稿。个人技能马上生效，并用回那条旧版本记录，不另记一条；空间技能只改草稿，
+    照常要发布。别人的、别的技能的版本一律当作没有。"""
+    svc = env.skills.service
+    first = await svc.install(actor("carol"), "personal", skill_zip(version="1.0.0", body="一"))
+    second = await svc.replace_draft(actor("carol"), first.id, skill_zip(version="1.1.0", body="二"), scope="personal")
+    _, releases = await svc.get(actor("carol"), first.id)
+    old = next(r for r in releases if r.version == "1.0.0")
+
+    back = await svc.restore(actor("carol"), first.id, old.id, scope="personal")
+    assert (back.published_version, back.draft_digest, back.has_unpublished_changes) == (
+        "1.0.0", first.draft_digest, False)
+    assert back.draft_revision == second.draft_revision + 1, "改草稿照常加修订号：编辑页拿旧修订号改会被拦"
+    _, after = await svc.get(actor("carol"), first.id)
+    assert sorted(r.version for r in after) == ["1.0.0", "1.1.0"], "同一个包用回旧版本记录"
+
+    with pytest.raises(SkillNotFound):
+        await svc.restore(actor("dave"), first.id, old.id)
+    other = await svc.install(actor("carol"), "personal", skill_zip("other-skill"))
+    with pytest.raises(SkillNotFound):
+        await svc.restore(actor("carol"), other.id, old.id)
+
+    shared = await svc.install(actor("bob"), "workspace", skill_zip(version="1.0.0", body="一"))
+    v1 = await svc.publish(actor("bob"), shared.id)
+    await svc.replace_draft(actor("bob"), shared.id, skill_zip(version="2.0.0", body="二"))
+    await svc.publish(actor("bob"), shared.id)
+    draft = await svc.restore(actor("bob"), shared.id, v1.id)
+    assert (draft.draft_digest, draft.published_version, draft.has_unpublished_changes) == (
+        v1.archive_digest, "2.0.0", True), "空间技能只把旧包放回草稿，发不发布照旧由管理员定"
+
+
 async def test_one_tool_one_skill_across_scopes(env):
     svc = env.skills.service
     await svc.install(actor("bob"), "workspace", skill_zip("contract-extract", **EXTRACT))

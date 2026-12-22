@@ -8,6 +8,7 @@ import type { FileReference } from '../sources';
 import { BUILT_IN_ANSWER_MODES, type ConversationCommand } from '../../../api/conversations';
 import { currentAnswerMode, useAnswerMode } from '../../../stores/answerMode';
 import type { Mention } from '../../../api/mentions';
+import { EmbedModeContext, VISITOR } from '../../embed/embedMode';
 import { activeTrigger } from './candidates';
 import { MentionMenu } from './MentionMenu';
 import { useMentionMenu } from './useMentionMenu';
@@ -651,6 +652,40 @@ describe('@ 插件（原来在「+」里，有界面、没界面的都用 @ 启�
     );
     // 「+」只管添加文件
     expect(screen.queryByRole('button', { name: '添加文件或打开插件' })).not.toBeInTheDocument();
+  });
+
+  it('预置插件由候选接口给：没有上传的插件（也没有界面运行时）时照样能 @；嵌入页的访客不列', async () => {
+    routeFetch({
+      'GET /api/workspaces/default/conversations/mention-options': jsonResponse({
+        ...OPTIONS,
+        plugins: [{ id: 'web-search', title: '联网搜索', tools: ['web_search', 'web_fetch'] }],
+      }),
+    });
+    const onSend = vi.fn(async () => undefined);
+    const page = renderWithApp(<Composer running={false} onSend={onSend} />);
+    const input = screen.getByRole('textbox', { name: '消息' });
+    await userEvent.type(input, '@联网');
+    await userEvent.click(await screen.findByRole('option', { name: '插件 联网搜索' }));
+    await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
+    await userEvent.type(input, '今天的新闻');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        '今天的新闻',
+        'followup',
+        [],
+        [{ type: 'plugin', id: 'web-search', name: '联网搜索' }],
+      ),
+    );
+    page.unmount();
+    renderWithApp(
+      <EmbedModeContext.Provider value={VISITOR}>
+        <Composer running={false} onSend={onSend} />
+      </EmbedModeContext.Provider>,
+    );
+    await userEvent.type(screen.getByRole('textbox', { name: '消息' }), '@联网');
+    await waitFor(() => expect(screen.getByRole('listbox', { name: '@ 点名' })).toBeInTheDocument());
+    expect(screen.queryByRole('option', { name: /联网搜索/ })).not.toBeInTheDocument();
   });
 
   it('快速问答用不了插件的工具：@ 里不列插件', async () => {

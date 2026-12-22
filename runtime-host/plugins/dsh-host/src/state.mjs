@@ -64,6 +64,7 @@ export function mergeByTime(lists) {
 /**
  * @typedef {object} SessionPolicy
  * @property {string[]} [deny] 本会话不可见的全局工具名
+ * @property {string[]} [denyCommands] 本会话没有的 / 命令（官方命令的稳定编号 definitionId，commands.mjs 按它挡）
  * @property {{ requiredTool?: string, maxNudges?: number }} [gate] 技能门：本轮结束前必须成功调用的工具，
  *   以及补救次数上限（也用于技能的完成判据）
  */
@@ -100,6 +101,8 @@ export function mergeByTime(lists) {
  * @property {readonly object[] | undefined} skillCatalog 本会话可用技能清单（已发布版本）
  * @property {Promise<readonly object[]> | undefined} skillCatalogPromise 清单拉取（拉一次；清单变了 staleCatalog 清掉、下次重拉）
  * @property {string | undefined} skillsVersion 开会话合同里技能清单的版本：本机宿主对齐合同时看它变了就重拉清单
+ * @property {Readonly<Record<string, object>>} pluginSettings 生效的预置插件按空间的设置（合同的 pluginSettings），
+ *   插件经 pluginSettingsOf 按自己的键读；本机宿主每一轮对齐合同时换成新的
  * @property {Set<string>} loadedSkills 本会话（含子 Agent）加载过的技能：执行命令时报给业务服务，由它加上这些技能的环境变量。
  *   只在内存里，宿主重启后会话恢复时为空，技能再加载一次才带上
  * @property {Readonly<Record<string, string>>} skillEnv 本机执行时加进命令的技能环境变量：只有用户电脑上的本机宿主取
@@ -144,6 +147,7 @@ export function createSession(sessionId, policy) {
     skillCatalog: undefined,
     skillCatalogPromise: undefined,
     skillsVersion: undefined,
+    pluginSettings: Object.freeze({}),
     loadedSkills: new Set(),
     skillEnv: Object.freeze({}),
     language: undefined,
@@ -170,6 +174,14 @@ export function createSession(sessionId, policy) {
 
 export function getSession(sessionId) {
   return sessions.get(sessionId)
+}
+
+/**
+ * 预置插件读自己在这段对话里的设置（合同的 pluginSettings[键]，方案 tech-design-preset-plugins 4.4）：没有这段对话的状态、
+ * 或这个插件没有设置时是 undefined，插件按自己的默认处理
+ */
+export function pluginSettingsOf(sessionId, key) {
+  return sessions.get(sessionId)?.pluginSettings[key]
 }
 
 /**

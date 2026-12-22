@@ -27,8 +27,9 @@ test('开了插件的会话列得出它的命令；执行不发给模型、记�
     KNOWWORK_TOOLS_BASE_URL: tools.baseUrl,
   }, { patches: [OVERLAY] })
   try {
-    for (const [id, plugins] of [['c-goal', ['goal']], ['c-plain', undefined]]) {
-      const opened = await host.call('POST', '/v1/sessions', { sessionId: id, tools: { token: TOKEN }, ...plugins ? { plugins } : {} })
+    for (const [id, plugins] of [['c-goal', ['goal']], ['c-plain', undefined], ['c-denied', ['goal']]]) {
+      const opened = await host.call('POST', '/v1/sessions', { sessionId: id, tools: { token: TOKEN }, ...plugins ? { plugins } : {},
+        ...id === 'c-denied' ? { policy: { denyCommands: ['@deepseek-ai/dsh-command-goal'] } } : {} })
       assert.ok(opened.status < 300, JSON.stringify(opened.body))
     }
     const listed = await host.call('GET', '/v1/sessions/c-goal/commands')
@@ -66,6 +67,12 @@ test('开了插件的会话列得出它的命令；执行不发给模型、记�
     const unknown = await host.call('POST', '/v1/sessions/c-plain/commands', { line: '/goal 不该成功' })
     assert.equal(unknown.status, 404)
     assert.equal(unknown.body.error.code, 'command_unknown')
+    // 预设里有、策略收掉的（本机宿主上别的空间开了、这段对话的空间没开）：列不出来，敲了也按没有处理
+    const denied = await host.call('GET', '/v1/sessions/c-denied/commands')
+    assert.ok(!denied.body.commands.some(command => command.name === 'goal'), JSON.stringify(denied.body))
+    const refused = await host.call('POST', '/v1/sessions/c-denied/commands', { line: '/goal 不该成功' })
+    assert.equal(refused.status, 404)
+    assert.equal(refused.body.error.code, 'command_unknown')
     const bad = await host.call('POST', '/v1/sessions/c-goal/commands', { line: '你好' })
     assert.equal(bad.status, 400)
     const gone = await host.call('GET', '/v1/sessions/c-missing/commands')

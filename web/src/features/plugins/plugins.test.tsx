@@ -96,8 +96,26 @@ function api(uploads: Record<string, unknown>, builtin: readonly unknown[] = [],
 const card = (name: string) => screen.findByRole('article', { name });
 
 function ChatProbe() {
-  const state = useLocation().state as { openPlugin?: { plugin: string; ui: string } } | null;
-  return <p>对话：{JSON.stringify(state?.openPlugin)}</p>;
+  const state = useLocation().state as {
+    openPlugin?: { plugin: string; ui: string };
+    source?: string;
+  } | null;
+  return (
+    <>
+      <p>对话：{JSON.stringify(state?.openPlugin)}</p>
+      <p>在哪执行：{state?.source ?? '进去再问'}</p>
+    </>
+  );
+}
+
+function NewChatProbe() {
+  const { search, state } = useLocation();
+  return (
+    <p>
+      新对话：{search}
+      {JSON.stringify(state)}
+    </p>
+  );
 }
 
 describe('插件页「可以用的」', () => {
@@ -130,8 +148,9 @@ describe('插件页「可以用的」', () => {
     expect(locked.querySelector('.kw-cap-card-lock')).toHaveTextContent('管理员已开启');
     expect(within(await card('报销预审')).queryByRole('switch')).not.toBeInTheDocument();
     expect(await card('报销预审')).toHaveTextContent('管理员已开启');
-    // 没有界面的，底部一个「查看」打开详情
-    await userEvent.click(within(locked).getByRole('button', { name: '查看「长任务目标」' }));
+    // 点名字打开详情，不另放「查看」
+    expect(screen.queryByRole('button', { name: /^查看/ })).not.toBeInTheDocument();
+    await userEvent.click(within(locked).getByRole('button', { name: '长任务目标' }));
     expect(await screen.findByRole('dialog', { name: '长任务目标' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
     const optional = within(await card('规划模式')).getByRole('switch');
@@ -174,10 +193,102 @@ describe('插件页「可以用的」', () => {
     await userEvent.click(within(await card('审批台')).getByRole('button', { name: '打开' }));
     expect(await screen.findByText(`对话：{"plugin":"${DESK.id}","ui":"list"}`)).toBeInTheDocument();
     expect(calls.find('POST', `${B}/conversations`)).toHaveLength(0);
+    // 最近那段可能在本机执行，不能当成云端的
+    expect(screen.getByText('在哪执行：进去再问')).toBeInTheDocument();
     window.localStorage.clear();
   });
 
-  it('没有界面（旧写法的对话卡片不算）、没通过试装、只给本机对话的（个人插件都是）不给「打开」', async () => {
+  it('没界面的「在对话里用」：进新对话带着 @ 或命令；没开的、一个工具都用不了的不放', async () => {
+    const goal = { ...GOAL, enabled: true, locked: true, commands: [{ name: 'goal', description: '' }] };
+    const web = { key: 'web', name: '联网搜索', description: '', source: 'builtin', enabled: true };
+    api(
+      { plugins: [SHARED] },
+      [goal, web, { ...PLAN, enabled: false }, { ...web, key: 'x', name: '缺配置' }],
+      {
+        [`GET ${B}/conversations/mention-options`]: jsonResponse({
+          plugins: ['web', 'plan'].map((id) => ({ id, title: id, tools: ['t'] })),
+        }),
+      },
+    );
+    const sent: Record<string, string> = {
+      长任务目标: '{"text":"/goal "}',
+      联网搜索: '{"mentions":[{"type":"plugin","id":"web","name":"联网搜索"}]}',
+      报销预审: `{"mentions":[{"type":"plugin","id":"${SHARED.id}","name":"报销预审"}]}`,
+    };
+    for (const [name, state] of Object.entries(sent)) {
+      const page = renderWithApp(<PluginsPage />, {
+        route: '/plugins',
+        path: '/plugins',
+        extraRoutes: { '/chat': <NewChatProbe /> },
+      });
+      const button = await within(await card(name)).findByRole('button', { name: `在对话里用「${name}」` });
+      for (const none of ['规划模式', '缺配置'])
+        expect(within(await card(none)).queryByRole('button', { name: /^在对话里用/ })).toBeNull();
+      await userEvent.click(button);
+      expect(await screen.findByText(`新对话：${state}`)).toBeInTheDocument();
+      page.unmount();
+    }
+  });
+
+  it('刚打开的预置插件：能 @ 的清单跟着刷新，马上有「在对话里用」', async () => {
+    let on = false;
+    const web = { key: 'web', name: '联网搜索', description: '', source: 'builtin', locked: false };
+    api({}, [], {
+      [`GET ${B}/me/plugins`]: () => jsonResponse({ plugins: [{ ...web, enabled: on }] }),
+      [`PUT ${B}/me/plugins/web`]: () => {
+        on = true;
+        return jsonResponse({ ...web, enabled: true });
+      },
+      [`GET ${B}/conversations/mention-options`]: () =>
+        jsonResponse({ plugins: on ? [{ id: 'web', title: '联网搜索', tools: ['t'] }] : [] }),
+    });
+    renderWithApp(<PluginsPage />, { route: '/plugins' });
+    const shown = await card('联网搜索');
+    expect(within(shown).queryByRole('button', { name: /^在对话里用/ })).not.toBeInTheDocument();
+    await userEvent.click(within(shown).getByRole('switch'));
+    expect(await within(shown).findByRole('button', { name: /^在对话里用/ })).toBeInTheDocument();
+  });
+
+  it('只给本机的：桌面端进本机新对话（有界面的打开界面，没有的 @）；网页端不放按钮，写「在桌面端用」', async () => {
+    const tool = { ...MINE, id: 'pi_' + 'd'.repeat(32), title: '字数统计', ui: [] };
+    api({ plugins: [MINE, tool, { ...tool, id: 'pi_9', title: '关着的', enabled: false }] }, [], {
+      [`GET ${B}/conversations/c7/plugin-uis`]: jsonResponse({
+        onDevice: true,
+        plugins: [{ id: MINE.id, name: MINE.name, title: MINE.title, version: '1', tools: [], ui: MINE.ui }],
+      }),
+    });
+    const page = { route: '/plugins', path: '/plugins', extraRoutes: { '/chat': <NewChatProbe /> } };
+    const first = renderWithApp(<PluginsPage />, page);
+    await userEvent.click(within(await card('报销登记')).getByRole('button', { name: '打开「报销登记」' }));
+    expect(
+      await screen.findByText(`新对话：?place=device{"openPlugin":{"plugin":"${MINE.id}","ui":"list"}}`),
+    ).toBeInTheDocument();
+    first.unmount();
+    // 最近在哪段本机对话里打开过，就回到那里，不多出一段空对话
+    window.localStorage.setItem('kw:plugin-conversations', JSON.stringify({ [MINE.id]: 'c7' }));
+    const again = renderWithApp(<PluginsPage />, {
+      ...page,
+      extraRoutes: { '/chat/:conversationId': <ChatProbe /> },
+    });
+    await userEvent.click(within(await card('报销登记')).getByRole('button', { name: '打开「报销登记」' }));
+    expect(await screen.findByText(`对话：{"plugin":"${MINE.id}","ui":"list"}`)).toBeInTheDocument();
+    again.unmount();
+    window.localStorage.clear();
+    const second = renderWithApp(<PluginsPage />, page);
+    await userEvent.click(within(await card('字数统计')).getByRole('button', { name: /^在对话里用/ }));
+    expect(await screen.findByText(/^新对话：\?place=device\{"mentions"/)).toBeInTheDocument();
+    second.unmount();
+    onWeb();
+    renderWithApp(<PluginsPage />, page);
+    for (const name of ['报销登记', '字数统计']) {
+      const shown = await card(name);
+      expect(shown).toHaveTextContent('在桌面端用');
+      expect(within(shown).queryByRole('button', { name: /^(打开|在对话里用)/ })).not.toBeInTheDocument();
+    }
+    expect(await card('关着的')).not.toHaveTextContent('在桌面端用');
+  });
+
+  it('没有界面（旧写法的对话卡片不算）、没通过试装的不给「打开」；只给本机的不走云端「打开」', async () => {
     api({
       plugins: [
         {
@@ -304,6 +415,49 @@ describe('插件页「我的插件」', () => {
     await userEvent.click(within(await card('offline')).getByRole('button', { name: 'offline' }));
     const sheet = await screen.findByRole('dialog', { name: 'offline' });
     expect(within(sheet).getByText(/没有在服务端试装/)).toBeInTheDocument();
+  });
+
+  it('有自己页面的插件：开着、能用在本机时给扩展的「打开」；没开的、只给云端的不给', async () => {
+    const { register } = await import('../../slots/registry');
+    let usable = true;
+    register('plugins.page', {
+      usable: () => usable,
+      Component: ({ plugin }) => (
+        <>
+          {plugin.page ? <button type="button">打开 {plugin.name}</button> : null}
+          {plugin.config ? <button type="button">配置 {plugin.name}</button> : null}
+        </>
+      ),
+    });
+    const paged = { ...SHARED, locked: false, capabilities: ['official-page'] };
+    api({
+      plugins: [
+        { ...paged, name: 'ctx', title: '上下文洞察' },
+        { ...paged, id: 'pi_3', name: 'cfg', title: '只有配置', capabilities: ['official-config'] },
+        { ...paged, id: 'pi_1', title: '没开的', enabled: false },
+        { ...paged, id: 'pi_2', title: '只给云端', targets: ['cloud'] },
+      ],
+    });
+    const first = renderWithApp(<PluginsPage />, { route: '/plugins' });
+    const shown = await card('上下文洞察');
+    expect(shown).toHaveTextContent('有自己的页面');
+    expect(within(shown).getByRole('button', { name: '打开 ctx' })).toBeInTheDocument();
+    expect(within(shown).queryByRole('button', { name: /^配置/ })).not.toBeInTheDocument();
+    // 有自己的页面能打开，不再放「在对话里用」；只有配置页的照样放
+    expect(within(shown).queryByRole('button', { name: /^在对话里用/ })).not.toBeInTheDocument();
+    const configurable = await card('只有配置');
+    expect(within(configurable).getByRole('button', { name: '配置 cfg' })).toBeInTheDocument();
+    expect(within(configurable).queryByRole('button', { name: /^打开/ })).not.toBeInTheDocument();
+    expect(within(configurable).getByRole('button', { name: /^在对话里用/ })).toBeInTheDocument();
+    for (const name of ['没开的', '只给云端'])
+      expect(within(await card(name)).queryByRole('button', { name: /^打开/ })).not.toBeInTheDocument();
+    // 这里打不开它的页面（网页端），但云端对话里能用：给「在对话里用」
+    first.unmount();
+    usable = false;
+    renderWithApp(<PluginsPage />, { route: '/plugins' });
+    const closed = await card('上下文洞察');
+    expect(within(closed).getByRole('button', { name: /^在对话里用/ })).toBeInTheDocument();
+    expect(within(closed).queryByRole('button', { name: /^打开/ })).not.toBeInTheDocument();
   });
 
   it('扩展的按钮（例如「创建插件」）：能装个人插件时放出来；空间不许装、网页端（开不了本机对话）不放', async () => {

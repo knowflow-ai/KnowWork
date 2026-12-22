@@ -201,6 +201,31 @@ describe('工具与 MCP 页', () => {
     await waitFor(() => expect(sentBody(calls, 'POST', B)).toMatchObject({ auth: 'shared', headers: {} }));
   });
 
+  it('授权服务走 http（内网 IP）：选 OAuth 授权时提示明文传输，https 的不提示', async () => {
+    const probed = (cleartext: boolean) => ({
+      [`GET ${B}`]: jsonResponse([server({})]),
+      [`POST ${B}/probe`]: jsonResponse({
+        oauth: true,
+        needsCredentials: true,
+        dynamicRegistration: true,
+        redirectUri: 'x',
+        cleartext,
+      }),
+    });
+    routeFetch(probed(true));
+    const page = renderWithApp(<ToolsPage />);
+    await openAdd();
+    await userEvent.tab();
+    expect(await screen.findByText(/授权码和令牌会明文传输/)).toBeInTheDocument();
+    page.unmount();
+    routeFetch(probed(false));
+    renderWithApp(<ToolsPage />);
+    const dialog = await openAdd();
+    await userEvent.tab();
+    await waitFor(() => expect(within(dialog).getByRole('radio', { name: 'OAuth 授权' })).toBeChecked());
+    expect(screen.queryByText(/明文传输/)).not.toBeInTheDocument();
+  });
+
   it('不带凭据能用、另外支持 OAuth（例如公开文档检索）：仍默认无需认证，只提示可以改成 OAuth 授权', async () => {
     api({
       [`POST ${B}/probe`]: jsonResponse({

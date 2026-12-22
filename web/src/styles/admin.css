@@ -702,6 +702,15 @@
   gap: 2px;
 }
 
+/* 列表里的说明最多两行，全文在详情里 */
+.kw-plugin-desc {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  line-clamp: 2;
+}
+
 /* 上传的插件没通过试装：原因用警示色，和说明文字区分开 */
 .kw-plugin-failed {
   color: var(--color-text-danger);
@@ -759,6 +768,11 @@
 .kw-plugin-detail-doc {
   padding-top: 16px;
   border-top: 1px solid var(--color-border-subtle, var(--color-border));
+}
+
+/* 插件自己的设置在说明文档前面：和分隔线之间留开 */
+.kw-detail-section + .kw-plugin-detail-doc {
+  margin-top: 24px;
 }
 
 .kw-plugin-components {

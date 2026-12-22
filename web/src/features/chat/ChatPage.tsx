@@ -20,7 +20,7 @@ import { NEW_CHAT, useChatModel } from '../../stores/chatModel';
 import { slotItems } from '../../slots/registry';
 import { toast } from '../../ui/toastStore';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
-import { useNewChatPluginMenu, type OpenFromNewChat } from '../plugins/newChatMenu';
+import { useNewChatPluginMenu } from '../plugins/newChatMenu';
 import { startPluginConversation } from '../plugins/newConversation';
 import { Composer, DEFAULT_FOOTNOTE, type ComposerDraft } from './components/Composer';
 import { useDraftsEditable } from './hooks/useDraftsEditable';
@@ -66,6 +66,8 @@ export interface NewChatState {
   readonly mentions?: readonly Mention[];
   readonly text?: string;
   readonly preset?: string;
+  /** 能发了就在右边打开这个插件界面（插件页对本机插件的「打开」）：本机要先有工作文件夹，没选的等选好 */
+  readonly openPlugin?: PluginTarget;
 }
 
 /** 扩展给这个会话预设起的名字；没登记的不标 */
@@ -189,7 +191,12 @@ function NewChat() {
   // 本机在备着的空白对话上开始（标题同样用界面的名字，插件装在这台电脑上，不用预热）。再带着输入框里的草稿进会话页，
   // 那边进来就在右边打开（同插件页的「打开」）。来源能发时给（本机要有空白对话）；这期间输入框写正在打开哪个
   const [openingPlugin, setOpeningPlugin] = useState<string | null>(null);
-  const openPlugin: OpenFromNewChat = async (target, title, carried) => {
+  const openPlugin = async (
+    target: PluginTarget,
+    title: string,
+    carried: ComposerDraft,
+    replace = false,
+  ): Promise<void> => {
     if (opening.current) return;
     opening.current = true;
     setOpeningPlugin(title);
@@ -214,6 +221,7 @@ function NewChat() {
           openPlugin: target,
           ...(sessionPreset ? { preset: sessionPreset } : {}),
         } satisfies NavigationState,
+        replace,
       });
     } catch (error) {
       opening.current = false;
@@ -227,6 +235,22 @@ function NewChat() {
       : undefined,
     source.server ? undefined : (draft ?? undefined),
   );
+
+  // 带着要打开的界面进来的：插件清单里有它了就打开，一次进来只开一次。替换掉这一条历史，返回时不会又开一段
+  const openedFor = useRef<string | null>(null);
+  useEffect(() => {
+    const target = preset?.openPlugin;
+    if (!target || openedFor.current === location.key) return undefined;
+    const ui = pluginMenu?.plugins
+      .find((plugin) => plugin.id === target.plugin)
+      ?.ui.find((item) => item.id === target.ui);
+    if (!ui) return undefined;
+    const timer = setTimeout(() => {
+      openedFor.current = location.key;
+      void openPlugin(target, ui.title, { text: '', attachments: [], mentions: [] }, true);
+    }, 0);
+    return () => clearTimeout(timer);
+  });
 
   // 新对话页的 / 命令：按自己开着的插件列（来源给的）；回车就建对话（本机在空白对话上开始）、执行它，再进会话页
   const newCommands = source.newCommands;

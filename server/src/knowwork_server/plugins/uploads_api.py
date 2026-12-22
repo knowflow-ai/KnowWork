@@ -3,6 +3,7 @@
 空间所有者和管理员（空间插件与管控）：
 - GET    /api/workspaces/{ws}/plugins/uploads          空间插件、成员安装的个人插件、管控开关
 - POST   /api/workspaces/{ws}/plugins/uploads          上传一个空间插件（请求体是 .tgz）
+- POST   /api/workspaces/{ws}/plugins/uploads/npm      从 npm 添加一个空间插件（填包名和版本）
 - PUT    /api/workspaces/{ws}/plugins/uploads/{id}     改档、适用于、给谁用
 - DELETE /api/workspaces/{ws}/plugins/uploads/{id}     删除
 - POST   /api/workspaces/{ws}/plugins/uploads/{id}/adopt  把成员的个人插件转成空间插件
@@ -60,6 +61,14 @@ class UpdateBody(BaseModel):
     targets: list[Target] | None = Field(default=None, max_length=2)
     # 给谁用（带档位）：role:editor 是全体成员；否则是部门、用户组、个人这些授权对象。整体替换
     grants: list[GrantItem] | None = Field(default=None, max_length=200)
+
+
+class NpmBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=128)
+    version: str = Field(max_length=64)  # 确切的版本号；latest、范围不收
+    targets: list[Target] | None = Field(default=None, max_length=2)
 
 
 class SettingsBody(BaseModel):
@@ -128,17 +137,26 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
         shared, personal = await _call(service.workspace_list(who.user_id, workspace_id), denied)
         return {"plugins": [asdict(item) for item in shared], "member_plugins": [asdict(item) for item in personal],
                 "settings": asdict(await service.settings(workspace_id)), "cloud_available": service.cloud,
-                "ui_network": service.ui_network}
+                "ui_network": service.ui_network, "npm_available": service.npm}
 
     @router.post("/uploads", status_code=201)
     async def upload_workspace_plugin(workspace_id: IdPath, request: Request, who: Who,
                                       targets: Targets = None) -> dict:
         """上传空间插件
         请求体是 .tgz（DSH 的插件包，依赖打在包里）。只做静态检查，不执行包里的代码；同名再传是升级。
-        传完默认是关闭，定了档才生效。"""
+        传完默认是关闭，定了档才生效。
+        不能放进共享宿主的（起进程、写宿主的文件、带别的模块）只适用于本机对话，原因在 cloud_blockers 里。"""
         data = await _read_archive(request)
         return asdict(await _call(service.install(who.user_id, workspace_id, SCOPE_WORKSPACE, data, _split(targets)),
                                   denied))
+
+    @router.post("/uploads/npm", status_code=202)
+    async def add_npm_plugin(workspace_id: IdPath, body: NpmBody, who: Who) -> dict:
+        """从 npm 添加空间插件
+        填包名和确切的版本。后台在隔离环境里取包、补齐依赖（不跑安装脚本），再走和上传一样的检查、试装；空间里已有的是升级，
+        取好、通过之前原来那一版照常。要部署开着会话沙箱、能访问 npm 软件源。"""
+        return asdict(await _call(service.add_from_npm(who.user_id, workspace_id, body.name.strip(), body.version.strip(),
+                                                       body.targets), denied))
 
     @router.put("/uploads/{plugin_id}")
     async def update_workspace_plugin(workspace_id: IdPath, plugin_id: PluginId, body: UpdateBody, who: Who) -> dict:
@@ -184,7 +202,9 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
 
 
 def build_my_uploads_router(service: UploadService,
-                            current_principal: Callable[..., Awaitable[Principal]]) -> APIRouter:
+                            current_principal: Callable[..., Awaitable[Principal]], *,
+                            builtin_of: Callable[[str, str], Awaitable[tuple[str, ...]]] | None = None) -> APIRouter:
+    """builtin_of：(空间, 人) → 生效的预置插件键（plugins.service.effective），桌面端同步时一并取（方案 tech-design-preset-plugins 4.3）。"""
     router = APIRouter(prefix="/api/workspaces/{workspace_id}/me/plugins", tags=["plugins"])
     Who = Annotated[Principal, Depends(current_principal)]
     denied = "你不是这个空间的成员"
@@ -250,8 +270,10 @@ def build_my_uploads_router(service: UploadService,
     @router.get("/device")
     async def my_device_plugins(workspace_id: IdPath, who: Who) -> dict:
         """我的本机对话要装的插件
-        桌面端登录后取这份清单：按摘要下载缺的、卸掉不在清单里的。"""
+        桌面端登录后取这份清单：上传插件按摘要下载缺的、卸掉不在清单里的；builtin 是在这个空间对我生效的预置插件键，
+        桌面端合并各空间的键，改写本机预设的定义。"""
         plugins = await _call(service.effective_for(who.user_id, workspace_id, TARGET_DEVICE), denied)
-        return {"plugins": [asdict(item) for item in plugins]}
+        builtin = list(await builtin_of(workspace_id, who.user_id)) if builtin_of is not None else []
+        return {"plugins": [asdict(item) for item in plugins], "builtin": builtin}
 
     return router

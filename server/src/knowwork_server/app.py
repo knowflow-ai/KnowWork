@@ -12,6 +12,7 @@ from functools import partial
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker
 from starlette.routing import Route
 from starlette.types import ASGIApp
@@ -65,6 +66,7 @@ from .conversations.service import ConversationService, PluginMentionsOf
 from .conversations.summaries import RunSummaries
 from .conversations.titles import TitleObserver
 from .conversations.tool_credentials import ToolCredentials, require_membership
+from .conversations.transcripts import Transcripts
 from .conversations.turn_context import TurnContextHook
 from .conversations.turn_state import TurnStateHook
 from .conversations.writer import BatchWriter
@@ -110,12 +112,13 @@ from .knowledge.cited import CitationNotifier
 from .knowledge.crypto import SecretBox
 from .knowledge.links import LinkSigner
 from .knowledge.mcp_server import PATH as MCP_PATH
-from .knowledge.mcp_server import KnowledgeMcp
+from .knowledge.mcp_server import knowledge_endpoint
 from .knowledge.mentionables import mentionable_bases, mentionable_documents
 from .knowledge.reader import KnowledgeReader
 from .knowledge.reader_api import build_router as reader_router
 from .knowledge.service import KnowledgeService
 from .knowledge.tools import for_agent
+from .mcp_endpoints import McpEndpoints, McpServer, endpoint_path
 from .models import ModelCatalog, ModelClient, ModelsService, build_models_service
 from .models.api import build_chat_models_router as chat_models_router
 from .models.api import build_router as models_router
@@ -127,7 +130,7 @@ from .office import OfficeRuntime, author_names, build_office, office_backend
 from .office.config import OfficeSettings
 from .ops.health import build_router as health_router
 from .ops.health import database_check, host_check, host_dsh_version
-from .plugins import Plugins, build_plugins
+from .plugins import Plugins, build_plugins, plugin_denials
 from .plugins import build_me_router as plugins_me_router
 from .plugins import build_my_uploads_router as plugins_my_uploads_router
 from .plugins import build_router as plugins_router
@@ -136,6 +139,7 @@ from .plugins.data import PLUGIN_DATA_AUDIENCE, PluginData, build_plugin_data_ro
 from .plugins.data import PUBLIC_PREFIX as PUBLIC_PLUGIN_DATA_PREFIX
 from .plugins.host_uploads import PUBLIC_PREFIX as PUBLIC_PLUGIN_UPLOADS_PREFIX
 from .plugins.host_uploads import build_host_uploads_router
+from .plugins.mentions import PresetMentions
 from .plugins.models import TARGET_DEVICE
 from .plugins.packages_api import build_packages_router
 from .plugins.records import Records
@@ -153,6 +157,7 @@ from .principals import (
     knowledge_reader,
     path_workspace,
     place_new_user,
+    scoped_member,
     scoped_principal,
     workspace_admin,
     workspace_member,
@@ -200,6 +205,11 @@ from .tools.registry import CompositeToolRegistry, StaticToolRegistry, ToolConte
 from .tools.results import ResultSources
 from .tools.service import ToolService
 from .tools.show_result import build_show_result
+from .websearch import PLUGIN_KEY as WEB_SEARCH_PLUGIN
+from .websearch import PUBLIC_PREFIX as PUBLIC_WEB_SEARCH_PREFIX
+from .websearch import WebSearchService, build_web_search
+from .websearch import build_internal_router as web_search_internal_router
+from .websearch import build_router as web_search_router
 from .workflows import STALE_AFTER, Workflows, build_workflows
 from .workflows.api import build_router as workflows_router
 from .workpath import ROOT
@@ -249,7 +259,8 @@ class Runtime:
     feedback: FeedbackStore  # 对每轮回答的赞、踩
     scopes: ConversationScopes  # 扩展给对话定的范围（conversations/scopes.py）
     links: LinkSigner  # 站内链接签名：知识库图片在回答、引用里显示要带签名
-    knowledge_mcp: KnowledgeMcp
+    # 对外的 MCP 端点：知识检索（/api/v1/mcp）和扩展登记的（/api/v1/mcp/<名字>），mcp_endpoints.py
+    mcp_servers: tuple[McpServer, ...]
     mcp: McpModule
     debug: DebugService
     runs: RunRecords
@@ -258,6 +269,7 @@ class Runtime:
     jobs: JobsAdmin  # 运行面板
     parsers: DocumentParsers  # 文档解析服务的配置
     content_safety: ContentSafety  # 敏感词：策略、检查（宿主插件回调）、命中审计
+    web_search: WebSearchService  # 联网搜索：空间设置，宿主插件回调来搜、来读
     plugins: Plugins  # 预置插件的档位与个人开关（编运行配置时算出这个人生效的插件）
     assistant: AssistantService  # 个人助理（官方 IM）：员工接飞书、管理员开关与管控
     schedules: Schedules  # 定时任务：本人在对话里建的任务（宿主上的官方定时任务，按人管）
@@ -306,7 +318,8 @@ class Runtime:
         self.access.set_system_admin(await current_system_admin(self.global_sessionmaker))
         for extension in self.extensions.active:
             await extension.start()
-        await self.knowledge_mcp.start()
+        for server in self.mcp_servers:
+            await server.start()
         self.writer.start()
         self.audit.start()
         if self.sandbox is not None:
@@ -325,7 +338,9 @@ class Runtime:
             await self.policy_follower
         await self.channels.supervisor.stop()
         await self.channels.aclose()
-        await self.knowledge_mcp.stop()
+        # 各端点的会话管理器在启动的同一个任务里开了任务组，要倒着退出（anyio 的取消范围只能后进先出）
+        for server in reversed(self.mcp_servers):
+            await server.stop()
         await self.workflows.engine.aclose()
         await self.tool_credentials.stop()
         await self.skill_credentials.stop()
@@ -433,6 +448,29 @@ def _owner_lookup(scoped: async_sessionmaker):
     return owner_of
 
 
+def _space_usage_lookup(scoped: async_sessionmaker):
+    """这段对话现在这一轮的用量是不是只算空间（Conversation.space_usage）。只有后台对话才可能是，普通对话查一次就记住，
+    后面的模型调用不再查；后台对话每次查，本人接着发的那一轮要算他的。"""
+    ordinary: OrderedDict[str, None] = OrderedDict()
+
+    async def space_only(conversation_id: str) -> bool:
+        if conversation_id in ordinary:
+            ordinary.move_to_end(conversation_id)
+            return False
+        async with scoped() as session:
+            row = (await session.execute(select(Conversation.background, Conversation.space_usage)
+                                         .where(Conversation.id == conversation_id))).first()
+        if row is None:
+            return False
+        if not row.background:
+            ordinary[conversation_id] = None
+            if len(ordinary) > OWNER_CACHE_SIZE:
+                ordinary.popitem(last=False)
+        return row.space_usage
+
+    return space_only
+
+
 def conversation_owner(scoped: async_sessionmaker):
     """出网代理来要规则时按（空间, 会话）查对话主人。代理的请求不在任何空间里，要按口令里的空间查：行级安全下不设空间
     读不到对话（12-07 集群上因此全回了 407）；不是这个空间的对话同样读不到。不缓存：代理那边按口令缓存规则。"""
@@ -490,7 +528,7 @@ def _usage_observer(kernel: HostKernel, scoped: async_sessionmaker, models: Mode
 
     return UsageObserver(models.recorder, owner_of, cancel_turn, default_model=settings.host_model_alias,
                          max_calls_per_turn=settings.model_max_calls_per_turn,
-                         model_of=partial(last_requested_model, scoped))
+                         model_of=partial(last_requested_model, scoped), space_only=_space_usage_lookup(scoped))
 
 
 def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -> Runtime:
@@ -647,7 +685,10 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     scopes = ConversationScopes()
     # 开了试装（KNOWWORK_PLUGIN_TRIAL）空间插件才给云端对话用：试装通过的在共享宿主里按会话装
     plugins = build_plugins(scoped, access, plugin_store(settings), cloud=settings.plugin_trial != "off",
-                            ui_network=settings.plugin_ui_network == "on")
+                            ui_network=settings.plugin_ui_network == "on", npm=bool(sandbox))
+    # 联网搜索：开关走预置插件，这里只登记它的会话设置与就绪检查
+    web_search = build_web_search(scoped, master_key, access, plugins_of=plugins.service.effective, sandbox=bool(sandbox))
+    plugins.hooks.register(WEB_SEARCH_PLUGIN, settings=web_search.session_settings, denied=web_search.session_denied)
     access.on_member_removed(plugins.uploads.forget_member)  # 人走了，他在这个空间的个人插件和插件数据一起删
     # 个人助理（官方 IM）：机器人跑在共享宿主上，管理经共享宿主的内核；人走了，他的机器人停用
     assistant = AssistantService(scoped, access, shared_kernel)
@@ -658,7 +699,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                               models=models.catalog, knowledge=knowledge.admin,
                               host_denied=() if sandbox else EXECUTION_TOOLS, bindings=bindings,
                               narrowing_of=scopes.narrowing, plugins_of=plugins.service.effective,
-                              uploads_of=shared_uploads_of(plugins.uploads))
+                              uploads_of=shared_uploads_of(plugins.uploads),
+                              plugin_facts_of=plugins.hooks.for_session)
     # 「本会话内同类操作不再询问」的授权按对话当前绑定的运行配置版本记与查
     # 「本会话内不再询问」按宿主相关版本记：工具、权限、技能变了才重新问，只是本轮 @ 变了不重新问
     grants = SessionGrants(global_sessionmaker, profiles.bound_host_version)
@@ -674,10 +716,11 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
 
     # 扩展登记的 @ 类型（例如数据源）：扩展装配时登记，没登记时菜单里没有这几组
     mention_kinds = MentionKinds()
+    preset_mentions = PresetMentions(plugins.service.effective, plugins.hooks)
     mention_sources = MentionSources(bases=partial(mentionable_bases, knowledge.service), skills=mention_skills,
                                      documents=partial(mentionable_documents, knowledge.service),
                                      services=lambda workspace_id, user_id: mcp.me.mentionable(user_id, workspace_id),
-                                     extensions=mention_kinds.listing, scopes=scopes)
+                                     extensions=mention_kinds.listing, presets=preset_mentions.listing, scopes=scopes)
 
     async def knowledge_catalog(conversation: Conversation, profile: RuntimeProfile) -> KnowledgeCatalog:
         if not profile.knowledge:
@@ -698,7 +741,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                                   grants=grants, attachments=turn_attachments,
                                   knowledge_catalog=knowledge_catalog, turn_context=turn_context, turn_state=turn_state,
                                   answer_modes=answer_modes, mention_kinds=mention_kinds, scopes=scopes,
-                                  plugin_mentions=plugin_mentions_of(plugins.uploads),
+                                  plugin_mentions=plugin_mentions_of(plugins.uploads, preset_mentions),
+                                  device_plugin_denials=plugin_denials(),
                                   quota=quota, tool_credentials=tool_credentials, skill_credentials=skill_credentials,
                                   erasers=(erase_knowledge, erase_receipts,
                                            attachments.service.erase, artifacts.service.erase,
@@ -716,7 +760,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     debug = build_debugview(scoped, models.recorder, knowledge.search_log)
     links = LinkSigner(derive_key(master_key, "knowledge-links"))
     knowledge_reader_ = KnowledgeReader(knowledge.service, links)
-    knowledge_mcp = KnowledgeMcp(knowledge_reader_, knowledge_reader(identity, access))
+    mcp_endpoints = McpEndpoints()  # 扩展登记对外的 MCP 端点（ApiContext.mcp），装配完扩展后和知识检索的一起建
     im_identities = ImIdentities()  # 扩展登记组织来源，渠道认人时用（同一个实例交给两边）
     embed_guard = EmbedGuard(access)  # 扩展里嵌入也能用的接口碰会话前的核对；网页渠道建好后 bind
     channel_targets = ChannelTargets()  # 网页渠道能挂的对象：扩展登记（例如专家），同一个实例交给渠道
@@ -730,7 +774,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                          answer_modes=answer_modes, results=results, mentions=mention_kinds, conversation_scopes=scopes,
                          content_safety_sources=word_sources, parser_kinds=parsers.kinds, audit_names=audit.names,
                          links=links, profiles=identity.users.get_many, identities=identity_lookup(global_sessionmaker),
-                         on_turn_ended=summaries.contribute,
+                         on_turn_ended=summaries.contribute, transcripts=Transcripts(global_sessionmaker),
                          platform_skills=skills.platform, skills=skills.for_extensions, mentionables=mention_sources,
                          enterprise_mcp=mcp.enterprise, accounts=identity.accounts,
                          login_methods=identity.methods, password_logins=identity.password_logins,
@@ -751,9 +795,14 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                          file_editing=ConversationFileEditing(service, conversation_files, artifacts.collector,
                                                               session_sandbox, settle=artifact_observer.settle,
                                                               claim_draft=attachments.service.claim_draft),
-                         verify_host_token=tools.verify,
+                         verify_host_token=tools.verify, mcp=mcp_endpoints,
                          principal=lambda scope: scoped_principal(identity, scope) if scope else bound_principal(identity))
     extensions, extension_routers, extension_internal, editor_app = _setup_extensions(extensions, context)
+    member = partial(scoped_member, identity, access)
+    knowledge_mcp = knowledge_endpoint(knowledge_reader_)  # 早就发布了，地址是固定的，不带名字
+    mcp_servers = tuple(McpServer(endpoint, MCP_PATH if endpoint.name == knowledge_mcp.name else endpoint_path(endpoint.name),
+                                  member(endpoint.scope), max_concurrency=settings.mcp_max_concurrency)
+                        for endpoint in mcp_endpoints.all((knowledge_mcp,)))
     if editor_app is not None:
         # 有扩展提供在线编辑器才会有附件的工作副本（建副本的接口和编辑器一起挂上）：发消息时告诉模型改那份。
         # 没有编辑器的部署发消息不多查这一次
@@ -792,7 +841,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                    grants=grants, tools=tools,
                    identity=identity,
                    access=access, models=models, usage=usage, knowledge=knowledge, mcp=mcp,
-                   knowledge_reader=knowledge_reader_, links=links, knowledge_mcp=knowledge_mcp,
+                   knowledge_reader=knowledge_reader_, links=links, mcp_servers=mcp_servers,
                    mention_sources=mention_sources, answer_modes=answer_modes,
                    # 点踩、撤回踩让这一轮重新判断知识库答上了没有（knowledge/answer_check.py）
                    feedback=FeedbackStore(scoped, on_dislike=partial(requeue_rated, scoped)),
@@ -805,6 +854,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                    channels=channels,
                    jobs=JobsAdmin(global_sessionmaker), parsers=parsers,
                    content_safety=build_content_safety(scoped, access, audit.sink, sources=word_sources),
+                   web_search=web_search,
                    plugins=plugins, assistant=assistant, schedules=Schedules(scoped, access, shared_kernel),
                    notifications=notifications, plugin_data=PluginData(scoped, effective_names(plugins.uploads)),
                    plugin_records=Records(scoped, plugins.uploads.data_target),
@@ -820,16 +870,17 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
 Routers = tuple[APIRouter, ...]
 
 
-def plugin_mentions_of(uploads: UploadService) -> PluginMentionsOf:
+def plugin_mentions_of(uploads: UploadService, presets: PresetMentions) -> PluginMentionsOf:
     """@ 插件时核对用：这个人在云端或本机对话里生效的插件（同插件界面清单 ui_service.listing 的算法：云端只算共享宿主
-    真装着的），编号 →（显示的名字，工具名）。"""
+    真装着的）和能 @ 的预置插件，编号 →（显示的名字，工具名）。"""
     async def known(workspace_id: str, user_id: str, on_device: bool) -> dict[str, tuple[str, tuple[str, ...]]]:
         rows = (await uploads.effective_rows(workspace_id, user_id, TARGET_DEVICE) if on_device
                 else await uploads.cloud_rows(workspace_id, user_id))
         # 只给界面的操作模型调不到（宿主 plugin-app-only 收掉），不告诉模型「优先用」它们
-        return {row.id: (row.title or row.plugin,
-                         tuple(t for t in row.declared_tools or () if t not in set(row.app_only_tools or ())))
-                for row in rows}
+        uploaded = {row.id: (row.title or row.plugin,
+                             tuple(t for t in row.declared_tools or () if t not in set(row.app_only_tools or ())))
+                    for row in rows}
+        return {**await presets.usable(workspace_id, user_id, on_device), **uploaded}
     return known
 
 
@@ -865,6 +916,7 @@ def _setup_extensions(extensions: Extensions,
     internal: list[APIRouter] = []
     editor: ASGIApp | None = None
     for extension in extensions.active:
+        mark = context.mcp.mark()
         try:
             mine = tuple(extension.setup_api(context))
             setup_internal = getattr(extension, "setup_internal", None)
@@ -873,6 +925,7 @@ def _setup_extensions(extensions: Extensions,
             own_editor = setup_editor(context) if setup_editor is not None else None
         except Exception:
             log.exception("setting up extension %s failed", extension.name)
+            context.mcp.rollback(mark)  # 它登记的 MCP 端点一起去掉
             extensions = extensions.without(extension, "扩展装配失败，详情见业务服务日志")
             continue
         public.extend(mine)
@@ -919,6 +972,8 @@ def create_public_app(runtime: Runtime) -> FastAPI:
             runtime.content_safety, runtime.tools,
             lambda user_id, workspace_id: access.check(user_id, workspace_id, WORKSPACE_RESOURCE, Action.USE),
             path_prefix=PUBLIC_CONTENT_SAFETY_PREFIX))
+        # 本机宿主来搜索（和交给服务商的网页读取）：服务商的 Key 只在业务服务
+        app.include_router(web_search_internal_router(runtime.web_search, runtime.tools, path_prefix=PUBLIC_WEB_SEARCH_PREFIX))
     app.include_router(access_router(access, scoped_principal(identity, WORKSPACE_SCOPE),
                                      profiles=identity.users.get_many))
     app.include_router(models_router(runtime.models.catalog, runtime.models.recorder, access,
@@ -933,8 +988,9 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(skill_runs_router(runtime.skills.run_query, access, bound_principal(identity)))
     app.include_router(knowledge_router(runtime.knowledge.admin, scoped_principal(identity, KNOWLEDGE_SCOPE)))
     app.include_router(reader_router(runtime.knowledge_reader, knowledge_reader(identity, access)))
-    # MCP 是一个 ASGI 处理器（官方 SDK 的无状态流式 HTTP），外层自己判身份，挂成固定路径
-    app.router.routes.append(Route(MCP_PATH, endpoint=runtime.knowledge_mcp, methods=["GET", "POST", "DELETE"]))
+    # MCP 端点是 ASGI 处理器（官方 SDK 的无状态流式 HTTP），外层自己判身份，挂成固定路径（mcp_endpoints.py）
+    for server in runtime.mcp_servers:
+        app.router.routes.append(Route(server.path, endpoint=server, methods=["GET", "POST", "DELETE"]))
     app.include_router(mcp_router(runtime.mcp.admin, scoped_principal(identity, TOOLS_SCOPE)))
     app.include_router(mcp_here_router(runtime.mcp.here, scoped_principal(identity, TOOLS_SCOPE)))
     app.include_router(mcp_me_router(runtime.mcp.me, bound_principal(identity)))
@@ -969,10 +1025,12 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(system_router(brand, info, bound_principal(identity)))
     app.include_router(jobs_router(runtime.jobs, bound_principal(identity), setup.is_system_admin))
     app.include_router(audit_router(runtime.audit.query, access, scoped_principal(identity, AUDIT_SCOPE)))
+    app.include_router(web_search_router(runtime.web_search, scoped_principal(identity, WORKSPACE_SCOPE)))
     app.include_router(content_safety_router(runtime.content_safety.service, scoped_principal(identity, WORKSPACE_SCOPE)))
     # 插件路由的先后：上传那两组有固定路径（settings、uploads、device），要排在带 /{key} 的预置插件路由前；
     # /me/plugins 又要排在 /plugins 前
-    app.include_router(plugins_my_uploads_router(runtime.plugins.uploads, bound_principal(identity)))
+    app.include_router(plugins_my_uploads_router(runtime.plugins.uploads, bound_principal(identity),
+                                                 builtin_of=runtime.plugins.service.effective))
     app.include_router(plugins_me_router(runtime.plugins.service, bound_principal(identity)))
     app.include_router(plugins_uploads_router(runtime.plugins.uploads, scoped_principal(identity, WORKSPACE_SCOPE)))
     app.include_router(plugins_router(runtime.plugins.service, scoped_principal(identity, WORKSPACE_SCOPE)))
@@ -986,7 +1044,7 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(health_router((database_check(runtime.engine), host_check(runtime.host_http))))
     for router in runtime.extension_routers:
         app.include_router(router)
-    install_api_docs(app)  # 路由都挂好以后：文档里要有扩展的接口
+    install_api_docs(app, runtime.mcp_servers)  # 路由都挂好以后：文档里要有扩展的接口和 MCP 端点
     runtime.audit.install(app)  # 最后挂：记全部写接口
     runtime.channels.bind_app(app)  # 机器人回答里的图在进程内经这些接口取
     return app
@@ -1027,6 +1085,8 @@ def create_internal_app(runtime: Runtime) -> FastAPI:
     app.include_router(build_packages_router(runtime.plugins.uploads.blob, settings.host_token.get_secret_value()))
     # 宿主插件送文字来查敏感词：令牌是这段会话的工具令牌，成员资格按当前授权再判一次
     app.include_router(content_safety_internal_router(runtime.content_safety, runtime.tools, member))
+    # 宿主插件来联网搜索：同样带这段会话的工具令牌，插件还生不生效、配置够不够在服务里再判
+    app.include_router(web_search_internal_router(runtime.web_search, runtime.tools))
     if runtime.sandbox is not None:
         membership = ToolClearance(runtime.access, builtin=frozenset())
         app.include_router(sandbox_internal_router(runtime.tools, membership.member,

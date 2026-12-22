@@ -26,10 +26,10 @@ from ..hosts.launcher import HostPlugin
 from ..hosts.trial import TrialResult, TrialUnavailable
 from ..jobs import Claim, Done, JobContext, JobError, JobFailure, JobKind, JobRunner
 from .archive import MAX_ARCHIVE_BYTES
-from .models import STATUS_CHECKING, STATUS_FAILED, STATUS_READY, PluginInstallation
+from .models import STATUS_CHECKING, STATUS_FAILED, STATUS_READY, TARGET_DEVICE, PluginInstallation
 
 # 待生效新版本记下、换上时照搬的字段：和登记表上同名的列一一对应（试装结果另算）。上传服务放进 pending 时用同一份
-STAGED_FIELDS = ("version", "description", "title", "detail", "components", "archive_digest", "archive_bytes",
+STAGED_FIELDS = ("source", "version", "description", "title", "detail", "components", "archive_digest", "archive_bytes",
                  "targets", "capabilities", "ui", "declared_tools", "app_only_tools", "official_client", "data_tables")
 
 log = logging.getLogger(__name__)
@@ -54,7 +54,7 @@ async def _settle(session: AsyncSession, workspace_id: str, plugin_id: str, dige
 
 
 async def _settle_pending(session: AsyncSession, workspace_id: str, plugin_id: str, digest: str, ok: bool,
-                          reason: str, tools: tuple[str, ...]) -> None:
+                          reason: str, tools: tuple[str, ...], *, proven: bool = True) -> None:
     """待生效新版本的结果：只认 pending 里还在检查这份包的那一行。通过了把 pending 的字段换上、清空；没通过只在 pending
     里写明原因，原来那一版不动。"""
     await set_workspace(session, workspace_id)
@@ -67,7 +67,7 @@ async def _settle_pending(session: AsyncSession, workspace_id: str, plugin_id: s
             if key in pending:
                 setattr(row, key, pending[key])
         row.status, row.status_reason, row.tool_names, row.pending = STATUS_READY, "", list(tools), None
-        row.trialed_digest = digest
+        row.trialed_digest = digest if proven else None
         row.updated_at = func.now()
     else:
         row.pending = {**pending, "status": STATUS_FAILED, "status_reason": reason[:480]}
@@ -93,7 +93,7 @@ class TrialJob:
         # 试哪一份：待生效新版本试 pending 里那份，否则试登记表上这一行
         source = (row.pending or {}) if staged else {
             "archive_digest": row.archive_digest, "status": row.status,
-            "declared_tools": row.declared_tools, "components": row.components}
+            "declared_tools": row.declared_tools, "components": row.components, "targets": row.targets}
         if source.get("archive_digest") != digest or source.get("status") != STATUS_CHECKING:
             return None
         declared = tuple(source.get("declared_tools") or ())
@@ -111,18 +111,24 @@ class TrialJob:
             except TrialUnavailable as error:
                 raise JobError("trial_unavailable", "试装用的宿主起不来，稍后自动重试", detail=str(error)) from error
             stage.record(ok=result.ok, tools=len(result.tools))
+        # 只给本机对话用的，在这里等的可能是本机宿主才有的服务（官方网页层）：代码加载成功就算过，但不记成试装通过，
+        # 进不了共享宿主（uploads.py 的 _shared 看 trialed_digest）
+        proven = result.ok
+        if not result.ok and result.waiting and list(source.get("targets") or ()) == [TARGET_DEVICE]:
+            result, declared = TrialResult(True, "", result.tools), ()
         # 界面清单里声明的工具必须真的登记了：界面只能调清单里的，清单写错了界面上的按钮全是坏的
         missing = [tool for tool in declared if tool not in result.tools]
         if result.ok and missing:
             result = TrialResult(False, f"界面清单（package.json 的 knowwork.tools）里的 {'、'.join(missing[:5])} 装上后"
                                         "没有登记，核对插件代码里登记的工具名", result.tools)
         values = {"status": STATUS_READY if result.ok else STATUS_FAILED, "status_reason": result.reason,
-                  "tool_names": list(result.tools), **({"trialed_digest": digest} if result.ok else {})}
+                  "tool_names": list(result.tools), **({"trialed_digest": digest} if result.ok and proven else {})}
         workspace_id, plugin_id = ctx.workspace_id, ctx.subject_id
 
         async def apply(session: AsyncSession) -> None:
             if staged:
-                await _settle_pending(session, workspace_id, plugin_id, digest, result.ok, result.reason, result.tools)
+                await _settle_pending(session, workspace_id, plugin_id, digest, result.ok, result.reason, result.tools,
+                                      proven=proven)
             else:
                 await _settle(session, workspace_id, plugin_id, digest, values)
 

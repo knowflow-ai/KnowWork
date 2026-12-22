@@ -195,6 +195,99 @@ def test_plugins_enter_the_profile_and_the_session_contract():
         SessionSpec(session_id="c1", plugins=("Bad Key",))
 
 
+async def test_plugin_hooks_give_settings_and_denied_tools_only_for_enabled_keys():
+    """预置插件的会话钩子（plugins/hooks.py）：插件模块登记「会话设置」「配置不全时收掉的工具」两个回调，编档案时只对这个人
+    生效的键调用；没登记的键、没生效的键都不调。目录里没有的键、重复登记、设置超过上限都是插件的错，直接报出来。"""
+    from knowwork_server.plugins.hooks import MAX_SETTINGS_BYTES, PresetPluginHooks
+
+    calls = []
+
+    async def settings(workspace_id, user_id):
+        calls.append(("settings", workspace_id, user_id))
+        return {"fetch": "remote"}
+
+    async def denied(workspace_id, user_id, device):
+        calls.append(("denied", workspace_id, user_id, device))
+        return ["web_search"]
+
+    async def empty(workspace_id, user_id):
+        return {}
+
+    hooks = PresetPluginHooks(keys=frozenset({"goal", "plan", "web-search"}))
+    hooks.register("web-search", settings=settings, denied=denied)
+    hooks.register("plan", settings=empty)
+    facts = await hooks.for_session("w", "u", ("goal", "plan", "web-search"))
+    assert facts.settings == {"web-search": {"fetch": "remote"}}, "设置为空的不带"
+    assert facts.denied == ("web_search",)
+    assert calls == [("settings", "w", "u"), ("denied", "w", "u", False)]
+    await hooks.for_session("w", "u", ("web-search",), True)
+    assert calls[-1] == ("denied", "w", "u", True), "在用户设备上执行的告诉回调：有的条件只管云端"
+    calls.clear()
+    off = await hooks.for_session("w", "u", ("goal",))
+    assert off.settings == {} and off.denied == () and calls == [], "没生效的插件不调它的回调"
+
+    with pytest.raises(ValueError):
+        hooks.register("nope", settings=empty)
+    with pytest.raises(ValueError):
+        hooks.register("plan", denied=denied)
+
+    async def huge(workspace_id, user_id):
+        return {"x": "a" * MAX_SETTINGS_BYTES}
+
+    big = PresetPluginHooks(keys=frozenset({"goal"}))
+    big.register("goal", settings=huge)
+    with pytest.raises(ValueError):
+        await big.for_session("w", "u", ("goal",))
+
+
+def test_plugin_settings_and_denied_tools_enter_the_profile_and_the_session_contract():
+    """插件的会话设置进运行配置的宿主部分（变了宿主会话按新合同重开）与开会话合同的 pluginSettings；没有时快照里不带这一项，
+    加字段之前存下的版本号不变。配置不全时插件要收掉的工具并进 denied_tools。"""
+    def compiled(**extra):
+        return compile_profile(ProfileFacts(workspace_id="w", user_id="u", role="editor", member=True, **extra))
+
+    plain = compiled(plugins=("goal",))
+    assert "plugin_settings" not in plain.payload() and "plugin_settings" not in plain.host_payload()
+    remote = compiled(plugins=("goal",), plugin_settings={"goal": {"mode": "b", "a": 1}})
+    assert remote.host_payload()["plugin_settings"] == {"goal": {"mode": "b", "a": 1}}
+    assert plain.host_version != remote.host_version
+    assert remote.host_version != compiled(plugins=("goal",), plugin_settings={"goal": {"mode": "c"}}).host_version, \
+        "设置变了宿主会话要重开"
+    assert "web_search" in compiled(plugin_denied=("web_search",)).denied_tools
+
+    assert "pluginSettings" not in session_body(SessionSpec(session_id="c1"))
+    assert session_body(SessionSpec(session_id="c1", plugin_settings={"web-search": {"fetch": "remote"}}))[
+        "pluginSettings"] == {"web-search": {"fetch": "remote"}}
+    with pytest.raises(ValueError):
+        SessionSpec(session_id="c1", plugin_settings={"Bad Key": {}})
+
+
+def test_catalog_tools_are_the_official_tool_names():
+    """预置插件目录里声明的工具名（桌面端按它禁掉本空间没开的插件）要和官方组件登记的工具名一致：升级 DSH 后改了名就跟着改。"""
+    from pathlib import Path
+
+    from knowwork_server.plugins.catalog import CATALOG as REAL_CATALOG
+
+    modules = Path(__file__).resolve().parents[2] / "runtime-host" / "node_modules"
+    for plugin in REAL_CATALOG:
+        code = "".join(path.read_text("utf-8") for component in plugin.components
+                       for path in (modules / component.module / "lib").rglob("*.js"))
+        for tool in plugin.tools:
+            assert f'"{tool}"' in code or f"'{tool}'" in code, (plugin.key, tool)
+
+
+def test_every_catalog_command_can_be_taken_away_from_a_local_conversation():
+    """本机会话所在空间没开的插件，命令按官方稳定编号收掉：目录里的命令都要写编号，漏了就收不掉。"""
+    from knowwork_server.plugins.catalog import CATALOG as REAL_CATALOG
+    from knowwork_server.plugins.catalog import plugin_denials
+
+    assert all(command.definition_id for plugin in REAL_CATALOG for command in plugin.commands)
+    goal = plugin_denials()["goal"]
+    assert set(goal.deny) == {"get_goal", "create_goal", "update_goal"}
+    assert session_body(SessionSpec(session_id="c1", policy=goal))["policy"]["denyCommands"] == ["@deepseek-ai/dsh-command-goal"]
+    assert "denyCommands" not in session_body(SessionSpec(session_id="c1"))["policy"], "没有要收的就不写"
+
+
 def test_shared_host_uploads_enter_the_profile_and_the_session_contract():
     """进共享宿主的空间插件（包名 + 试装通过的那份包的摘要）进运行配置的宿主部分与开会话合同：换了版本（摘要变了）宿主
     会话要按新合同重开，下一句就用上新版本。没有时快照里不带这一项，版本号不变。"""

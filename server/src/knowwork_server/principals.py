@@ -1,11 +1,12 @@
 """把身份（谁）与权限（能做什么）接成各模块要的调用者依赖。
 
 对话等业务接口的路径里带着工作空间（/api/workspaces/{ws}/...），调用者必须是这个空间的成员（系统管理员任何空间都算）。
-对外检索与 MCP 的路径里没有空间，按 API Key 绑定的空间判，所以这类 Key 必须绑定空间。
+对外检索与 MCP 端点的路径里没有空间，按 API Key 绑定的空间判，所以这类 Key 必须绑定空间（scoped_member）。
 API Key 还要带齐所需范围；绑定了别的工作空间的 Key 不能用在这个空间。
 """
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from typing import Protocol
 
 from fastapi import HTTPException, Request
@@ -24,7 +25,7 @@ CONVERSATIONS_SCOPE = "conversations:use"
 WORKSPACE_SCOPE = "workspace:manage"
 MODELS_SCOPE = "models:manage"
 KNOWLEDGE_SCOPE = "knowledge:manage"
-KNOWLEDGE_READ_SCOPE = "knowledge:read"  # 对外检索接口与 MCP
+KNOWLEDGE_READ_SCOPE = "knowledge:read"  # 对外检索接口与知识检索的 MCP
 TOOLS_SCOPE = "tools:manage"
 NOT_A_MEMBER = "你还不是本工作空间的成员，请联系管理员"
 WRONG_WORKSPACE = "该 API Key 绑定的不是这个工作空间"
@@ -157,16 +158,39 @@ class EmbedGuard:
             raise HTTPException(status_code=429, detail=str(error)) from error
 
 
-def knowledge_reader(identity: Identity, access: AccessService):
-    """对外检索与 MCP 的调用者：API Key 要带 knowledge:read、绑定了空间，且是那个空间的成员；
-    能查哪些知识库再按授权收窄。路径里没有空间（MCP 客户端只认一个固定地址），空间只能从 Key 上来。"""
-    authenticate = identity.require_scopes(KNOWLEDGE_READ_SCOPE)
+@dataclass(frozen=True)
+class ScopedMember:
+    """对外接口（检索、MCP）的调用者：交给业务的 actor，这次用的是哪把凭证（按它限并发，mcp_endpoints.py），和它带的范围
+    （端点里个别工具另外要求范围时按它判）。"""
 
-    async def dependency(request: Request) -> Actor:
+    actor: Actor
+    credential: str
+    scopes: frozenset[str] = frozenset()
+
+
+def scoped_member(identity: Identity, access: AccessService, scope: str) -> Callable[[Request], Awaitable[ScopedMember]]:
+    """路径里没有空间的对外接口：API Key 要带这个范围、绑定了空间，且是那个空间的成员。MCP 客户端只认一个固定地址，
+    空间只能从 Key 上来；能查哪些东西再由各接口按授权收窄。"""
+    authenticate = identity.require_scopes(scope)
+
+    async def dependency(request: Request) -> ScopedMember:
         principal = await authenticate(request)
         if principal.workspace_id is None:
             raise HTTPException(status_code=403, detail=UNBOUND_KEY)
-        return _member_of(access, principal, principal.workspace_id)
+        actor = _member_of(access, principal, principal.workspace_id)
+        # 绑定了空间的只有 API Key（会话身份没有空间，网页嵌入的范围不含对外接口），凭证就是 Key 的编号
+        return ScopedMember(actor, principal.api_key_id or principal.session_id or principal.user_id,
+                            principal.scopes or frozenset())
+
+    return dependency
+
+
+def knowledge_reader(identity: Identity, access: AccessService):
+    """对外检索（REST）的调用者：带 knowledge:read 的 scoped_member，只要 actor。"""
+    member = scoped_member(identity, access, KNOWLEDGE_READ_SCOPE)
+
+    async def dependency(request: Request) -> Actor:
+        return (await member(request)).actor
 
     return dependency
 

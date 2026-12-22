@@ -63,3 +63,11 @@ async def test_bundled_list_is_cached_and_survives_host_outage():
     await bundled.list()
     assert host.calls == 3
     assert await BundledSkills(None).list() == ()
+
+
+async def test_extensions_see_the_same_list(env):
+    """扩展（例如复盘时列出本人能用的技能、把自带的标成只读）拿到的是同一份清单，口径只有这一个。"""
+    await env.skills.service.install(actor("dave"), "personal", skill_zip("my-notes"))
+    found = await env.skills.for_extensions.available_skills("ws1", "dave")
+    assert [(s.name, s.source) for s in found] == [("my-notes", "personal")]
+    assert await env.skills.for_extensions.available_skills("ws1", "mallory") == (), "不是成员什么都没有"

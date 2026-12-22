@@ -41,7 +41,7 @@ import {
   selectRunState,
 } from './events/selectors';
 import { useConversation, type FirstMessage, type TurnExtras } from './hooks/useConversation';
-import { useDiscardedBack } from './hooks/useDiscardedBack';
+import { useDiscardedBack, useQueueActionsByUser } from './hooks/useDiscardedBack';
 import { useFileLinks, type PaneViews } from './hooks/useFileLinks';
 import { PluginSurfaceContext, usePluginSurface } from '../plugin-ui/surface';
 import { pluginPaneView } from '../plugin-ui/paneView';
@@ -205,14 +205,14 @@ export function ConversationView({
         : undefined,
     [listCommands, actions.runCommand, blocked, source.id, conversationId, runCommand],
   );
-  // 排着队随停止一起取消的消息：原文放回输入框
-  useDiscardedBack(conversationId, state);
+  // 排队操作包一层：自己删掉、插话发走的记下来，随停止取消的才把原文放回输入框
+  const { queue: queueActions, handledByUser } = useQueueActionsByUser(actions.queue);
+  useDiscardedBack(conversationId, state, handledByUser);
   const running = selectRunState(state) !== 'idle';
   // 排队栏里「发送中」的（本页排着发出、还没被宿主收进下一轮的）
   const queueSending = useMemo(() => selectQueueSending(state), [state]);
   const currentTodos = useMemo(() => selectCurrentTodos(state), [state]);
   // 输入框空着按插话键：把排着的按顺序全部插话发送（照官方）；某条已经发出去的跳过，失败的提示一次
-  const queueActions = actions.queue;
   const queuedIds = useMemo(() => state.queue.map((item) => item.id), [state.queue]);
   const steerQueue = useCallback(() => {
     if (queueActions === undefined) return;
@@ -411,9 +411,12 @@ export function ConversationView({
         {top}
         {/* 放在文件链接的范围里：扩展画的东西里提到这段对话的文件（例如扩展的运行里每一步的产出）也能点开预览 */}
         <FileLinks opener={fileLinks.opener}>
-          {slotItems('chat.top').map(({ Component }, index) => (
-            <Component key={index} conversationId={conversationId} running={running} />
-          ))}
+          {/* 和消息列同宽居中（同 kw-chat-scope）：占满整栏的话右端会被右上角浮着的按钮压住 */}
+          <div className="kw-chat-top">
+            {slotItems('chat.top').map(({ Component }, index) => (
+              <Component key={index} conversationId={conversationId} running={running} />
+            ))}
+          </div>
         </FileLinks>
         <div className="kw-chat-scroll" ref={scrollRef} onScroll={onMessagesScroll}>
           <ConnectionNotice state={connection} message={connectionMessage} />
@@ -470,13 +473,13 @@ export function ConversationView({
               />
             ) : null}
             {/* 排队栏（照官方 QueueDock）：回答过程中「完成后发送」排在下一轮的消息，能改、能删、能插话发送 */}
-            {readOnly === null && actions.queue ? (
+            {readOnly === null && queueActions ? (
               <QueueBar
                 conversationId={conversationId}
                 queue={state.queue}
                 sending={queueSending}
                 running={running}
-                actions={actions.queue}
+                actions={queueActions}
               />
             ) : null}
             {readOnly !== null ? (
@@ -484,8 +487,8 @@ export function ConversationView({
             ) : (
               <Composer
                 running={running}
-                queued={actions.queue ? state.queue.length : 0}
-                onSteerQueue={actions.queue ? steerQueue : undefined}
+                queued={queueActions ? state.queue.length : 0}
+                onSteerQueue={queueActions ? steerQueue : undefined}
                 onSend={onSend}
                 onStop={cancel}
                 initialMentions={initialDraft?.mentions ?? firstMessage?.mentions}

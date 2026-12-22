@@ -36,6 +36,15 @@ describe('官方工具的步骤说明', () => {
     expect(stepLabel(step('show_result', { query_ids: ['anql_1'] }))).toBe('展示结果');
   });
 
+  it('网页搜索显示搜的词，网页获取显示网址', () => {
+    const search = step('web_search', { queries: ['秋季发布会', '发布会 时间'] });
+    expect(stepLabel(search)).toBe('网页搜索');
+    expect(stepTarget(search)).toBe('秋季发布会、发布会 时间');
+    const fetched = step('web_fetch', { url: 'https://example.com/news' });
+    expect(stepLabel(fetched)).toBe('网页获取');
+    expect(stepTarget(fetched)).toBe('https://example.com/news');
+  });
+
   it('记下知识库缺口显示缺什么', () => {
     const s = step('knowledge_gap', { missing: '会员续费的退款规则' });
     expect(stepLabel(s)).toBe('记下知识库缺口');

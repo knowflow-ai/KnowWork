@@ -101,6 +101,35 @@ describe('前端插槽', () => {
     expect(await screen.findByRole('tab', { name: '我的知识库' })).toBeInTheDocument();
   });
 
+  it('API Key 的权限范围带上扩展登记的，列表里也按它的中文名显示；没启用的扩展的范围不给选', async () => {
+    routeFetch({
+      'GET /api/auth/me': jsonResponse(ME),
+      'GET /api/auth/devices': jsonResponse([]),
+      'GET /api/auth/api-keys': jsonResponse([
+        {
+          id: 'k1',
+          name: '外部智能体',
+          prefix: 'ak_1',
+          scopes: ['demo:read'],
+          workspaceId: 'default',
+          createdAt: '2026-12-01T00:00:00+00:00',
+          expiresAt: null,
+          lastUsedAt: null,
+          revoked: false,
+        },
+      ]),
+    });
+    register('settings.apiKeyScopes', { value: 'demo:read', label: '演示数据（对外 MCP）' }, 'demo-on');
+    register('settings.apiKeyScopes', { value: 'off:read', label: '没授权的范围' }, 'demo-off');
+    setEnabledExtensions(['demo-on']);
+    renderWithApp(<SettingsPage />, { route: '/settings?tab=api-keys' });
+    expect(await screen.findByText('演示数据（对外 MCP）')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: /创建 API Key/ }));
+    expect(await screen.findByRole('checkbox', { name: '演示数据（对外 MCP）' })).toBeInTheDocument();
+    expect(screen.getByRole('checkbox', { name: '使用对话' })).toBeInTheDocument();
+    expect(screen.queryByRole('checkbox', { name: '没授权的范围' })).not.toBeInTheDocument();
+  });
+
   it('管理后台「模型」页带上扩展的标签页，排在内置标签之后', async () => {
     routeFetch({
       'GET /api/system/model-providers': jsonResponse([]),
@@ -248,5 +277,15 @@ describe('前端插槽', () => {
     register('settings.usage.top', { children: <p>本月额度还剩 1.4 万</p> });
     renderWithApp(<SettingsPage />, { route: '/settings?tab=usage' });
     expect(await screen.findByText('本月额度还剩 1.4 万')).toBeInTheDocument();
+  });
+
+  it('左栏的状态按钮：展开时在账号旁边', async () => {
+    register('app.sidebar.status', {
+      Component: ({ compact }) => <button>{compact ? '点' : '状态'}</button>,
+    });
+    routeFetch({ 'GET /api/auth/me': jsonResponse(ME) });
+    renderWithApp(<Sidebar />);
+    const button = await screen.findByRole('button', { name: '状态' });
+    expect(button.closest('.kw-sidebar-footer')).not.toBeNull();
   });
 });

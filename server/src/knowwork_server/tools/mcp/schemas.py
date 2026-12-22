@@ -9,6 +9,7 @@ from pydantic.alias_generators import to_camel
 
 from .catalog import CatalogTool
 from .naming import SERVER_NAME_PATTERN, server_tool_pattern
+from .oauth import AuthServer
 from .store import McpServerRecord
 
 MAX_HEADERS = 10
@@ -220,6 +221,7 @@ class ProbeView(_Model):
     dynamic_registration: bool
     scope: str | None
     redirect_uri: str
+    cleartext: bool = False  # 授权服务器走 http（内网 IP），界面提示明文传输
 
 
 class LoginBody(_Model):
@@ -282,13 +284,15 @@ class OAuthView(_Model):
     scope: str | None  # 管理员填的
     suggested_scope: str | None  # 对方建议的
     redirect_uri: str
+    cleartext: bool = False  # 同 ProbeView
 
     @classmethod
     def of(cls, config: dict, redirect_uri: str) -> "OAuthView":
         server = config.get("server") or {}
         return cls(dynamic=bool(config.get("dynamic")), client_id=str(config.get("client_id") or ""),
                    has_secret=bool(config.get("has_secret")), scope=config.get("scope"),
-                   suggested_scope=server.get("scope"), redirect_uri=redirect_uri)
+                   suggested_scope=server.get("scope"), redirect_uri=redirect_uri,
+                   cleartext=bool(server) and AuthServer.load(server).cleartext)
 
 
 class McpServerView(_Model):

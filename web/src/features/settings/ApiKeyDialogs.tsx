@@ -3,7 +3,7 @@ import { useState } from 'react';
 import { Checkbox } from '@openai/apps-sdk-ui/components/Checkbox';
 import { Input } from '@openai/apps-sdk-ui/components/Input';
 import { Select } from '@openai/apps-sdk-ui/components/Select';
-import { API_KEY_SCOPES, createApiKey, validateApiKeyInput, type IssuedApiKey } from '../../api/identity';
+import { createApiKey, validateApiKeyInput, type IssuedApiKey } from '../../api/identity';
 import { readableError } from '../../api/http';
 import { currentWorkspaceId } from '../../stores/workspace';
 import { Dialog, DialogActions } from '../../ui/Dialog';
@@ -12,6 +12,7 @@ import { rule, useForm, type Rules } from '../../ui/form';
 import { SecretText } from '../../ui/SecretText';
 import { toast } from '../../ui/toastStore';
 import { EXPIRY_OPTIONS, expiryFrom } from './expiry';
+import { apiKeyScopes } from './scopes';
 
 interface Values {
   readonly name: string;
@@ -92,7 +93,7 @@ export function CreateApiKeyDialog({
       </Field>
       <Field label="权限范围" help="Key 的权限不会超过你本人在空间里的权限" error={errors.scopes}>
         <div className="kw-check-list">
-          {API_KEY_SCOPES.map((scope) => (
+          {apiKeyScopes().map((scope) => (
             <Checkbox
               key={scope.value}
               label={scope.label}

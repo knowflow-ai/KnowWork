@@ -338,7 +338,7 @@ export function Composer({
   const [slashClosed, setSlashClosed] = useState<string | null>(null);
   const slash = slashing && slashClosed !== value.slice(0, caret) ? slashing : null;
   // 管理员设为「可选」、自己还没打开的预置插件：/ 菜单底下提示去哪儿开（嵌入页的访客没有个人设置，不提示）
-  const { inspect: ownAccount } = useEmbedMode();
+  const { inspect: ownAccount, plugins: pluginsAllowed } = useEmbedMode();
   const myPlugins = useQuery({
     queryKey: myBuiltinKey(currentWorkspaceId()),
     queryFn: listMyPlugins,
@@ -353,6 +353,12 @@ export function Composer({
       input.current?.setSelectionRange(position, position);
     });
   };
+  // 能 @ 的插件：预置的（@ 候选接口给，不靠插件界面运行时）加上传的；嵌入页的访客不列
+  const uploaded = plugins?.mentionable ?? plugins?.plugins;
+  const mentionable = useMemo(
+    () => [...(pluginsAllowed ? offered.plugins : []), ...(uploaded ?? [])],
+    [pluginsAllowed, offered.plugins, uploaded],
+  );
   const menu = useMentionMenu(
     trigger,
     (mention, open) => {
@@ -380,7 +386,7 @@ export function Composer({
         placeCaret(trigger.start + text.length);
       },
     },
-    plugins?.mentionable ?? plugins?.plugins,
+    mentionable,
   );
   /** 一行 / 命令：交给执行的一方，不发给模型；结果由对话里的命令气泡显示。keep 是执行时输入框里留下的字，
    * restore 是失败时怎么放回去（不给就把这一行写回输入框） */

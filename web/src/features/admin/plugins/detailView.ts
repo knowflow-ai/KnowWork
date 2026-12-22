@@ -1,5 +1,6 @@
 /** 插件详情抽屉（PluginDetail.tsx）要显示的东西，和预置、上传两种插件拼成它的办法。 */
-import type { PluginComponent } from '../../../api/plugins';
+import type { PluginComponent, WorkspacePlugin } from '../../../api/plugins';
+import { EVERYONE } from '../grants/users';
 import { pluginTitle } from '../../plugin-ui/surface';
 import type { DescriptionItem } from '../../../ui/DescriptionList';
 
@@ -62,3 +63,7 @@ export function uploadDetailView(
     detail: { uploadId: plugin.id, admin },
   };
 }
+
+/** 给了谁：没收窄是全体成员 */
+export const builtinAudience = (plugin: WorkspacePlugin) =>
+  plugin.narrowed ? plugin.grants.map((grant) => grant.subject) : [EVERYONE];

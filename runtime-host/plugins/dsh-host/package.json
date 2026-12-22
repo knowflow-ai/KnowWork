@@ -49,7 +49,9 @@
     "./state": "./src/state.mjs",
     "./workpath": "./src/workpath.mjs",
     "./content-guard": "./src/content-guard.mjs",
+    "./web-access": "./src/web-access.mjs",
     "./goal-gate": "./src/goal-gate.mjs",
+    "./plugin-catalog": "./src/plugin-catalog.mjs",
     "./plugin-presets": "./src/plugin-presets.mjs",
     "./uploaded-plugins": "./src/uploaded-plugins.mjs",
     "./test-session-preset": "./src/test-session-preset.mjs"

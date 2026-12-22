@@ -1,4 +1,5 @@
 /** 登记 MCP 服务时各认证方式自己的字段：OAuth 授权、个人访问令牌、共享凭据的请求头（无需认证没有字段）。 */
+import { Alert } from '@openai/apps-sdk-ui/components/Alert';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { MinusCircle, Plus } from '@openai/apps-sdk-ui/components/Icon';
 import { Input } from '@openai/apps-sdk-ui/components/Input';
@@ -12,6 +13,7 @@ export function OAuthFields({
   redirectUri,
   suggestedScope,
   keepSecret,
+  cleartext,
   onChange,
 }: {
   readonly oauth: OAuthInput;
@@ -21,6 +23,8 @@ export function OAuthFields({
   readonly suggestedScope: string;
   /** 修改时已经有 secret：不填表示沿用 */
   readonly keepSecret: boolean;
+  /** 对方的授权服务器走 http */
+  readonly cleartext: boolean;
   readonly onChange: (oauth: OAuthInput) => void;
 }) {
   return (
@@ -30,6 +34,13 @@ export function OAuthFields({
           ? '对方支持自动注册：保存时自动在对方那边注册应用，Client ID 可以不填。保存后你会先跳到对方页面授权一次，回来时拉取工具清单。'
           : '对方不支持自动注册：先在对方那边建一个应用，回调地址填下面这个，再把 Client ID 和 Client Secret 填进来。'}
       </p>
+      {cleartext ? (
+        <Alert
+          color="caution"
+          variant="soft"
+          description="对方的授权服务用的是 http，授权码和令牌会明文传输，请确认在可信的内网里。"
+        />
+      ) : null}
       {redirectUri ? (
         <Field label="回调地址">
           <SecretText value={redirectUri} />

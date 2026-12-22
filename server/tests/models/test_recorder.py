@@ -1,5 +1,6 @@
 """用量记录：同一步只记一次，同事务累加日汇总；按用户、模型、天查询；费用按单价估算。"""
 
+from dataclasses import replace
 from datetime import UTC, date, datetime
 from decimal import Decimal
 
@@ -105,3 +106,14 @@ def test_estimate_cost():
     assert estimate_cost(e, None, None) is None
     assert estimate_cost(e, Decimal(2), None) == Decimal("2.000000")
     assert estimate_cost(e, Decimal(2), Decimal(8)) == Decimal("4.000000")
+
+
+async def test_usage_started_by_the_system_is_kept_apart(sessionmaker):
+    """系统替本人发起的那部分照旧在他名下、分得出来；默认选「上次用的模型」不看它。"""
+    recorder = UsageRecorder(sessionmaker)
+    await recorder.record(entry(model="mine"))
+    await recorder.record(replace(entry(model="background", conv="rc1", inputs=100, outputs=50), space_only=True))
+    day = date(2026, 10, 18)
+    [alice] = await recorder.summary("ws1", day, day, GroupBy.USER)
+    assert (alice.total_tokens, alice.space_tokens) == (1650, 150)
+    assert await recorder.last_model("ws1", "alice") == "mine"

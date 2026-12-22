@@ -3,7 +3,7 @@ import { Fragment, useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { Plus } from '@openai/apps-sdk-ui/components/Icon';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { API_KEY_SCOPES, listApiKeys, revokeApiKey, type ApiKey } from '../../api/identity';
+import { listApiKeys, revokeApiKey, type ApiKey } from '../../api/identity';
 import { fetchMyUsage } from '../../api/models';
 import { formatDateTime } from '../../utils/format';
 import { useMe } from '../auth/queries';
@@ -16,11 +16,11 @@ import { Table, type Column } from '../../ui/Table';
 import { UsageView } from '../usage/UsageView';
 import { CreateApiKeyDialog } from './ApiKeyDialogs';
 import { DevicesSection } from './DevicesSection';
+import { scopeLabel } from './scopes';
 import { newWindowUrl } from '../../utils/publicOrigin';
 import { slotItems } from '../../slots/registry';
 
 const API_KEYS = ['me', 'api-keys'] as const;
-const scopeLabel = (scope: string) => API_KEY_SCOPES.find((s) => s.value === scope)?.label ?? scope;
 
 export function AccountTab() {
   const me = useMe();

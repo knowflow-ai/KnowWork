@@ -46,6 +46,7 @@ class UsageSummary:
     output_tokens: int
     total_tokens: int
     cost: Decimal
+    space_tokens: int = 0  # total_tokens 里系统替本人发起的那部分：算空间的，不算本人额度
 
 
 class UsageReader(Protocol):
@@ -126,7 +127,8 @@ class UsageRecorder:
             turn=entry.turn, step=entry.step, model_alias=entry.model_alias, model_id=model_id,
             input_tokens=entry.input_tokens, output_tokens=entry.output_tokens, total_tokens=entry.total_tokens,
             cache_read_tokens=entry.cache_read_tokens, reasoning_tokens=entry.reasoning_tokens,
-            duration_ms=entry.duration_ms, cost=cost, status=entry.status, occurred_at=entry.occurred_at, day=day)
+            duration_ms=entry.duration_ms, cost=cost, status=entry.status, occurred_at=entry.occurred_at, day=day,
+            space_only=entry.space_only)
             .on_conflict_do_nothing(constraint="uq_usage_step").returning(UsageRecord.id))
 
     @staticmethod
@@ -134,7 +136,7 @@ class UsageRecorder:
         stmt = insert(UsageDaily).values(
             workspace_id=entry.workspace_id, day=day, user_id=entry.user_id, model_alias=entry.model_alias, calls=1,
             input_tokens=entry.input_tokens, output_tokens=entry.output_tokens, total_tokens=entry.total_tokens,
-            cost=cost or Decimal(0))
+            space_tokens=entry.total_tokens if entry.space_only else 0, cost=cost or Decimal(0))
         excluded = stmt.excluded
         return stmt.on_conflict_do_update(
             index_elements=["workspace_id", "day", "user_id", "model_alias"],
@@ -142,6 +144,7 @@ class UsageRecorder:
                   "input_tokens": UsageDaily.input_tokens + excluded.input_tokens,
                   "output_tokens": UsageDaily.output_tokens + excluded.output_tokens,
                   "total_tokens": UsageDaily.total_tokens + excluded.total_tokens,
+                  "space_tokens": UsageDaily.space_tokens + excluded.space_tokens,
                   "cost": UsageDaily.cost + excluded.cost})
 
     async def summary(self, workspace_id: str, start: date, end: date, group_by: GroupBy, *,
@@ -154,7 +157,7 @@ class UsageRecorder:
                   GroupBy.DAY: UsageDaily.day}[GroupBy(group_by)]
         stmt = (select(column, func.sum(UsageDaily.calls), func.sum(UsageDaily.input_tokens),
                        func.sum(UsageDaily.output_tokens), func.sum(UsageDaily.total_tokens),
-                       func.sum(UsageDaily.cost))
+                       func.sum(UsageDaily.cost), func.sum(UsageDaily.space_tokens))
                 .where(UsageDaily.day >= start, UsageDaily.day <= end).group_by(column))
         if user_id is not None:
             stmt = stmt.where(UsageDaily.user_id == check_id(user_id, "user_id"))
@@ -177,9 +180,10 @@ class UsageRecorder:
             return int(await session.scalar(select(func.count()).select_from(distinct)) or 0)
 
     async def last_model(self, workspace_id: str, user_id: str, conversation_id: str | None = None) -> str | None:
-        """这个人最近一次调模型用的别名（给了对话就只看这段对话）；没调过为 None。输入框默认选「上次用的」据此定。"""
+        """这个人最近一次调模型用的别名（给了对话就只看这段对话）；没调过为 None。输入框默认选「上次用的」据此定。
+        系统替他发起的不算：那是后台任务的模型，不是他选的。"""
         check_id(workspace_id, "workspace_id")
-        stmt = select(UsageRecord.model_alias).where(UsageRecord.user_id == user_id)
+        stmt = select(UsageRecord.model_alias).where(UsageRecord.user_id == user_id, UsageRecord.space_only.is_(False))
         if conversation_id is not None:
             stmt = stmt.where(UsageRecord.conversation_id == conversation_id)
         async with self._sessionmaker() as session, session.begin():
@@ -216,6 +220,7 @@ class UsageRecorder:
 
 
 def _summary(row) -> UsageSummary:
-    key, calls, inputs, outputs, total, cost = row
+    key, calls, inputs, outputs, total, cost, space = row
     return UsageSummary(key=str(key), calls=int(calls or 0), input_tokens=int(inputs or 0),
-                        output_tokens=int(outputs or 0), total_tokens=int(total or 0), cost=Decimal(cost or 0))
+                        output_tokens=int(outputs or 0), total_tokens=int(total or 0), cost=Decimal(cost or 0),
+                        space_tokens=int(space or 0))

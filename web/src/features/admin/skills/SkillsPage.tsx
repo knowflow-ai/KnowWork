@@ -9,6 +9,7 @@ import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { FileUpload } from '@openai/apps-sdk-ui/components/Icon';
 import type { Skill } from '../../../api/skills';
 import { readableError } from '../../../api/http';
+import { slotItems } from '../../../slots/registry';
 import { formatDateTime } from '../../../utils/format';
 import { SearchInput } from '../../../ui/SearchInput';
 import { Skeleton } from '../../../ui/Skeleton';
@@ -144,6 +145,7 @@ export default function SkillsPage() {
     { key: 'all', label: '空间技能', children: <WorkspaceSkills /> },
     { key: 'upper', label: '企业', children: <EnterpriseSkills /> },
     { key: 'pending', label: count > 0 ? `待审核 ${count}` : '待审核', children: <PendingSubmissions /> },
+    ...slotItems('admin.skills.tabs'),
   ];
   const value = items.find((item) => item.key === params.get('tab'))?.key ?? 'all';
   return (

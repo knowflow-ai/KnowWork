@@ -71,6 +71,15 @@ describe('技能管理页', () => {
     expect(screen.getByText('共 3 条')).toBeInTheDocument();
   });
 
+  it('扩展的页签排在内置页签后面（例如扩展自己的技能相关设置）', async () => {
+    const { register } = await import('../../../slots/registry');
+    register('admin.skills.tabs', { key: 'learning-test', label: '扩展的页签', children: <p>扩展的设置</p> });
+    api();
+    renderWithApp(<SkillsPage />);
+    await userEvent.click(await screen.findByRole('tab', { name: '扩展的页签' }));
+    expect(await screen.findByText('扩展的设置')).toBeInTheDocument();
+  });
+
   it('上传技能包：把 ZIP 原样发给服务端', async () => {
     const calls = api({ [`POST ${B}/skills`]: jsonResponse(raw({ id: 'sk_9', status: 'draft' }), 201) });
     renderWithApp(<SkillsPage />);

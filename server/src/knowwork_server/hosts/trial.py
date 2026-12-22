@@ -33,6 +33,8 @@ class TrialResult:
     ok: bool
     reason: str = ""
     tools: tuple[str, ...] = ()
+    # 没通过只因为有组件在等这个宿主上没有的服务（官方网页层的那些，本机宿主才有），代码本身加载成功了
+    waiting: bool = False
 
 
 def _clip(text: str) -> str:
@@ -54,15 +56,19 @@ def judge(inventory: PluginInventory, logs: str, modules: Sequence[str], baselin
     if wanted and not rows:
         return TrialResult(False, "宿主里找不到这个插件的组件：插件包的 dsh.bundle.patch 没有被加载", tools)
     problems = []
+    waiting = True
     for entry in (entry for entry in rows if entry.enabled and entry.phase != "active"):
         if entry.phase == "failed":
             problems.append(f"{entry.module} 激活失败：{entry.diagnostic or '没有给出原因'}")
+            waiting = False
         elif entry.phase is None:
             found = _log_lines(logs, entry.module)
             problems.append(f"{entry.module} 没有加载起来" + (f"：{found}" if found else "（模块导入失败）"))
+            waiting = False
         else:
             problems.append(f"{entry.module} 一直没有就绪（{entry.phase}）")
-    return TrialResult(not problems, _clip("；".join(problems)), tools)
+            waiting = waiting and entry.phase == "pending"
+    return TrialResult(not problems, _clip("；".join(problems)), tools, waiting=bool(problems) and waiting)
 
 
 class PluginTrial:

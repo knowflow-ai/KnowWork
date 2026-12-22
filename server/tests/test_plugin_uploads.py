@@ -208,8 +208,11 @@ async def env(sessionmaker, tmp_path):
     async def principal(x_user: str = Header()) -> Principal:
         return Principal(user_id=x_user, auth_method="session")
 
+    async def builtin_of(workspace_id, user_id):  # 预置插件生效的键（真实的是 plugins.service.effective）
+        return ("goal",) if user_id == "bob" else ()
+
     app = FastAPI()
-    app.include_router(build_my_uploads_router(plugins.uploads, principal))
+    app.include_router(build_my_uploads_router(plugins.uploads, principal, builtin_of=builtin_of))
     app.include_router(build_uploads_router(plugins.uploads, principal))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kw") as http:
         yield ws, http, plugins.uploads
@@ -257,7 +260,9 @@ async def test_workspace_plugin_modes_audience_and_targets(env):
     assert (await http.put(f"{base}/me/plugins/uploads/{pid}", json={"enabled": True}, headers=by("bob"))).status_code == 200
     assert len(await uploads.effective(ws, "bob", "device")) == 1
     assert await uploads.effective(ws, "bob", "cloud") == ()
-    device = (await http.get(f"{base}/me/plugins/device", headers=by("bob"))).json()["plugins"]
+    synced = (await http.get(f"{base}/me/plugins/device", headers=by("bob"))).json()
+    assert synced["builtin"] == ["goal"], "桌面端同步时一并带回这个空间对他生效的预置插件键"
+    device = synced["plugins"]
     assert device[0]["name"] == "kw-demo-notes" and len(device[0]["digest"]) == 64
     got = await http.get(f"{base}/me/plugins/uploads/{pid}/archive", headers=by("bob"))
     assert got.status_code == 200 and got.headers["x-plugin-digest"] == device[0]["digest"]
@@ -544,7 +549,8 @@ async def test_workspace_plugins_may_only_insert_their_own_rows(env):
 
 async def test_workspace_plugins_may_only_load_their_own_code(env):
     """空间插件进共享宿主，补丁插入的只能是本包或本包的子路径（照官方 Creator 的打包规则）：插本机跑命令的 dsh-bash-local、
-    自带 MCP 连接的 dsh-mcp-client、别的上传插件，用这个插件的会话就绕开了会话沙箱和业务服务。分组里的也算；个人插件照装。"""
+    自带 MCP 连接的 dsh-mcp-client、别的上传插件，用这个插件的会话就绕开了会话沙箱和业务服务，只能给本机对话用。分组里的也算；
+    个人插件照装。插件管理带都不能带。"""
     ws, http, _uploads = env
     base = f"/api/workspaces/{ws}"
     name = "kw-demo-notes"
@@ -555,14 +561,121 @@ async def test_workspace_plugins_may_only_load_their_own_code(env):
     found = inspect_archive(tgz(extra={"cordis.patch.yml": sneaky}))
     assert found.foreign_modules == ("@deepseek-ai/dsh-bash-local", "@deepseek-ai/dsh-mcp-client", f"{name}-evil")
     assert inspect_archive(tgz()).foreign_modules == ()
-    refused = await http.post(f"{base}/plugins/uploads", content=tgz(extra={"cordis.patch.yml": sneaky}),
+    refused = await http.post(f"{base}/plugins/uploads?targets=cloud", content=tgz(extra={"cordis.patch.yml": sneaky}),
                               headers=by("boss", **GZIP))
     assert refused.status_code == 422 and "dsh-bash-local" in refused.json()["detail"], refused.text
     own = await http.post(f"{base}/me/plugins/uploads", content=tgz(extra={"cordis.patch.yml": sneaky}),
                           headers=by("alice", **GZIP))
     assert own.status_code == 201, "个人插件只在他自己的电脑上跑，不拦"
     adopt = await http.post(f"{base}/plugins/uploads/{own.json()['id']}/adopt", headers=by("boss"))
-    assert adopt.status_code == 422 and "dsh-mcp-client" in adopt.json()["detail"]
+    assert adopt.status_code == 201 and adopt.json()["targets"] == ["device"], "转过来只给本机对话用，不进共享宿主"
+    assert "dsh-mcp-client" in adopt.json()["cloud_blockers"][0]
+    manager = b"- insert:\n    - id: m\n      name: '@deepseek-ai/dsh-plugin-manager/tool'\n"
+    reopened = await http.post(f"{base}/plugins/uploads?targets=device",
+                               content=tgz("kw-manager", extra={"cordis.patch.yml": manager}), headers=by("boss", **GZIP))
+    assert reopened.status_code == 422 and "插件管理" in reopened.json()["detail"]
+
+
+def test_writing_files_is_told_apart_from_reading():
+    def caps(code: str) -> tuple[str, ...]:
+        return inspect_archive(tgz(code=code)).capabilities
+
+    assert caps("import { readFile } from 'node:fs/promises'\nawait readFile(own)\n") == ("fs",)
+    assert caps("import * as fs from 'fs'\nfs.writeFileSync(path, text)\n") == ("fs", "fs-write")
+    assert caps("import { mkdir as make } from 'node:fs/promises'\nawait make(dir)\n") == ("fs", "fs-write")
+    assert caps("await ctx.fs.writeFile(path, text)\n") == (), "官方 ctx.fs 落在会话的执行环境里"
+    assert caps("import { readFile } from 'node:fs'\nawait ctx.fs.writeFile(p, readFile(q))\n") == ("fs",)
+
+
+@pytest.mark.parametrize("code", [
+    "const all = await ctx.sessionQuery.listSessions(signal)\n",
+    "export const inject = ['sessionPersistence']\n",
+    "const q=e.get(`sessionQuery`);q.searchEvents({text})\n",
+    "for (const s of ctx.sessions.list()) read(s)\n",
+    "const live = ctx.agents?.list()\n",
+])
+def test_reading_everyones_sessions_is_found(code):
+    assert inspect_archive(tgz(code=code)).capabilities == ("all-sessions",)
+
+
+def test_own_session_and_client_code_are_not_everyones_sessions():
+    own = "const mine = ctx.sessions.get(exec.agent.sessionId)\nconst tools = await server.tools.list()\n"
+    assert inspect_archive(tgz(code=own)).capabilities == ()
+    manifest = {"name": "skin", "version": "1.0.0", "exports": {".": "./index.js", "./client": {"default": "./lib/client.js"}},
+                "dsh": {"bundle": {"patch": "./cordis.patch.yml"}, "client": {"platform": "web"}}}
+    listing = b"ctx.sessions.list()\n"
+    client = inspect_archive(tgz("skin", manifest=manifest, extra={"lib/client.js": listing}))
+    assert "all-sessions" not in client.capabilities, "官方客户端的界面代码在浏览器里跑，不进共享宿主"
+    host = inspect_archive(tgz("skin", manifest=manifest, code="ctx.sessions.list()\n", extra={"lib/client.js": listing}))
+    assert "all-sessions" in host.capabilities, "宿主代码里有的照样算"
+
+
+def test_worker_threads_are_not_called_running_commands():
+    assert inspect_archive(tgz(code="import { Worker } from 'node:worker_threads'\n")).capabilities == ("threads",)
+
+
+WRITES = "import { writeFile } from 'node:fs/promises'\nawait writeFile(path, text)\n"
+
+
+async def test_plugins_written_for_one_person_stay_on_the_device(env):
+    """直接写宿主磁盘、起进程、读全部会话的不进共享宿主：两边都要时只留本机并说原因；只要云端、把用着云端的升级成这样、事后再勾云端都拒绝。"""
+    ws, http, _uploads = env
+    base = f"/api/workspaces/{ws}"
+
+    async def upload(data: bytes, query: str = ""):
+        return await http.post(f"{base}/plugins/uploads{query}", content=data, headers=by("boss", **GZIP))
+
+    made = await upload(tgz("solo", code=WRITES))
+    assert made.status_code == 201, made.text
+    assert made.json()["targets"] == ["device"] and "写文件" in made.json()["cloud_blockers"][0]
+    spawns = await upload(tgz("runner", code="import { spawn } from 'node:child_process'\n"), "?targets=cloud")
+    assert spawns.status_code == 422 and "起进程" in spawns.json()["detail"]
+    reads_all = await upload(tgz("insight", code="await ctx.sessionQuery.listSessions()\n"))
+    assert reads_all.json()["targets"] == ["device"] and "所有人的会话" in reads_all.json()["cloud_blockers"][0]
+    threads = await upload(tgz("worker", code="import { Worker } from 'worker_threads'\n"))
+    assert threads.json()["targets"] == ["device"]
+    assert "工作线程" in threads.json()["cloud_blockers"][0] and "命令" not in threads.json()["cloud_blockers"][0]
+    ticked = await http.put(f"{base}/plugins/uploads/{made.json()['id']}", json={"targets": ["cloud", "device"]},
+                            headers=by("boss"))
+    assert ticked.status_code == 422 and "写文件" in ticked.json()["detail"]
+
+    fine = await upload(tgz("shared-tool"))
+    assert fine.json()["targets"] == ["cloud", "device"] and fine.json()["cloud_blockers"] == []
+    worse = await upload(tgz("shared-tool", "2.0.0", code=WRITES))
+    assert worse.status_code == 422 and "正在云端对话里用" in worse.json()["detail"]
+    listed = (await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json()["plugins"]
+    assert next(item for item in listed if item["name"] == "shared-tool")["version"] == "1.0.0", "原来那一版不动"
+
+
+async def test_official_client_interface_is_explained(env):
+    ws, http, _uploads = env
+    manifest = {"name": "skin", "version": "1.0.0",
+                "dsh": {"bundle": {"patch": "./cordis.patch.yml"}, "client": {"platform": "web"}}}
+    made = await http.post(f"/api/workspaces/{ws}/plugins/uploads", content=tgz("skin", manifest=manifest),
+                           headers=by("boss", **GZIP))
+    assert made.status_code == 201 and "装上没有效果" in made.json()["notes"][0]
+
+
+async def test_own_page_in_the_official_client_is_recognised(env):
+    """侧栏入口和主区那一页都登记了才算有自己的页面（桌面端插件页能打开），压缩过的代码用反引号也认；没声明官方客户端界面的不算。"""
+    ws, http, _uploads = env
+    seats = "slots.register({ name: 'sidebar.panellist', id: 'x' }); slots.register({ name: 'main', key: 'x' })"
+
+    async def found(name: str, code: str, client: bool = True):
+        dsh = {"bundle": {"patch": "./cordis.patch.yml"}, **({"client": {"platform": "web"}} if client else {})}
+        made = await http.post(f"/api/workspaces/{ws}/plugins/uploads", headers=by("boss", **GZIP),
+                               content=tgz(name, code=code, manifest={"name": name, "version": "1.0.0", "dsh": dsh}))
+        assert made.status_code == 201, made.text
+        return made.json()
+
+    paged = await found("paged", seats)
+    assert "official-page" in paged["capabilities"] and "桌面端的插件页里打开" in paged["notes"][0]
+    assert "official-page" in (await found("minified", seats.replace("'", "`")))["capabilities"]
+    config = await found("config", "slots.register({ name: `plugins.bundle.config`, key: 'config' })")
+    assert "official-config" in config["capabilities"] and "配置页在桌面端" in config["notes"][0]
+    assert "official-config" not in (await found("section", "['settings.section']", False))["capabilities"]
+    for name, code, client in (("plain", seats, False), ("row-only", seats.split(";")[0], True)):
+        assert "official-page" not in (await found(name, code, client))["capabilities"], name
 
 
 async def test_package_names_of_builtin_plugins_are_reserved(env):

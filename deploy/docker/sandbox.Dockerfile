@@ -66,13 +66,17 @@ COPY deploy/docker/sandbox/python/requirements.txt /tmp/sandbox-python/requireme
 RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /tmp/sandbox-python/requirements.txt \
  && rm -rf /root/.cache /tmp/sandbox-python
 
-# 生成 Word 与 PPT 的 Node 库（node/，版本照 KnowFlow，和桌面端随包运行时同一份锁）。装在 /opt/knowwork/node，
-# NODE_PATH 让任何位置的脚本都能 require('docx')；react、react-icons、sharp 给 PPT 技能把图标渲染成图片用。
+# 生成 Word 与 PPT 的 Node 库（node/，版本照 KnowFlow，和桌面端随包运行时同一份锁）。装在 /opt/knowwork/node；
+# react、react-icons、sharp 给 PPT 技能把图标渲染成图片用。
+# 根目录的 /node_modules 链到它：Node 找包先从脚本所在目录一层层往上找 node_modules，任何位置的脚本都能找到这些库，
+# 不靠 NODE_PATH。只靠 NODE_PATH 时，模型自己改了它（v0.2.0 上实际出过：export NODE_PATH=$(npm root -g)，那里只有
+# npm）、清掉它，或者用 import 写法（ES 模块不看 NODE_PATH），都找不到 docx。NODE_PATH 照旧留着给读它的工具。
 ARG NPM_REGISTRY
 ENV NODE_PATH=/opt/knowwork/node/node_modules
 COPY deploy/docker/sandbox/node/package.json deploy/docker/sandbox/node/package-lock.json /opt/knowwork/node/
 RUN npm ci --prefix /opt/knowwork/node --omit=dev --no-audit --no-fund --registry="${NPM_REGISTRY}" \
- && npm cache clean --force
+ && npm cache clean --force \
+ && ln -s /opt/knowwork/node/node_modules /node_modules
 
 # ripgrep：云端对话的文件页做全工作区搜索。宿主挂的官方工作区文件服务（dsh-api-workspace-files）经 ctx.subprocess
 # 在会话容器里跑 rg（宿主的 remote-subprocess 把宿主上随包带的 rg 路径换成这里装的 rg，KNOWWORK_SANDBOX_RIPGREP 可改）。

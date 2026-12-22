@@ -2,7 +2,7 @@
 
 ## 环境要求
 
-- Linux，x86_64。ARM64（aarch64）不是每一版都发：更新日志里写了有 ARM64 的版本才有（v0.0.5、v0.1.0、v0.1.1、v0.1.2、v0.1.3、v0.1.4、v0.1.5、v0.1.6、v0.1.7、v0.1.8、v0.1.9、v0.2.0 有），有的话同一个标签按机器架构
+- Linux，x86_64。ARM64（aarch64）不是每一版都发：更新日志里写了有 ARM64 的版本才有（v0.0.5、v0.1.0、v0.1.1、v0.1.2、v0.1.3、v0.1.4、v0.1.5、v0.1.6、v0.1.7、v0.1.8、v0.1.9、v0.2.0、v0.2.1 有），有的话同一个标签按机器架构
   自动拉取；ARM 服务器安装、升级前先看一眼要装的那一版。ARM 服务器还要看 `getconf PAGESIZE`：已验证的是 4096（4K 内存页）；
   65536（64K 内存页，部分国产操作系统默认）还没验证过，上线前先在同款系统上把整套跑一遍；
 - Docker 24 以上，Docker Compose v2.24 以上；
@@ -50,7 +50,7 @@ deploy/install.sh --timeout 600
 
 `.env` 里两项要和实际访问方式一致：
 
-- `KNOWWORK_PUBLIC_BASE_URL`：浏览器访问的外部地址，邀请链接、OIDC 回调与 MCP OAuth 授权的回调（`/api/mcp/oauth/callback`）都用它拼。换域名或端口时同步改；在对方那边手工建过 MCP 的 OAuth 应用的，回调地址也要跟着改。
+- `KNOWWORK_PUBLIC_BASE_URL`：浏览器访问的外部地址，邀请链接、OIDC 回调与 MCP OAuth 授权的回调（`/api/mcp/oauth/callback`）都用它拼。换域名或端口时同步改；在对方那边手工建过 MCP 的 OAuth 应用的，回调地址也要跟着改。MCP 服务地址 http、https 都能登记；用 OAuth 授权时，对方的授权服务器要用 https，只有内网 IP（`10.x`、`172.16`～`172.31`、`192.168.x`）可以用 http，这时授权码和令牌明文传输，只在可信内网里用。
 - `KNOWWORK_COOKIE_SECURE`：会话 Cookie 是否只走 HTTPS。默认 `false`，因为装好时是 http；
   如果设成 `true` 却用 http 访问，浏览器不会保存 Cookie，表现为登录后马上又回到登录页。
 
@@ -110,7 +110,7 @@ deploy/install.sh --mineru-ascend # 装过以后再跑 install.sh 不用再带
 ## 升级
 
 1. 先备份：在 `deploy/` 下运行 `./backup.sh`（见下一节）；
-2. 换上新版本的部署文件：在仓库目录执行 `git fetch --tags && git checkout v0.2.0`（换成要升级到的版本）。编排文件
+2. 换上新版本的部署文件：在仓库目录执行 `git fetch --tags && git checkout v0.2.1`（换成要升级到的版本）。编排文件
    可能随版本变，只改版本号会用旧的编排文件跑新镜像。`deploy/.env` 不在仓库里，切换版本不会动它；
 3. 把 `deploy/.env` 的 `KNOWWORK_VERSION` 改成新版本；
 4. 重新执行 `deploy/install.sh`：它会拉新镜像（包括会话沙箱镜像）并重启服务。

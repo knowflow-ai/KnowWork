@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act, screen, waitFor, within } from '@testing-library/react';
+import { useLocation } from 'react-router';
 import { Folder } from '@openai/apps-sdk-ui/components/Icon';
 import userEvent, { pickOption } from '../../test/user';
 import { ApiError } from '../../api/http';
@@ -154,6 +155,19 @@ function server(source = 'elsewhere', answer = '业务服务里的回答', attac
       services: [],
       skills: [],
     }),
+    'GET /api/workspaces/default/conversations/d1/plugin-uis': jsonResponse({
+      onDevice: true,
+      plugins: [
+        {
+          id: 'pi_1',
+          name: 'desk',
+          title: '审批',
+          version: '1',
+          tools: [],
+          ui: [{ id: 'desk', title: '台面', placement: 'panel', app: 'ui/app.jsx' }],
+        },
+      ],
+    }),
     'GET /api/workspaces/default/answer-modes': jsonResponse([]),
     'GET /api/workspaces/default/chat-models': jsonResponse([]),
     'GET /api/workspaces/default/conversations/x1': jsonResponse({ id: 'x1', title: '', source }),
@@ -163,6 +177,11 @@ function server(source = 'elsewhere', answer = '业务服务里的回答', attac
     'GET /api/workspaces/default/conversations/x1/artifacts': jsonResponse([]),
     'GET /api/workspaces/default/conversations/x1/citations': jsonResponse({ items: [] }),
   });
+}
+
+function Arrived() {
+  const state = useLocation().state as { openPlugin?: unknown } | null;
+  return <p>打开 {JSON.stringify(state?.openPlugin)}</p>;
 }
 
 async function chooseElsewhere() {
@@ -213,6 +232,32 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       await userEvent.type(screen.getByRole('textbox', { name: '消息' }), '整理一下{Enter}');
       await waitFor(() =>
         expect(startedWith).toHaveBeenLastCalledWith(expect.objectContaining({ draft: 'd1' })),
+      );
+    } finally {
+      drafts = false;
+    }
+  });
+
+  it('带着要打开的插件界面进来：先选好文件夹（有空白对话）才开，只开一次', async () => {
+    server();
+    startedWith.mockClear();
+    const page = {
+      route: '/chat?place=elsewhere',
+      state: { openPlugin: { plugin: 'pi_1', ui: 'desk' } },
+      path: '/chat',
+      extraRoutes: { '/chat/:conversationId': <Arrived /> },
+    };
+    const waiting = renderWithApp(<ChatPage />, page);
+    await screen.findByRole('textbox', { name: '消息' });
+    expect(startedWith).not.toHaveBeenCalled();
+    waiting.unmount();
+    drafts = true;
+    try {
+      renderWithApp(<ChatPage />, page);
+      expect(await screen.findByText('打开 {"plugin":"pi_1","ui":"desk"}')).toBeInTheDocument();
+      expect(startedWith).toHaveBeenCalledTimes(1);
+      expect(startedWith).toHaveBeenCalledWith(
+        expect.objectContaining({ text: '台面', blank: true, draft: 'd1' }),
       );
     } finally {
       drafts = false;
