@@ -13,6 +13,8 @@ import { cx } from './cx';
 export interface ComboboxOption {
   readonly value: string;
   readonly label: string;
+  /** 右边一段灰字：同名的东西靠它分清（如「订单 的字段」） */
+  readonly note?: string;
 }
 
 interface Props {
@@ -124,6 +126,7 @@ export function Combobox({
                   onClick={() => pick(option)}
                 >
                   {option.label}
+                  {option.note ? <span className="kw-combobox-note">{option.note}</span> : null}
                 </div>
               ))
             )}

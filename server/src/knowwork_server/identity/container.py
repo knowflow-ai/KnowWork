@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..audit.context import note_principal
 from ..auth.principal import Principal
+from .account_admin import AccountAdmin
 from .api_keys import ApiKeyService
 from .config import IdentityConfig
 from .credentials import Clock, utcnow
@@ -55,6 +56,8 @@ class Identity:
     external: ExternalSignIn
     # 目录同步的账号部分（按人员快照建号、对上、停用、恢复），组织同步任务用
     accounts: DirectoryAccounts
+    # 改密码、重置密码、删除账号
+    account_admin: AccountAdmin
     # 登录页显示哪些入口；扩展提供的登录方式也登记到这里
     methods: LoginMethods
     # 账号密码类的外部登录（域账号等），扩展按登录方式 id 登记提供方
@@ -162,6 +165,7 @@ def build_identity(sessionmaker: async_sessionmaker, config: IdentityConfig, *,
         sso=SsoLogin(sessionmaker, external, clock=clock),
         external=external,
         accounts=DirectoryAccounts(sessionmaker, clock=clock),
+        account_admin=AccountAdmin(sessionmaker, clock=clock),
         methods=methods,
         password_logins=PasswordLogins(),
         redirect_logins=redirect_logins,

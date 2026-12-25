@@ -3,7 +3,7 @@
  * 用户分得清的关键是：每一处都写出类型名，并且说清选了之后的效果（只在哪里找，或者按什么做法来做）。
  * 前四种都是「在哪里找」，MCP、插件是「优先用什么工具」（有界面的插件 @ 时还打开界面），技能是「怎么做」，排序上也分开。
  * 扩展登记的类型（例如数据源）名字和效果由扩展给（@ 菜单的接口里带着），图标统一用一个。
- * 知识库用带底块的书本（ui/KnowledgeBaseIcon），和不带底块的目录（文件夹）一眼分开。
+ * 知识库用书本（ui/KnowledgeBaseIcon），目录用文件夹。
  */
 import type { ReactNode } from 'react';
 import { Bolt, Cube, FileDocument, Folder, Plugin, Tag, Tools } from '@openai/apps-sdk-ui/components/Icon';

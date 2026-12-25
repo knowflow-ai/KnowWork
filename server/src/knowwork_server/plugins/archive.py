@@ -143,7 +143,7 @@ class InspectedArchive:
     data_tables: dict = field(default_factory=dict)
 
 
-def _safe(raw: str) -> str:
+def safe_path(raw: str) -> str:
     if not raw or "\x00" in raw or "\\" in raw or raw.startswith("/"):
         raise ArchiveInvalid("unsafe_path", "压缩包里有不安全的路径")
     # 带 .. 的一律不收（不先规整再判断：package/../x 规整后看着在里面，解开时却落在插件目录外）
@@ -177,7 +177,7 @@ def _identity(manifest: dict) -> tuple[str, str, str, str]:
     if not isinstance(patch, str) or not patch.strip():
         raise ArchiveInvalid("not_a_bundle", "这不是 DSH 的插件包：package.json 里没有 dsh.bundle.patch")
     description = manifest.get("description")
-    return name, version, _safe(patch), (description if isinstance(description, str) else "")[:MAX_DESCRIPTION_CHARS]
+    return name, version, safe_path(patch), (description if isinstance(description, str) else "")[:MAX_DESCRIPTION_CHARS]
 
 
 def inspect_archive(data: bytes) -> InspectedArchive:
@@ -189,7 +189,7 @@ def inspect_archive(data: bytes) -> InspectedArchive:
     try:
         return _inspect(data)
     except (tarfile.TarError, EOFError, OSError) as error:
-        raise ArchiveInvalid("invalid_archive", "上传的文件不是合法的 .tgz 压缩包") from error
+        raise ArchiveInvalid("invalid_archive", "上传的文件不是合法的 .tgz 或 .zip 压缩包") from error
 
 
 def _inspect(data: bytes) -> InspectedArchive:
@@ -208,7 +208,7 @@ def _inspect(data: bytes) -> InspectedArchive:
             entries += 1
             if entries > MAX_ENTRIES:
                 raise ArchiveInvalid("too_many_files", f"压缩包里的条目超过 {MAX_ENTRIES} 个")
-            path = _safe(member.name)
+            path = safe_path(member.name)
             root, _, inner = path.partition("/")
             roots.add(root)
             if len(roots) > 1:

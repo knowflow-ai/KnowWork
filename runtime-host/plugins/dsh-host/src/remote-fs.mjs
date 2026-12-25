@@ -14,6 +14,7 @@
  * - 写入按目标串行（照官方 dsh-fs-local 0.2.3-alpha.4 的 withLocks：官方 dsh-fs-env 说明里写着两次运行之间不加锁）；
  * - 区间读取：官方 EnvironmentFileOperations 没有 readByteRange，这里定义一个守护进程里的函数，照 dsh-fs-local 的 readByteWindow
  *   先核对是普通文件、只读那一段；
+ * - 成批写新文件（writeFiles，技能的附带文件用）：官方一个文件一次运行，几千个文件要来回几千趟，这里一批一次运行；
  * - 不支持监听（基类默认拒绝）。
  */
 
@@ -29,6 +30,9 @@ const ROOT_KEY = 'kw-session-root\0'
 const ENV_KEY = /^session-([^\0]+)\0(.*)$/s
 const ROOT_INFO = Object.freeze({ version: FsVersion('session-root'), type: 'directory', size: 0 })
 const MAX_RANGE = 16 * 1024 * 1024
+// 一批写多少：官方一条消息最多 64MB；单个文件比 BATCH_BYTES 大的自己一批
+const BATCH_FILES = 500
+const BATCH_BYTES = 8 * 1024 * 1024
 
 /** 在守护进程里跑：按区间读一个普通文件（只能用 env 上的接口，不能引用外面的变量） */
 async function readRange(request, env) {
@@ -48,6 +52,36 @@ async function readRange(request, env) {
     await handle?.close()
   }
 }
+
+/** 在守护进程里跑：把一批文件写到 request.dir 下，缺的目录建好（只能用 env 上的接口，不能引用外面的变量） */
+async function writeBatch(request, env) {
+  try {
+    const dirs = new Set(request.files.map(file => env.path.dirname(env.path.join(request.dir, file.path))))
+    for (const dir of dirs) await env.fs.mkdir(dir, { recursive: true })
+    for (const file of request.files) await env.fs.writeFile(env.path.join(request.dir, file.path), file.content)
+    return { written: request.files.length }
+  } catch (error) {
+    return { code: typeof error?.code === 'string' ? error.code : 'EIO', message: String(error?.message ?? error) }
+  }
+}
+
+/** 按文件数和大小分批 */
+function* batchesOf(files) {
+  let batch = []
+  let bytes = 0
+  for (const file of files) {
+    if (batch.length > 0 && (batch.length >= BATCH_FILES || bytes + file.content.length > BATCH_BYTES)) {
+      yield batch
+      batch = []
+      bytes = 0
+    }
+    batch.push(file)
+    bytes += file.content.length
+  }
+  if (batch.length > 0) yield batch
+}
+
+const BATCH_RESULT = z.union([z.object({ written: z.number() }), z.object({ code: z.string(), message: z.string() })])
 
 const RANGE_RESULT = z.union([
   z.object({ data: z.instanceof(Uint8Array) }),
@@ -69,6 +103,7 @@ export default class RemoteFileSystem extends FileSystem {
     this.environments = ctx.environments
     this.envFiles = new EnvironmentFiles(ctx.environments)
     this.readRange = ctx.environments.define(readRange, { result: RANGE_RESULT })
+    this.writeBatch = ctx.environments.define(writeBatch, { result: BATCH_RESULT })
     ctx.effect(() => onSessionDropped(sessionId => { this.workspaces.delete(sessionId) }))
   }
 
@@ -228,6 +263,25 @@ export default class RemoteFileSystem extends FileSystem {
   writeBytes(target, data, expected, signal, sandboxPolicy) {
     return this.withLocks([target.targetKey], () =>
       this.op(target, signal, (files, own) => files.writeBytes(own, data, expected, signal, sandboxPolicy)))
+  }
+
+  /**
+   * 把一批文件写到目录 target 下（同名的盖掉）。path 是相对这个目录的安全路径（没有 `..`、不是绝对路径），由调用方先查好。
+   * @param {readonly { path: string, content: Uint8Array }[]} files
+   */
+  async writeFiles(target, files, signal) {
+    const { rootId, real, root } = this.parse(target)
+    if (root) throw new FsError('files must go into a directory under the session root', 'FS_PERMISSION_DENIED')
+    await this.withLocks([target.targetKey], async () => {
+      for (const batch of batchesOf(files)) {
+        throwIfAborted(signal, 'write')
+        const result = await this.session(rootId, signal, (_files, handle) => this.writeBatch(handle,
+          { dir: real, files: batch.map(({ path, content }) => ({ path, content })) }, { signal: signal ?? AbortSignal.timeout(60_000) }))
+        if (!('written' in result)) {
+          throw fsErrorFromErrno('write', target.displayPath, Object.assign(new Error(result.message), { code: result.code }))
+        }
+      }
+    })
   }
 
   editText(target, edit, expected, signal, sandboxPolicy) {

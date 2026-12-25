@@ -118,10 +118,16 @@ def test_api_and_worker_entrypoints_drop_to_app_user_with_only_setuid_setgid():
         assert service["command"] == command, name
 
 
-def test_sandbox_image_is_build_only_behind_a_profile():
-    assert "sandbox-image" not in _services()  # 不加 --profile 时不出现，不常驻
-    text = COMPOSE.read_text()
-    assert "deploy/docker/sandbox.Dockerfile" in text and "profiles: [sandbox]" in text
+def test_sandbox_image_comes_up_with_the_other_services():
+    """不藏在 profile 后面：docker compose pull、up -d 都带上它；启动就退出，不常驻。不启用沙箱时整个没有。"""
+    assert "sandbox-image" not in _services()
+    image = _config(SANDBOX)["services"]["sandbox-image"]
+    assert "profiles" not in image and "build" not in image
+    assert image["image"].endswith(f"/knowwork-sandbox:{VERSION}") and image["pull_policy"] == "missing"
+    assert image["entrypoint"] == ["true"] and image["restart"] == "no" and image["network_mode"] == "none"
+
+
+def test_sandbox_image_toolchain():
     dockerfile = (REPO / "deploy" / "docker" / "sandbox.Dockerfile").read_text()
     for needle in ("python:3.12-slim-trixie", "node:24", "jq", "useradd -u 1000", "/workspace",
                    # 自带 Office 技能的工具链（照搬 KnowFlow）

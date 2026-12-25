@@ -2,11 +2,12 @@
  * 嵌在别的页面里的会话（例如扩展页面的右栏）：回答方式固定，不显示回答方式下拉；还没有会话时只有输入框，
  * 发第一句时新建会话，先调 onCreated（外层把会话绑到自己的范围），再发出去，之后就是同一个会话视图。
  * 已有会话时传 conversationId 接着聊。外层给了会话预设（preset）就在建会话时带上：建对话时定、之后不改，只给某类对话的
- * 工具跟着它走（例如扩展页面右栏那种对话专用的）。还没开始时可以摆几句现成的问题（starters，点了就照这句发出去）和外层给的一块内容
+ * 工具跟着它走（例如扩展页面右栏那种对话专用的）。还没开始时可以摆几句现成的问题（starters，点了就照这句发出去；还要人补内容的
+ * 只填进输入框，见 Starter）和外层给的一块内容
  * （extra，例如不走对话的后台任务按钮）。
  * chooseModel 时输入框里有对话模型下拉（同聊天页）：开始前选的记在新对话上、第一句就用它，开始后按这段对话记。
  */
-import { useState, type ReactNode } from 'react';
+import { useId, useState, type ReactNode } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { X } from '@openai/apps-sdk-ui/components/Icon';
@@ -17,9 +18,13 @@ import { readableError } from '../../api/http';
 import { toast } from '../../ui/toastStore';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
 import { Composer } from './components/Composer';
+import { useComposerInbox } from './editRequest';
 import { ConversationView } from './ConversationView';
 import type { FirstMessage } from './hooks/useConversation';
 import { startConversation } from './startConversation';
+
+/** 现成的问题：一句话的点了就发；给了 fill 的还要人补内容（例如贴 SQL），点了把 fill 填进输入框、光标停在后面 */
+export type Starter = string | { readonly label: string; readonly fill: string };
 
 interface Props {
   readonly answerMode: AnswerMode;
@@ -32,8 +37,8 @@ interface Props {
   /** 还没有会话时输入框上方的标题与一句说明 */
   readonly heading?: string;
   readonly hint?: string;
-  /** 还没有会话时摆在说明下面的现成问题：点了就照这句发出去（带上正在看的东西） */
-  readonly starters?: readonly string[];
+  /** 还没有会话时摆在说明下面的现成问题：点了就照这句发出去（带上正在看的东西），或填进输入框 */
+  readonly starters?: readonly Starter[];
   /** 还没有会话时摆在现成问题下面的一块（外层给，例如后台任务的按钮） */
   readonly extra?: ReactNode;
   readonly onCreated?: (conversationId: string) => Promise<void>;
@@ -75,6 +80,9 @@ export function EmbeddedChat({
   context,
 }: Props) {
   const client = useQueryClient();
+  // 还没有会话的输入框也要认领得到填给它的话
+  const inbox = useId();
+  const offer = useComposerInbox((state) => state.offer);
   // 附过或点掉的 key：同一个对象只附一次
   const [settled, setSettled] = useState<string>();
   const pending = context && context.key !== settled ? context : undefined;
@@ -138,6 +146,10 @@ export function EmbeddedChat({
       throw new Error(readableError(error, '没能新建对话，请稍后重试'));
     }
   };
+  const send = (text: string) =>
+    void start(text, [], []).catch((error: unknown) =>
+      toast.error(error instanceof Error ? error.message : '没能新建对话，请稍后重试'),
+    );
   return (
     <div className="kw-chat kw-chat-embedded">
       <div className="kw-chat-embedded-empty">
@@ -146,20 +158,21 @@ export function EmbeddedChat({
           {hint ? <p>{hint}</p> : null}
           {starters.length > 0 ? (
             <div className="kw-chat-starters" role="group" aria-label="可以这样说">
-              {starters.map((text) => (
-                <button
-                  key={text}
-                  type="button"
-                  className="kw-chat-starter"
-                  onClick={() =>
-                    void start(text, [], []).catch((error: unknown) =>
-                      toast.error(error instanceof Error ? error.message : '没能新建对话，请稍后重试'),
-                    )
-                  }
-                >
-                  {text}
-                </button>
-              ))}
+              {starters.map((starter) => {
+                const label = typeof starter === 'string' ? starter : starter.label;
+                return (
+                  <button
+                    key={label}
+                    type="button"
+                    className="kw-chat-starter"
+                    onClick={() =>
+                      typeof starter === 'string' ? send(starter) : offer(inbox, starter.fill, false)
+                    }
+                  >
+                    {label}
+                  </button>
+                );
+              })}
             </div>
           ) : null}
           {extra}
@@ -169,6 +182,7 @@ export function EmbeddedChat({
         {above}
         <Composer
           running={false}
+          draftConversation={inbox}
           answerMode={answerMode}
           placeholder={placeholder}
           footnote={footnote}

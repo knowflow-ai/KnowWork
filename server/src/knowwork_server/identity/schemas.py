@@ -36,6 +36,13 @@ class AcceptInviteBody(_Strict):
     password: str = Field(min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
 
 
+class ChangePasswordBody(_Strict):
+    current_password: str = Field(alias="currentPassword", min_length=1, max_length=MAX_PASSWORD_LENGTH)
+    new_password: str = Field(alias="newPassword", min_length=MIN_PASSWORD_LENGTH, max_length=MAX_PASSWORD_LENGTH)
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+
 class CreateApiKeyBody(_Strict):
     name: str = Field(min_length=1, max_length=100)
     scopes: list[str] = Field(min_length=1, max_length=32)

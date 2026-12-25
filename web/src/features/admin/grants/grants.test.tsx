@@ -8,7 +8,7 @@ import GrantsPage from './GrantsPage';
 import { resourceKeys, validateGrant, subjectNodes } from './form';
 import { resourceLabel, subjectLabel, type Directory } from './labels';
 import type { ReactElement } from 'react';
-import { BookOpen, Folder, Folders } from '@openai/apps-sdk-ui/components/Icon';
+import { Folder, Folders, SearchConnector } from '@openai/apps-sdk-ui/components/Icon';
 import { KnowledgeBaseIcon } from '../../../ui/KnowledgeBaseIcon';
 import { knowledgeNodes } from './KnowledgeBasePicker';
 import { pathOf, type TreeSelectNode } from '../../../ui/TreeSelect';
@@ -552,7 +552,7 @@ describe('授权页知识库树的图标', () => {
     const iconName = (node?: TreeSelectNode) => (node?.icon as ReactElement | undefined)?.type;
     const [all, folder] = source?.children ?? [];
     expect([iconName(source), iconName(all), iconName(folder), iconName(folder?.children[0])]).toEqual([
-      BookOpen,
+      SearchConnector,
       Folders,
       Folder,
       KnowledgeBaseIcon,

@@ -19,6 +19,7 @@ from ..access.vocab import WORKSPACE_RESOURCE
 from ..auth.principal import Principal
 from .core import ADMIN_ACTION, Authorizer
 from .errors import Conflict, Denied, Invalid, ModelsError, NotFound, Unavailable
+from .listing import list_upstream_models
 from .probe import DEFAULT_PROBE_TIMEOUT, pick_capability, probe
 from .recorder import GroupBy, UsageRecorder
 from .schemas import Capability, ModelCreate, ModelDefaultsUpdate, ModelUpdate, ProviderCreate, ProviderUpdate
@@ -49,7 +50,7 @@ def build_router(catalog: ModelCatalog, recorder: UsageRecorder, authorizer: Aut
     router = APIRouter(tags=["models"])
     system = APIRouter(prefix="/api/system")
     System = Annotated[Principal, Depends(require_system_admin(authorizer, current_principal))]
-    _providers(system, catalog, System)
+    _providers(system, catalog, System, probe_http)
     _models(system, catalog, System, probe_http, probe_timeout)
     workspace = APIRouter(prefix="/api/workspaces/{workspace_id}")
     admin = require_permission(authorizer, current_principal, lambda _: WORKSPACE_RESOURCE, ADMIN_ACTION)
@@ -61,11 +62,19 @@ def build_router(catalog: ModelCatalog, recorder: UsageRecorder, authorizer: Aut
     return router
 
 
-def _providers(router: APIRouter, catalog: ModelCatalog, Admin) -> None:
+def _providers(router: APIRouter, catalog: ModelCatalog, Admin, http: httpx.AsyncClient) -> None:
     @router.get("/model-providers")
     async def list_providers(who: Admin):
         """列出模型厂商"""
         return [asdict(v) for v in await _call(catalog.list_providers(who.user_id))]
+
+    @router.get("/model-providers/{provider_id}/models")
+    async def list_provider_models(provider_id: IdPath, who: Admin):
+        """读取厂商提供的模型
+        用这个厂商的地址和密钥现查一次，添加模型时挑选用。读不到（没有这个接口、连不上、密钥不对）时 ok 为 false，
+        message 是原因，模型名照样可以手填。"""
+        base_url, api_key = await _call(catalog.provider_endpoint(who.user_id, provider_id))
+        return asdict(await list_upstream_models(http, base_url, api_key))
 
     @router.post("/model-providers", status_code=201)
     async def create_provider(body: ProviderCreate, who: Admin):

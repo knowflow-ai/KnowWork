@@ -807,6 +807,14 @@
       ],
       "note": "用户原话的取法（没导出）",
       "sha256": "36f10ba7180a6333729baf1e856088de6bc7b41dc7e25ddecd8bc69c043aa944"
+    },
+    {
+      "source": "@deepseek-ai/dsh-llm-pi-ai/src/discovery.ts",
+      "copies": [
+        "server/src/knowwork_server/models/listing.py"
+      ],
+      "note": "读模型列表的解析规则（data 数组、models 对象、各家的长度字段）",
+      "sha256": "fa642251cdff56349902b47ed5eebb88090019e29fa9dcb8ffc4a7bb125bd019"
     }
   ]
 }

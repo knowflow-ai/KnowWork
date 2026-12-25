@@ -18,6 +18,8 @@ export interface Me extends CurrentUser {
   readonly scopes: readonly string[] | null;
   /** 本部署启用了的扩展（按授权）：前端只显示这些扩展的入口。服务端没给（或登录后先写进缓存的那份）为 undefined */
   readonly extensions?: readonly string[];
+  /** 设过密码才能自己改；只用单点登录、域账号进来的人没有 */
+  readonly hasPassword?: boolean;
 }
 
 export interface LoginInput {
@@ -68,6 +70,7 @@ function parseMe(value: unknown): Me | null {
     ...user,
     authMethod: text(value.authMethod) ?? 'session',
     scopes: Array.isArray(value.scopes) ? strings(value.scopes) : null,
+    ...(typeof value.hasPassword === 'boolean' ? { hasPassword: value.hasPassword } : {}),
     ...(Array.isArray(value.extensions) ? { extensions: strings(value.extensions) } : {}),
   };
 }
@@ -240,4 +243,9 @@ export async function fetchLoginMethods(): Promise<LoginMethods> {
   } catch {
     return { password: true, methods: [] };
   }
+}
+
+/** 改自己的密码：要原密码；改完这次登录留着，别处的登录都退出。 */
+export function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  return request('/api/auth/me/password', { method: 'PUT', body: { currentPassword, newPassword } });
 }

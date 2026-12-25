@@ -121,6 +121,24 @@ describe('EmbeddedChat', () => {
     expect(JSON.stringify(JSON.parse(message))).toContain('给订单表起中文名');
   });
 
+  it('还要人补内容的现成问题：点了只填进输入框，不发；补完再发', async () => {
+    renderWithApp(
+      <EmbeddedChat
+        answerMode="ext_mode"
+        starters={[{ label: '用 SQL 建模', fill: '照下面的 SQL 建模：\n' }]}
+      />,
+    );
+    await userEvent.click(screen.getByRole('button', { name: '用 SQL 建模' }));
+    const input = screen.getByRole('textbox');
+    await waitFor(() => expect(input).toHaveValue('照下面的 SQL 建模：\n'));
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(calls.some((c) => c.url.endsWith('/conversations'))).toBe(false);
+    await userEvent.type(input, 'SELECT 1');
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/c-new/messages'))).toBe(true));
+    expect(calls.find((c) => c.url.endsWith('/c-new/messages'))?.body).toContain('SELECT 1');
+  });
+
   it('已有会话：直接接着聊，后续消息也按固定的回答方式发；按窄面板排（右上角的按钮单独占一行，不压字）', async () => {
     const { container } = renderWithApp(<EmbeddedChat answerMode="ext_mode" conversationId="c1" />);
     expect(container.querySelector('.kw-chat.kw-chat-compact')).not.toBeNull();

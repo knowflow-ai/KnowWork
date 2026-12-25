@@ -1,5 +1,5 @@
 /**
- * 上传插件的对话框（管理员传空间插件、成员传个人插件共用）：选一个 .tgz、勾「适用于」。
+ * 上传插件的对话框（管理员传空间插件、成员传个人插件共用）：选一个 .tgz 或 .zip、勾「适用于」。
  * 上传时只做静态检查，不执行包里的代码；检查不过的当场说明原因。
  * 勾了「本机对话」时提示：插件在员工电脑上运行，能读写本机文件、执行命令、联网，没有容器隔离。
  * 勾了「云端对话」时提示：插件装进所有人共用的那一个宿主，和宿主同样的权限（只有一个共享宿主，没有按人隔开的运行环境）。
@@ -36,7 +36,7 @@ export function UploadDialog({
   const [problem, setProblem] = useState<string>();
   const [pending, setPending] = useState(false);
   const submit = async () => {
-    if (!file) return setProblem('请先选一个 .tgz 压缩包');
+    if (!file) return setProblem('请先选一个 .tgz 或 .zip 压缩包');
     if (file.size > PLUGIN_ARCHIVE_MAX_BYTES) return setProblem('压缩包超过 100MB 上限');
     if (targets.length === 0) return setProblem('「适用于」至少选一个');
     setProblem(undefined);
@@ -55,7 +55,7 @@ export function UploadDialog({
   return (
     <Dialog
       title={title}
-      description="插件是 DSH 的插件包（npm pack 打出的 .tgz，依赖要打在包里）。上传时只检查、不运行。"
+      description="插件是 DSH 的插件包：npm pack 打出的 .tgz，或者把插件文件夹压成 .zip，依赖要打在包里。上传时只检查、不运行。"
       onClose={onClose}
       onSubmit={() => void submit()}
       footer={<DialogActions okText="上传" loading={pending} onCancel={onClose} />}
@@ -72,7 +72,7 @@ export function UploadDialog({
               ref={picker}
               type="file"
               hidden
-              accept=".tgz,.tar.gz,application/gzip,application/x-gzip"
+              accept=".tgz,.tar.gz,.zip,application/gzip,application/x-gzip,application/zip"
               aria-label="选择插件压缩包"
               onChange={(event) => {
                 setFile(event.target.files?.[0]);

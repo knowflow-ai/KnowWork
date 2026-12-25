@@ -8,7 +8,6 @@
 # 原生引擎 2–5 秒、约 190 MB（2026-10-20）。
 # 一会话一个长驻容器，api 用它按会话创建。
 # 构建上下文为仓库根目录：docker build -f deploy/docker/sandbox.Dockerfile -t ghcr.io/knowwork/knowwork-sandbox:dev .
-# 或 docker compose -f deploy/docker-compose.yml --profile sandbox build sandbox-image
 #
 # 不带图形桌面（只用 Docker 后端）；不预装 git（没有工作区检查点这项功能）。
 # Debian trixie（与 KnowFlow 沙箱镜像的 python:3.12-slim 一致）：LibreOffice 25.2。bookworm 只有 7.4，

@@ -23,13 +23,12 @@ from .oauth_routes import add_oauth_routes
 from .schemas import AcceptInviteBody, CreateApiKeyBody, DirectoryLoginBody, InviteBody, LoginBody, api_key_view
 from .sessions import IssuedSession
 from .sso_routes import add_sso_routes
-from .throttle import account_key, ip_key
+from .throttle import account_key, ensure_allowed, ip_key
 from .users import MAX_QUERY_LENGTH, MAX_SEARCH_LIMIT
 
 log = logging.getLogger(__name__)
 LOGIN_FAILED = "邮箱或密码错误"
 DIRECTORY_LOGIN_FAILED = "账号或密码错误"
-TOO_MANY_ATTEMPTS = "尝试次数过多，请稍后再试"
 
 # 调用者在某个工作空间里是否满足要求：管理员（邀请、查找账号），或成员（把新 Key 绑定到这个空间）。
 WorkspaceCheck = Callable[[Principal, str], bool | Awaitable[bool]]
@@ -78,8 +77,7 @@ def build_router(identity: Identity, *, is_admin: WorkspaceCheck = _no_workspace
         """账号密码登录"""
         keys = (account_key(body.email), ip_key(client_ip(request) or "unknown"))
         annotate(account=body.email.strip().lower()[:320])  # 登录失败时审计据此知道是哪个账号被试
-        if identity.throttle.blocked(keys):
-            raise HTTPException(status_code=429, detail=TOO_MANY_ATTEMPTS)
+        ensure_allowed(identity.throttle, keys)
         user = await identity.users.authenticate(body.email, body.password)
         if user is None:
             identity.throttle.record_failure(keys)
@@ -99,8 +97,7 @@ def build_router(identity: Identity, *, is_admin: WorkspaceCheck = _no_workspace
         account = f"{method_id}:{body.username.strip().lower()}"
         keys = (account_key(account), ip_key(client_ip(request) or "unknown"))
         annotate(account=account[:320])
-        if identity.throttle.blocked(keys):
-            raise HTTPException(status_code=429, detail=TOO_MANY_ATTEMPTS)
+        ensure_allowed(identity.throttle, keys)
         try:
             provider = await identity.password_logins.resolve(method_id)
             if provider is None:
@@ -136,7 +133,8 @@ def build_router(identity: Identity, *, is_admin: WorkspaceCheck = _no_workspace
         if user is None:
             raise unauthorized()
         scopes = sorted(who.scopes) if who.scopes is not None else None
-        return {**_user_view(user), "authMethod": who.auth_method, "scopes": scopes, "extensions": list(extensions)}
+        return {**_user_view(user), "authMethod": who.auth_method, "scopes": scopes, "extensions": list(extensions),
+                "hasPassword": user.has_password}
 
     @workspace.post("/invitations", status_code=201)
     async def invite(workspace_id: WorkspacePath, body: InviteBody, who: Who):

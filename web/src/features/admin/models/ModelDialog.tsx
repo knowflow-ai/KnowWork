@@ -19,6 +19,8 @@ import { rule, useForm, type Rules } from '../../../ui/form';
 import { NumberInput } from '../../../ui/NumberInput';
 import { useAction } from '../useAction';
 import { KEYS } from '../queries';
+import { ModelNameField } from './ModelNameField';
+import { afterPick, afterProviderChange } from './modelPick';
 
 interface Props {
   readonly model?: Model;
@@ -80,6 +82,12 @@ export function ModelDialog({ model, providers, onClose }: Props) {
       'capabilities',
       checked ? [...values.capabilities, capability] : values.capabilities.filter((c) => c !== capability),
     );
+  const fillModel = (next: ReturnType<typeof afterPick>) => {
+    set('name', next.name);
+    set('alias', next.alias);
+    set('contextLength', next.contextLength);
+    set('maxOutputTokens', next.maxOutputTokens);
+  };
   return (
     <Dialog
       title={editing ? '修改模型' : '添加模型'}
@@ -95,14 +103,25 @@ export function ModelDialog({ model, providers, onClose }: Props) {
           options={providers.map((p) => ({ value: p.id, label: p.name }))}
           value={values.providerId}
           placeholder="先添加厂商"
-          onChange={(option) => set('providerId', option.value)}
+          onChange={(option) => {
+            if (option.value === values.providerId) return;
+            set('providerId', option.value);
+            fillModel(afterProviderChange(values));
+          }}
         />
       </Field>
+      <ModelNameField
+        key={values.providerId}
+        providerId={values.providerId}
+        value={values.name}
+        error={errors.name}
+        onType={(name) => set('name', name)}
+        onPick={(picked, before) => {
+          fillModel(afterPick(values, picked, before, editing));
+        }}
+      />
       <Field label="别名" help="技能与对话里引用模型时用的名字" error={errors.alias}>
         {(id) => <Input id={id} placeholder="例如 chat-default" {...form.text('alias')} />}
-      </Field>
-      <Field label="上游模型名" error={errors.name}>
-        {(id) => <Input id={id} placeholder="例如 deepseek-chat" {...form.text('name')} />}
       </Field>
       <Field label="能力" error={errors.capabilities}>
         <div className="kw-check-row">

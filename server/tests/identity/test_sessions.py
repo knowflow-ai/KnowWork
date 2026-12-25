@@ -22,7 +22,7 @@ async def test_login_sets_hardened_cookie_and_me_works(client, alice, sessionmak
     assert "HttpOnly" in cookie and "Secure" in cookie and "samesite=lax" in cookie.lower()
     me = await client.get("/api/auth/me")
     assert me.json() == {"id": alice.id, "email": "alice@example.com", "name": "Alice",
-                         "authMethod": "session", "scopes": None, "extensions": []}
+                         "authMethod": "session", "scopes": None, "extensions": [], "hasPassword": True}
     token = client.cookies["kw_session"]
     async with sessionmaker() as session:
         stored = (await session.execute(select(AuthSession.token_hash))).scalars().all()
@@ -139,6 +139,8 @@ async def test_login_is_throttled_per_account(client, alice):
         assert (await login(client, password="wrong password")).status_code == 401
     blocked = await login(client)
     assert blocked.status_code == 429
+    assert blocked.json()["detail"] == "尝试次数过多，请 15 分钟后再试"
+    assert 0 < int(blocked.headers["retry-after"]) <= 900
 
 
 async def test_successful_login_resets_account_counter(client, alice):

@@ -19,6 +19,7 @@ from starlette.types import ASGIApp
 
 from .access.api import build_router as access_router
 from .access.deps import require_system_admin
+from .access.errors import Conflict as AccessConflict
 from .access.members import PLATFORM_WORKSPACE_ID
 from .access.service import AccessService
 from .access.vocab import WORKSPACE_RESOURCE, Action
@@ -87,9 +88,11 @@ from .gateway.model_gateway import MODEL_AUDIENCE, PUBLIC_PREFIX, fixed_upstream
 from .host_credentials import PURPOSE as HOST_CREDENTIALS_PURPOSE
 from .host_credentials import build_host_credentials_router
 from .host_storage import build_host_storage_router
+from .identity.accounts_api import build_accounts_router
 from .identity.api import build_router as identity_router
 from .identity.config import IdentityConfig, OidcConfig
 from .identity.container import Identity, build_identity
+from .identity.errors import Conflict as IdentityConflict
 from .identity.im_identities import ImIdentities
 from .identity.lookup import identity_lookup
 from .identity.oauth_exchange import Exchanged
@@ -938,6 +941,18 @@ def _setup_extensions(extensions: Extensions,
     return extensions, tuple(public), tuple(internal), editor
 
 
+def _leave_workspaces(access: AccessService) -> Callable[[str], Awaitable[None]]:
+    """删除账号时把人移出全部空间。身份模块不认识空间的错误，这里翻成它的。"""
+
+    async def leave(user_id: str) -> None:
+        try:
+            await access.remove_account(user_id)
+        except AccessConflict as error:
+            raise IdentityConflict(str(error)) from error
+
+    return leave
+
+
 def create_public_app(runtime: Runtime) -> FastAPI:
     # 接口文档挂在 /api/docs、/api/openapi.json（apidocs），不用 FastAPI 默认的 /docs：网关只转发 /api
     app = FastAPI(title="KnowWork", version=runtime.settings.version, dependencies=[Depends(path_workspace)],
@@ -946,7 +961,9 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(identity_router(identity, is_admin=workspace_admin(access),
                                        can_bind_workspace=workspace_member(access),
                                        extensions=tuple(e.name for e in runtime.extensions.active)))
-    app.include_router(login_providers_router(identity.providers, require_system_admin(access, identity.get_principal)))
+    system_admin = require_system_admin(access, identity.get_principal)
+    app.include_router(login_providers_router(identity.providers, system_admin))
+    app.include_router(build_accounts_router(identity, system_admin, _leave_workspaces(access)))
     if identity.oauth_clients.registered():
         # 原生应用的本机宿主调模型的公开入口：同一个网关、同样的短期令牌（换令牌见 build_runtime）；没登记原生应用时不挂
         settings = runtime.settings

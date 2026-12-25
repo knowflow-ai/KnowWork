@@ -92,6 +92,38 @@ export function deleteProvider(id: string): Promise<void> {
   return request(system(`/model-providers/${seg(id)}`), { method: 'DELETE' });
 }
 
+/** 厂商那边列出的一个模型；长度对方没给时为 null */
+export interface ListedModel {
+  readonly name: string;
+  readonly contextLength: number | null;
+  readonly maxOutputTokens: number | null;
+}
+
+export interface ModelListing {
+  readonly ok: boolean;
+  /** 没读到时的原因 */
+  readonly message: string;
+  readonly models: readonly ListedModel[];
+}
+
+function parseListed(value: unknown): ListedModel | undefined {
+  if (!isRecord(value)) return undefined;
+  const name = text(value.name);
+  if (!name) return undefined;
+  return {
+    name,
+    contextLength: num(value.context_length) ?? null,
+    maxOutputTokens: num(value.max_output_tokens) ?? null,
+  };
+}
+
+/** 用厂商的地址和密钥现查它有哪些模型（服务端去查，密钥不经过浏览器）。 */
+export async function listProviderModels(providerId: string): Promise<ModelListing> {
+  const body = await request<unknown>(system(`/model-providers/${seg(providerId)}/models`));
+  if (!isRecord(body)) return { ok: false, message: '返回的数据不完整', models: [] };
+  return { ok: bool(body.ok), message: str(body.message) ?? '', models: listOf(body.models, parseListed) };
+}
+
 /** 对话模型的思考：开、关；null 是跟随服务默认（不补参数） */
 export type Thinking = 'on' | 'off' | null;
 

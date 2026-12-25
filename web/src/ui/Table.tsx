@@ -2,7 +2,7 @@
  * 管理页的数据表格。组件库没有表格，照 ChatGPT 企业管理台的列表：表头说明色小字、行间一道发丝线、
  * 悬停一层浅灰；分页在右下角，带「共 N 条」（界面规范第 3 节）。数据都在前端，分页也在前端做。
  */
-import { useState, type CSSProperties, type ReactNode } from 'react';
+import { Fragment, useState, type CSSProperties, type ReactNode } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { ChevronLeft, ChevronRight } from '@openai/apps-sdk-ui/components/Icon';
 import { cx } from './cx';
@@ -15,6 +15,8 @@ export interface Column<T> {
   readonly align?: 'left' | 'right' | 'center';
   /** 单行显示，超出部分省略。名称列都开（界面规范 3.3）。 */
   readonly ellipsis?: boolean;
+  /** 表头和单元格上的类名：窄屏收起这一列、按容器宽度定列宽时用。 */
+  readonly className?: string;
 }
 
 interface Props<T> {
@@ -26,9 +28,15 @@ interface Props<T> {
   readonly empty?: ReactNode;
   /** 每页条数；false 表示不分页。 */
   readonly pageSize?: number | false;
+  /** 只有一页时不显示「共 N 条」（总数页面上别处已经写了）。 */
+  readonly hideSinglePage?: boolean;
   /** 列多时的最小宽度，窄屏横向滚动而不是把中文挤成竖排。 */
   readonly minWidth?: number;
   readonly onRowClick?: (row: T) => void;
+  /** 这一行是不是右边正看着的那一行：底色留着，读屏也念得到。 */
+  readonly isCurrent?: (row: T) => boolean;
+  /** 分组行上的字（如「订单 · 3」）：和上一行不一样时在前面插一行；行要先按组排好，通常配 pageSize={false}。 */
+  readonly groupOf?: (row: T) => string;
   /** 表尾的合计行（<tr>）。 */
   readonly summary?: ReactNode;
   readonly 'aria-label'?: string;
@@ -42,8 +50,11 @@ export function Table<T>({
   loading,
   empty,
   pageSize = 10,
+  hideSinglePage = false,
   minWidth,
   onRowClick,
+  isCurrent,
+  groupOf,
   summary,
   className,
   ...rest
@@ -65,7 +76,7 @@ export function Table<T>({
           <thead>
             <tr>
               {columns.map((column) => (
-                <th key={column.key} scope="col" style={cellStyle(column)}>
+                <th key={column.key} scope="col" className={column.className} style={cellStyle(column)}>
                   {column.title}
                 </th>
               ))}
@@ -77,29 +88,46 @@ export function Table<T>({
                 <td colSpan={columns.length}>{empty ?? '暂无数据'}</td>
               </tr>
             ) : (
-              shown.map((row, index) => (
-                <tr
-                  key={rowKey(row)}
-                  className={onRowClick ? 'is-clickable' : undefined}
-                  onClick={onRowClick ? () => onRowClick(row) : undefined}
-                >
-                  {columns.map((column) => (
-                    <td
-                      key={column.key}
-                      style={cellStyle(column)}
-                      className={column.ellipsis ? 'is-ellipsis' : undefined}
+              shown.map((row, index) => {
+                const group = groupOf?.(row);
+                const before = shown[index - 1];
+                const startsGroup = group !== undefined && (!before || groupOf?.(before) !== group);
+                const current = isCurrent?.(row) ?? false;
+                return (
+                  <Fragment key={rowKey(row)}>
+                    {startsGroup ? (
+                      <tr className="kw-table-group">
+                        <th colSpan={columns.length} scope="rowgroup">
+                          {group}
+                        </th>
+                      </tr>
+                    ) : null}
+                    <tr
+                      className={cx(onRowClick && 'is-clickable', current && 'is-current') || undefined}
+                      aria-current={current || undefined}
+                      onClick={onRowClick ? () => onRowClick(row) : undefined}
                     >
-                      {column.render(row, index)}
-                    </td>
-                  ))}
-                </tr>
-              ))
+                      {columns.map((column) => (
+                        <td
+                          key={column.key}
+                          style={cellStyle(column)}
+                          className={cx(column.ellipsis && 'is-ellipsis', column.className) || undefined}
+                        >
+                          {column.render(row, index)}
+                        </td>
+                      ))}
+                    </tr>
+                  </Fragment>
+                );
+              })
             )}
           </tbody>
           {summary ? <tfoot>{summary}</tfoot> : null}
         </table>
       </div>
-      {pageSize ? <Pager page={page} pages={pages} total={rows.length} onChange={setCurrent} /> : null}
+      {pageSize && !(hideSinglePage && pages === 1) ? (
+        <Pager page={page} pages={pages} total={rows.length} onChange={setCurrent} />
+      ) : null}
     </div>
   );
 }

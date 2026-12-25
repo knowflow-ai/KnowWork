@@ -11,7 +11,16 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from .credentials import Clock, new_id, utcnow
 from .errors import EmailTaken, InvalidInput
-from .models import USER_ACTIVE, USER_CHANNEL, USER_DISABLED, USER_EXTERNAL, USER_PERSON, AuthSession, User
+from .models import (
+    USER_ACTIVE,
+    USER_CHANNEL,
+    USER_DELETED,
+    USER_DISABLED,
+    USER_EXTERNAL,
+    USER_PERSON,
+    AuthSession,
+    User,
+)
 from .passwords import MAX_PASSWORD_LENGTH, MIN_PASSWORD_LENGTH, hash_password, needs_rehash, verify_password
 
 _EMAIL = re.compile(r"^[^@\s]{1,64}@[^@\s]+\.[^@\s]+$")
@@ -27,6 +36,7 @@ class UserInfo:
     name: str
     status: str
     kind: str = USER_PERSON
+    has_password: bool = False
 
     @property
     def active(self) -> bool:
@@ -34,7 +44,8 @@ class UserInfo:
 
 
 def to_info(user: User) -> UserInfo:
-    return UserInfo(id=user.id, email=user.email, name=user.name, status=user.status, kind=user.kind)
+    return UserInfo(id=user.id, email=user.email, name=user.name, status=user.status, kind=user.kind,
+                    has_password=user.password_hash is not None)
 
 
 def _escape_like(text: str) -> str:
@@ -139,7 +150,7 @@ class UserService:
         now: datetime = self._clock()
         async with self._sessionmaker() as session, session.begin():
             user = await session.get(User, user_id, with_for_update=True)
-            if user is None:
+            if user is None or user.status == USER_DELETED:  # 删掉的账号不能再启用
                 return False
             user.status = USER_DISABLED if disabled else USER_ACTIVE
             user.disabled_by = by if disabled else None

@@ -2,7 +2,7 @@
 
 空间所有者和管理员（空间插件与管控）：
 - GET    /api/workspaces/{ws}/plugins/uploads          空间插件、成员安装的个人插件、管控开关
-- POST   /api/workspaces/{ws}/plugins/uploads          上传一个空间插件（请求体是 .tgz）
+- POST   /api/workspaces/{ws}/plugins/uploads          上传一个空间插件（请求体是 .tgz 或 .zip）
 - POST   /api/workspaces/{ws}/plugins/uploads/npm      从 npm 添加一个空间插件（填包名和版本）
 - PUT    /api/workspaces/{ws}/plugins/uploads/{id}     改档、适用于、给谁用
 - DELETE /api/workspaces/{ws}/plugins/uploads/{id}     删除
@@ -43,7 +43,7 @@ PluginId = Annotated[str, Path(pattern=r"^pi_[0-9a-f]{32}$")]
 Targets = Annotated[str | None, Query(pattern=r"^(cloud|device)(,(cloud|device))?$",
                                       description="适用于：cloud 云端对话、device 本机对话，逗号分隔；不给是两个都选")]
 ARCHIVE_TYPES = frozenset({"application/gzip", "application/x-gzip", "application/x-tgz", "application/x-tar",
-                           "application/octet-stream"})
+                           "application/zip", "application/x-zip-compressed", "application/octet-stream"})
 Target = Literal["cloud", "device"]
 
 
@@ -95,7 +95,7 @@ class RejectBody(BaseModel):
 async def _read_archive(request: Request) -> bytes:
     content_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
     if content_type not in ARCHIVE_TYPES:
-        raise HTTPException(status_code=415, detail="请上传 .tgz 压缩包")
+        raise HTTPException(status_code=415, detail="请上传 .tgz 或 .zip 压缩包")
     declared = request.headers.get("content-length")
     if declared is not None and declared.isdigit() and int(declared) > MAX_ARCHIVE_BYTES:
         raise HTTPException(status_code=413, detail="压缩包超过大小上限")
@@ -143,7 +143,7 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
     async def upload_workspace_plugin(workspace_id: IdPath, request: Request, who: Who,
                                       targets: Targets = None) -> dict:
         """上传空间插件
-        请求体是 .tgz（DSH 的插件包，依赖打在包里）。只做静态检查，不执行包里的代码；同名再传是升级。
+        请求体是 .tgz 或 .zip（DSH 的插件包，依赖打在包里；.zip 收下时换成 .tgz）。只做静态检查，不执行包里的代码；同名再传是升级。
         传完默认是关闭，定了档才生效。
         不能放进共享宿主的（起进程、写宿主的文件、带别的模块）只适用于本机对话，原因在 cloud_blockers 里。"""
         data = await _read_archive(request)
@@ -223,7 +223,7 @@ def build_my_uploads_router(service: UploadService,
     @router.post("/uploads", status_code=201)
     async def upload_my_plugin(workspace_id: IdPath, request: Request, who: Who, targets: Targets = None) -> dict:
         """上传个人插件
-        请求体是 .tgz。只有我自己在桌面端的本机对话里用，装完默认开着；同名再传是升级。空间管理员可以关掉这个入口。"""
+        请求体是 .tgz 或 .zip。只有我自己在桌面端的本机对话里用，装完默认开着；同名再传是升级。空间管理员可以关掉这个入口。"""
         data = await _read_archive(request)
         return asdict(await _call(service.install(who.user_id, workspace_id, SCOPE_PERSONAL, data, _split(targets)),
                                   denied))

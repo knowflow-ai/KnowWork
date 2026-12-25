@@ -253,7 +253,7 @@
 | `KNOWWORK_PLUGIN_UI_NETWORK` | `off` | 插件界面联网。`off`：插件在清单里声明的地址（`connectDomains`、`resourceDomains`）不生效，界面连不了任何地址；`on`：按清单放行。界面能把它看得到的数据发到放行的地址上，开之前想清楚 |
 | `KNOWWORK_PLUGIN_UI_DOMAINS` | 空 | 开了联网时部署允许的地址，逗号分隔，写法同清单（`https://api.corp.com`、`https://*.corp.com`）。设了就只放行清单里落在这里面的，清单写 `*` 的也只放行这几个；空着是按清单 |
 
-插件包是 DSH 的插件包：`npm pack` 打出的 `.tgz`，`package.json` 里声明 `dsh.bundle.patch`；手工上传的，自己的依赖要打进包里（`bundledDependencies`；从 npm 添加的会自动补齐），用到的 `@deepseek-ai/*` 包写在 `peerDependencies` 里。
+插件包是 DSH 的插件包：`npm pack` 打出的 `.tgz`，或者把插件文件夹直接压成 `.zip`（带不带外层目录都行），`package.json` 里声明 `dsh.bundle.patch`；手工上传的，自己的依赖要打进包里（`bundledDependencies`；从 npm 添加的会自动补齐），用到的 `@deepseek-ai/*` 包写在 `peerDependencies` 里。
 
 插件列表和详情里显示的标题、一句话说明，取包里 `locale/zh.json`（没有就 `locale/en.json`）的 `meta.title`、`meta.description`，没写就用包名和 `package.json` 的 `description`；详情里的说明文档取 `meta.detail` 指的 Markdown 文件，没指就用包里的 `README.md`。说明文档里的图片不显示。
 

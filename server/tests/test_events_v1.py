@@ -303,7 +303,7 @@ def test_finished_background_work_that_opens_a_turn_is_a_trigger_with_the_offici
 
 TIMED_HEADER = session("request/header", {"header": {"tools": [
     {"name": "ask_user_question", "parameters": {"properties": {"questions": {}, "timeout": {}}}}]}})
-QUESTIONS = [{"id": "fmt", "question": "导出成什么格式？", "header": "格式", "multiSelect": False,
+QUESTIONS = [{"id": "fmt", "question": "导出成什么格式？", "header": "格式",
               "options": [{"label": "Excel (Recommended)", "description": "表格"}, {"label": "PDF"}]}]
 
 
@@ -338,6 +338,17 @@ def test_questions_come_from_the_official_log():
     assert done_state.questions == frozenset()
     for old in ("question/requested", "question/answered", "question/continued", "question/closed"):
         assert one(state, old, {"id": "call_1", "questions": QUESTIONS})[1] == [], f"{old} 不再认"
+
+
+def test_multi_select_follows_the_tool_argument_name():
+    """卡片取自模型的工具参数，多选写作 multi_select（官方 ask_user_question 的参数名）；multiSelect 是官方服务内部的写法。"""
+    options = [{"label": "事件统计"}, {"label": "漏洞管理"}]
+    _, asked = one(S0, "session/event", ask(questions=[
+        {"id": "sections", "question": "包含哪些板块？", "options": options, "multi_select": True},
+        {"id": "audience", "question": "给谁看？", "options": options},
+        {"id": "format", "question": "什么格式？", "options": options, "multi_select": False}]))
+    [card] = [e for e in asked if e["kind"] == "input_request" and e["type"] == "item.started"]
+    assert [q["multi_select"] for q in card["data"]["questions"]] == [True, False, False]
 
 
 def test_pending_questions_continue_and_late_replies_settle_them():

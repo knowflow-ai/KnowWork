@@ -31,7 +31,7 @@ PUBLIC_PREFIX = "/api/extensions/skill-installs"
 SkillId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 # 交过来的文件合计（解码后）：同创造模式打插件包的上限；放不下的大模板请用户在技能页上传
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
-MAX_FILES = 256  # 同 package.py 的 PackageLimits.max_files
+MAX_FILES = 10_000  # 同 package.py 的 PackageLimits.max_files
 MAX_BODY_BYTES = MAX_TOTAL_BYTES * 4 // 3 + 1024 * 1024  # base64 放大 4/3，再留点 JSON 的余量
 
 

@@ -4,6 +4,7 @@ import io
 import json
 import tarfile
 import uuid
+import zipfile
 
 import httpx
 import pytest
@@ -518,6 +519,16 @@ async def test_permissions_and_bad_uploads(env):
     assert bad.status_code == 422 and ".tgz" in bad.json()["detail"]
     assert (await http.post(f"{base}/plugins/uploads", content=tgz(),
                             headers=by("boss", **{"content-type": "text/plain"}))).status_code == 415
+    # .zip 也收：存下来的是换好的 .tgz，下载、宿主取到的都是它
+    zipped = io.BytesIO()
+    with zipfile.ZipFile(zipped, "w") as archive, tarfile.open(fileobj=io.BytesIO(tgz("kw-from-zip")), mode="r:gz") as source:
+        for member in source:
+            archive.writestr(member.name.replace("package/", "my-plugin/"), source.extractfile(member).read())
+    made = await http.post(f"{base}/me/plugins/uploads", content=zipped.getvalue(),
+                           headers=by("alice", **{"content-type": "application/zip"}))
+    assert made.status_code == 201 and made.json()["name"] == "kw-from-zip", made.text
+    stored = await http.get(f"{base}/me/plugins/uploads/{made.json()['id']}/archive", headers=by("alice"))
+    assert stored.status_code == 200 and stored.content[:2] == b"\x1f\x8b"
     wrong = await http.post(f"{base}/plugins/uploads?targets=moon", content=tgz(), headers=by("boss", **GZIP))
     assert wrong.status_code == 422
 

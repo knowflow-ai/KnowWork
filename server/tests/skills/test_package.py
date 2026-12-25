@@ -116,7 +116,7 @@ def test_default_limits_match_benchmark():
     limits = PackageLimits()
     assert limits.max_archive_bytes == 100 * 1024 * 1024
     assert limits.max_uncompressed_bytes == 200 * 1024 * 1024
-    assert limits.max_files == 256
+    assert limits.max_files == 10_000
     assert limits.max_compression_ratio == 200
 
 

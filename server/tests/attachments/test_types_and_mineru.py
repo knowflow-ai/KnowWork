@@ -20,6 +20,7 @@ pytestmark = pytest.mark.anyio
     ("a.pptx", PPTX, Kind.PPTX), ("a.xlsx", xlsx([[1]]), Kind.XLSX), ("a.md", "# 标题".encode(), Kind.TEXT),
     ("a.txt", "中文".encode("gb18030"), Kind.TEXT), ("a.csv", b"a,b\n1,2", Kind.TEXT),
     ("a.json", b'{"k": 1}', Kind.TEXT), ("a.markdown", b"x", Kind.TEXT),
+    ("月报.SQL", "SELECT 1 -- 合同额".encode("gb18030"), Kind.TEXT),
     ("旧合同.doc", legacy_doc(), Kind.DOC), ("旧合同.DOC", legacy_doc(), Kind.DOC),
     ("截图.png", PNG, Kind.PNG), ("照片.jpg", JPEG, Kind.JPEG), ("照片.JPEG", JPEG, Kind.JPEG),
 ])

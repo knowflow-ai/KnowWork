@@ -702,6 +702,7 @@ def _options(raw: Any) -> list[dict]:
 
 
 def _questions(raw: Any) -> list[dict]:
+    """题目取自模型的工具参数，字段名照官方 ask_user_question 的参数（多选是 multi_select，不是官方服务内部的 multiSelect）。"""
     items = raw if isinstance(raw, list) else []
     questions = []
     for item in items[:MAX_QUESTIONS]:
@@ -709,7 +710,7 @@ def _questions(raw: Any) -> list[dict]:
             continue
         questions.append({"id": item["id"][:256], "question": _text(item["question"]), "header": _text(item.get("header")),
                           "detail": _text(item.get("detail")), "options": _options(item.get("options")),
-                          "multi_select": item.get("multiSelect") is True})
+                          "multi_select": item.get("multi_select") is True})
     return questions
 
 

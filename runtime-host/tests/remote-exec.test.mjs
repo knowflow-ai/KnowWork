@@ -190,6 +190,19 @@ test('技能的附带文件：加载时写进会话工作区，资源目录报�
   }
 })
 
+test('附带文件很多（跨几批）：一份不少地写进会话工作区', async () => {
+  const files = Object.fromEntries(Array.from({ length: 1200 }, (_, i) => [`refs/d${i % 7}/f${i}.md`, `第 ${i} 份`]))
+  const skill = publishedSkill('many-files', { files })
+  const env = await startSkillFilesHost('re-many', [{ tool: 'skill', args: { name: 'many-files' } }, { text: '完成' }], skill)
+  try {
+    const dir = join(env.sandbox.workspaceOf('re-many'), '.knowwork-skill-files/many-files', skill.entry.digest.slice(0, 16))
+    for (const [path, text] of Object.entries(files)) assert.equal(readFileSync(join(dir, path), 'utf8'), text)
+    assert.ok(env.results[0].includes('.knowwork-skill-files/many-files'), '资源目录报那里')
+  } finally {
+    await env.stop()
+  }
+})
+
 test('附带文件取不到：技能照常加载，资源目录说明这次没取到；只有说明的技能不取文件、不加环境说明', async () => {
   const plain = publishedSkill('meeting-notes', { body: '整理会议纪要的方法。' })
   const down = await startSkillFilesHost('re-files-down', [

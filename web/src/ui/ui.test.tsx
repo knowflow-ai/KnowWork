@@ -18,6 +18,7 @@ import { NumberInput } from './NumberInput';
 import { StatusDot } from './StatusDot';
 import { DescriptionList } from './DescriptionList';
 import { Combobox } from './Combobox';
+import { MarkdownField } from './MarkdownField';
 import { SettingList, SettingRow } from './SettingRow';
 import { Tree } from './Tree';
 
@@ -142,6 +143,28 @@ describe('Table', () => {
     rerender(<Table columns={COLUMNS} rows={[]} rowKey={(r) => r.id} empty="还没有数据" />);
     expect(screen.getByText('还没有数据')).toBeInTheDocument();
     expect(screen.getByText('共 0 条')).toBeInTheDocument();
+  });
+
+  it('按组排好的行在每组前面插一行组名；正看着的那一行标出来', () => {
+    render(
+      <Table
+        columns={COLUMNS}
+        rows={rows.slice(0, 3)}
+        rowKey={(r) => r.id}
+        pageSize={false}
+        groupOf={(r) => (r.id === '2' ? '乙 · 1' : '甲 · 2')}
+        isCurrent={(r) => r.id === '1'}
+      />,
+    );
+    expect(screen.getAllByRole('row').map((r) => r.textContent)).toEqual([
+      expect.any(String),
+      '甲 · 2',
+      expect.stringContaining('第1行'),
+      expect.stringContaining('第2行'),
+      '乙 · 1',
+      expect.stringContaining('第3行'),
+    ]);
+    expect(screen.getByText('第2行').closest('tr')).toHaveAttribute('aria-current', 'true');
   });
 
   it('页码多时中间用省略号', async () => {
@@ -304,11 +327,25 @@ describe('只显示一次的内容', () => {
   });
 });
 
+describe('MarkdownField', () => {
+  it('预览按 Markdown 渲染，切回编辑内容还在；没写时说一声', async () => {
+    const user = userEvent.setup();
+    const { rerender } = render(<MarkdownField label="业务描述" value="**含税**" onChange={vi.fn()} />);
+    await user.click(screen.getByRole('radio', { name: '预览' }));
+    expect(within(screen.getByRole('region')).getByText('含税').tagName).toBe('STRONG');
+    rerender(<MarkdownField label="业务描述" value=" " onChange={vi.fn()} />);
+    expect(screen.getByText('还没写内容')).toBeInTheDocument();
+    await user.click(screen.getByRole('radio', { name: '编辑' }));
+    expect(screen.queryByRole('region')).not.toBeInTheDocument();
+    expect(screen.getByLabelText('业务描述')).toHaveValue(' ');
+  });
+});
+
 describe('Combobox', () => {
   function Demo({ onSelect }: { readonly onSelect: (value: string) => void }) {
     const [query, setQuery] = useState('');
     const all = [
-      { value: 'u2', label: '韩梅梅（han@corp.cn）' },
+      { value: 'u2', label: '韩梅梅（han@corp.cn）', note: '已停用' },
       { value: 'u3', label: '魏华（wei@corp.cn）' },
     ];
     return (
@@ -341,6 +378,7 @@ describe('Combobox', () => {
     const input = screen.getByRole('combobox', { name: '选择用户' });
     await user.type(input, 'corp');
     expect(await screen.findAllByRole('option')).toHaveLength(2);
+    expect(screen.getByRole('option', { name: /韩梅梅/ })).toHaveTextContent('已停用');
     await user.keyboard('{ArrowDown}{Enter}');
     expect(onSelect).toHaveBeenCalledWith('u3');
     await user.clear(input);

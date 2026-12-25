@@ -337,6 +337,17 @@
   cursor: pointer;
 }
 
+.kw-table tbody tr.is-current td {
+  background: var(--kw-selected-bg);
+}
+
+.kw-table .kw-table-group th {
+  padding: 6px 12px;
+  color: var(--color-text-tertiary);
+  background: var(--color-surface-secondary);
+  border-bottom: 1px solid var(--color-border-subtle);
+}
+
 .kw-table tfoot td {
   border-bottom: none;
   font-weight: var(--font-weight-medium);
@@ -382,6 +393,35 @@
 .kw-field-label {
   font-size: var(--font-text-sm-size);
   font-weight: var(--font-weight-medium);
+}
+
+/* 写 Markdown 的表单项（ui/MarkdownField）：标签右边放「编辑 / 预览」，预览框和文本框同一圈边 */
+.kw-markdown-field-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.kw-markdown-field-body {
+  position: relative;
+}
+
+.kw-markdown-field-body[data-mode='preview'] > :first-child {
+  visibility: hidden;
+}
+
+.kw-markdown-field-preview {
+  position: absolute;
+  inset: 0;
+  overflow-y: auto;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-md);
+}
+
+.kw-markdown-view :is(p, li) {
+  white-space: pre-line;
 }
 
 .kw-field-required {
@@ -751,6 +791,7 @@
 
 /* ---------- 边输边搜的选择框 ---------- */
 .kw-combobox-menu {
+  min-width: 280px;
   max-height: 280px;
   padding: var(--menu-gutter);
   overflow-y: auto;
@@ -769,6 +810,13 @@
 
 .kw-combobox-option.is-active {
   background: var(--color-background-primary-soft-alt);
+}
+
+.kw-combobox-note {
+  float: right;
+  margin-left: 12px;
+  color: var(--color-text-tertiary);
+  font-size: var(--font-text-xs-size);
 }
 
 .kw-combobox-empty {
@@ -1069,8 +1117,7 @@
   height: 16px;
 }
 
-/* 知识库图标（ui/KnowledgeBaseIcon）：浅靛蓝圆角底块里的靛蓝书本（类型识别色，令牌 --kw-kb-icon-*），和不带底块的
-   灰色目录（线条文件夹）一眼分开。默认 22px 底块；树里、已选标签里小一号，@ 菜单那一格本身就是底块（见下面） */
+/* 知识库图标（ui/KnowledgeBaseIcon）：和目录的线条文件夹同样的灰，不带底块。外面的盒子只管对齐 */
 .kw-kb-icon {
   display: inline-flex;
   flex: none;
@@ -1078,58 +1125,21 @@
   justify-content: center;
   width: 22px;
   height: 22px;
-  border-radius: var(--radius-sm);
-  background: var(--kw-kb-icon-bg);
-  color: var(--kw-kb-icon-fg);
+  color: var(--color-text-secondary);
 }
 
 .kw-kb-icon svg {
-  width: 14px;
-  height: 14px;
+  width: 16px;
+  height: 16px;
 }
 
-.kw-tree-node-icon .kw-kb-icon {
-  width: 20px;
-  height: 20px;
-}
-
-/* 选中行的底色（默认浅灰、选了主题色是浅主题色）和知识库的浅色底块明暗太近，底块会被吃掉：选中时底块换白的 */
-.kw-tree-row.is-selected .kw-kb-icon {
-  background: var(--color-surface);
-}
-
-.kw-tree-node-icon .kw-kb-icon svg {
-  width: 13px;
-  height: 13px;
-}
-
-/* 已选标签本身是浅灰底：底块深一档 */
-.kw-mention-chip-icon .kw-kb-icon {
-  width: 18px;
-  height: 18px;
-  background: var(--kw-kb-icon-bg-strong);
-}
-
-.kw-mention-chip-icon .kw-kb-icon svg {
-  width: 12px;
-  height: 12px;
-}
-
-/* @ 菜单每种类型都放在浅灰底块里：知识库这一格换成知识库的识别色（深一档的靛蓝底、靛蓝图标），里面不再套一层底块 */
-.kw-mention-icon:has(> .kw-kb-icon) {
-  background: var(--kw-kb-icon-bg-strong);
-  color: var(--kw-kb-icon-fg);
-}
-
+/* 树、已选标签、@ 菜单里：大小和颜色跟旁边别的类型的图标一样 */
+.kw-tree-node-icon .kw-kb-icon,
+.kw-mention-chip-icon .kw-kb-icon,
 .kw-mention-icon > .kw-kb-icon {
   width: auto;
   height: auto;
-  background: none;
-}
-
-.kw-mention-icon > .kw-kb-icon svg {
-  width: 16px;
-  height: 16px;
+  color: inherit;
 }
 
 .kw-tree-title.is-group {

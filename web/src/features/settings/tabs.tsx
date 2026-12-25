@@ -15,6 +15,7 @@ import { Skeleton } from '../../ui/Skeleton';
 import { Table, type Column } from '../../ui/Table';
 import { UsageView } from '../usage/UsageView';
 import { CreateApiKeyDialog } from './ApiKeyDialogs';
+import { ChangePasswordDialog } from './ChangePasswordDialog';
 import { DevicesSection } from './DevicesSection';
 import { scopeLabel } from './scopes';
 import { newWindowUrl } from '../../utils/publicOrigin';
@@ -24,6 +25,7 @@ const API_KEYS = ['me', 'api-keys'] as const;
 
 export function AccountTab() {
   const me = useMe();
+  const [changing, setChanging] = useState(false);
   return (
     <>
       <DescriptionList
@@ -32,8 +34,21 @@ export function AccountTab() {
           { label: '姓名', value: me.data?.name ?? '—' },
           { label: '邮箱', value: me.data?.email ?? '—' },
           { label: '工作空间', value: '默认空间' },
+          ...(me.data?.hasPassword
+            ? [
+                {
+                  label: '密码',
+                  value: (
+                    <Button color="secondary" variant="outline" size="sm" onClick={() => setChanging(true)}>
+                      修改密码
+                    </Button>
+                  ),
+                },
+              ]
+            : []),
         ]}
       />
+      {changing ? <ChangePasswordDialog onClose={() => setChanging(false)} /> : null}
       <DevicesSection />
     </>
   );

@@ -41,10 +41,9 @@ async def test_install_rules(env):
     with pytest.raises(SkillConflict) as caught:
         await svc.install(actor("bob"), "workspace", skill_zip())
     assert caught.value.code == "skill_exists"
-    with pytest.raises(PackageInvalid) as caught:
-        await svc.install(actor("bob"), "workspace", skill_zip("other", allowed="extract_records"))
-    assert caught.value.code == "completion_tools_required"
-    assert await env.blobs.exists((await svc.list(actor("bob"), "workspace"))[0].draft_digest)
+    third_party = await svc.install(actor("bob"), "workspace", skill_zip("other", allowed="Read, Bash(git:*)"))
+    assert third_party.draft["allowedTools"] == [] and third_party.draft["unlocks"] == []
+    assert await env.blobs.exists(third_party.draft_digest)
 
 
 async def test_workspace_visibility_follows_rbac(env):

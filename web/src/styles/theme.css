@@ -31,11 +31,6 @@
   color: var(--kw-theme);
 }
 
-/* 知识库图标有自己的识别色，选中了也不换（界面规范 1.7；跟着换成主题蓝就和选中行融在一起了） */
-:root[data-kw-theme] .kw-tree-row.is-selected .kw-kb-icon svg {
-  color: var(--kw-kb-icon-fg);
-}
-
 /* 例外：组件库的复选框把选中色写死成 gray-900，不走令牌；类名会被打包改写，按角色和状态选 */
 :root[data-kw-theme] button[role='checkbox'][data-state='checked'] {
   border-color: var(--kw-theme);

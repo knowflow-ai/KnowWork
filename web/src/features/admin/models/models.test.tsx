@@ -157,6 +157,76 @@ describe('模型', () => {
     expect(await screen.findByText('「chat-default」不通：上游返回 401')).toBeInTheDocument();
   });
 
+  const LISTED = {
+    [`GET ${B}/model-providers/*/models`]: jsonResponse({
+      ok: true,
+      message: '',
+      models: [
+        { name: 'org/big model', context_length: 131072, max_output_tokens: 8192 },
+        { name: 'small', context_length: null, max_output_tokens: null },
+      ],
+    }),
+  };
+
+  it('厂商给得出模型列表：从列表里选，别名和长度跟着填；列表里没有的可以手填', async () => {
+    const calls = api(LISTED);
+    renderWithApp(<ModelsPage />);
+    await screen.findByText('chat-default');
+    await waitFor(() => expect(screen.getByRole('button', { name: /添加模型/ })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: /添加模型/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(await within(dialog).findByText('从厂商读到 2 个模型')).toBeInTheDocument();
+    await pickOption(dialog, '上游模型名', 'org/big model');
+    expect(within(dialog).getByLabelText('别名')).toHaveValue('big-model');
+    expect(within(dialog).getByLabelText('最大输出（token）')).toHaveValue(8192);
+    // 换一个：自动填的跟着换，对方没给长度的清掉
+    await pickOption(dialog, '上游模型名', 'small');
+    expect(within(dialog).getByLabelText('别名')).toHaveValue('small');
+    expect(within(dialog).getByLabelText('最大输出（token）')).toHaveValue(null);
+    await userEvent.click(
+      within(within(dialog).getByRole('group', { name: '上游模型名' })).getByRole('button'),
+    );
+    await userEvent.click(await screen.findByText('手动填写'));
+    fill(dialog, '上游模型名', 'unlisted');
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${B}/models`)[0]?.body).toMatchObject({ alias: 'small', name: 'unlisted' }),
+    );
+  });
+
+  it('修改模型：名字不在列表里也照样显示，换了模型不动别名', async () => {
+    api(LISTED);
+    renderWithApp(<ModelsPage />);
+    const row = (await screen.findByText('chat-default')).closest('tr') as HTMLElement;
+    await userEvent.click(within(row).getByRole('button', { name: '修改' }));
+    const dialog = await screen.findByRole('dialog');
+    await within(dialog).findByText('从厂商读到 2 个模型');
+    expect(
+      within(within(dialog).getByRole('group', { name: '上游模型名' })).getByText('deepseek-chat'),
+    ).toBeInTheDocument();
+    await pickOption(dialog, '上游模型名', 'small');
+    expect(within(dialog).getByLabelText('别名')).toHaveValue('chat-default');
+  });
+
+  it('没读到模型列表：说明原因，照样手填', async () => {
+    api({
+      [`GET ${B}/model-providers/*/models`]: jsonResponse({
+        ok: false,
+        message: '这个服务没有提供模型列表',
+        models: [],
+      }),
+    });
+    renderWithApp(<ModelsPage />);
+    await screen.findByText('chat-default');
+    await waitFor(() => expect(screen.getByRole('button', { name: /添加模型/ })).toBeEnabled());
+    await userEvent.click(screen.getByRole('button', { name: /添加模型/ }));
+    const dialog = await screen.findByRole('dialog');
+    expect(
+      await within(dialog).findByText('没读到模型列表（这个服务没有提供模型列表），请手动填写'),
+    ).toBeInTheDocument();
+    expect(within(dialog).getByLabelText('上游模型名')).toBeInTheDocument();
+  });
+
   it('添加与修改模型、删除需确认', async () => {
     const calls = api();
     renderWithApp(<ModelsPage />);

@@ -144,3 +144,20 @@ async def test_a_failing_hook_keeps_the_member(service, ws):
         await service.remove_member("alice", ws, "dave")
     assert "dave" in {m.user_id for m in await service.list_members("alice", ws)}
     assert service.check("dave", ws, "workspace", "use")
+
+
+async def test_remove_account_leaves_every_workspace_or_none(service, ws):
+    """删除账号：移出全部空间；有一个空间只有他一位所有者就整个不动，并说出是哪个空间。"""
+    await service.create_workspace(workspace_id="ws2", name="空间二", owner_user_id="carol")
+    before = {m.user_id for m in await service.list_members("alice", ws)}
+    assert "carol" in before
+    with pytest.raises(Conflict, match="空间二"):
+        await service.remove_account("carol")
+    assert {m.user_id for m in await service.list_members("alice", ws)} == before
+    await service.add_member("carol", "ws2", "erin", "editor")
+    await service.set_member_role("carol", "ws2", "erin", "owner")
+    await service.remove_account("carol")
+    assert "carol" not in {m.user_id for m in await service.list_members("alice", ws)}
+    assert {m.user_id for m in await service.list_members("erin", "ws2")} == {"erin"}
+    for workspace_id in (ws, "ws2"):
+        assert not service.check("carol", workspace_id, "workspace", "use")

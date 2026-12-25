@@ -7,6 +7,8 @@ disable-model-invocation、user-invocable（选填）。
 - `env` 是缩进块，每行「名字 required|optional 说明」。YAML 会把多行普通标量折成一行，
   所以 env 块在交给 YAML 之前先单独取出来解析（照 KnowFlow skill_registry 的写法）。
   没写标记按 optional：让别人的任务失败不是对含糊声明的安全读法；
+- allowed-tools 只有和 completion-tools 一起写才算数（技能门，见 claims.py）。第三方技能也常写它，意思是「这些工具
+  不用逐次确认」，名字（Read、Bash(git:*)）也和我们的工具对不上：没写 completion-tools 的一律忽略，不校验也不拦安装；
 - completion-tools 必须是 allowed-tools 的子集：技能不能以它不被允许调用的工具作为完成判据。
 """
 
@@ -240,8 +242,8 @@ def parse_skill_md(text: str) -> SkillManifest:
         raise _invalid("empty_skill_body", "SKILL.md 没有正文")
     if len(body) > MAX_BODY:
         raise _invalid("skill_body_too_large", f"SKILL.md 正文不能超过 {MAX_BODY} 个字符")
-    allowed = _tools(meta, "allowed-tools")
     completion = _tools(meta, "completion-tools")
+    allowed = _tools(meta, "allowed-tools") if completion else ()
     stray = [tool for tool in completion if tool not in allowed]
     if stray:
         raise _invalid("completion_not_allowed", f"completion-tools 里的 {stray[0]} 不在 allowed-tools 里",

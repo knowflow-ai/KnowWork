@@ -6,13 +6,12 @@
  * `$DSH_HOME/cache/...`，按版本只存一份、新版本就位后才删旧的。我们分两种落法，按执行环境配（技能提供方的 files 配置）：
  * - cache（桌面端本机宿主）：照官方，落在 <root>/<技能名>/<摘要前 16 位>/，各会话共用，文件只读（别的会话也在用）；
  *   同名技能留最近两版，多留一版给还开着的旧会话；
- * - session（服务端共享宿主）：命令和读文件都在这段对话的沙箱容器里，宿主不碰本机文件，所以经文件服务（remote-fs）写进
+ * - session（服务端共享宿主）：命令和读文件都在这段对话的沙箱容器里，宿主不碰本机文件，所以经文件服务（remote-fs 的 writeFiles，成批写）写进
  *   会话工作区的 .knowwork-skill-files/<技能名>/<摘要前 16 位>/，最后写一个记着摘要的标记文件，标记对得上就不再写。
  *   不放进官方会扫描的 .agents/skills、.dsh/skills，也不和创造模式自带技能的 .knowwork-skills/ 混。
  * 同一个根会话里同一版只落一次（root.skillFiles 记着进行中的），落不成的下次加载再试。
  */
 
-import { FileSystem } from '@deepseek-ai/dsh-fs'
 import { chmod, mkdir, mkdtemp, readdir, rename, rm, stat, writeFile } from 'node:fs/promises'
 import { dirname, isAbsolute, join, posix } from 'node:path'
 
@@ -128,26 +127,7 @@ async function placeInSession(skill, { fs, cwd, fetchFiles, signal }) {
   if (written?.trim() === skill.digest) return dir
   const files = await fetchFiles()
   if (files.length === 0) return undefined
-  for (const file of files) {
-    const target = await fs.resolve(posix.join(dir, file.path), { cwd, signal })
-    await writeBytes(fs, target, file.content, signal)
-  }
+  await fs.writeFiles(await fs.resolve(dir, { cwd, signal }), files, signal)
   await fs.writeText(marker, skill.digest, undefined, signal)
   return dir
-}
-
-/**
- * 按字节写（官方 DSH 0.2.3-alpha.3 的 writeBytes：我们的远程文件服务、官方本机与 SSH 都实现了）。官方基类自己带一个
- * 一律拒绝的 writeBytes，没覆盖它的文件服务只能写文本，二进制的写不了就报错（整个技能这次落不成）。
- */
-async function writeBytes(fs, target, bytes, signal) {
-  const canWriteBytes = typeof fs.writeBytes === 'function' && fs.writeBytes !== FileSystem.prototype.writeBytes
-  if (canWriteBytes) return fs.writeBytes(target, bytes, undefined, signal)
-  let text
-  try {
-    text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-  } catch {
-    throw new Error(`执行环境写不了二进制文件 ${target.displayPath}`)
-  }
-  return fs.writeText(target, text, undefined, signal)
 }

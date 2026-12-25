@@ -35,3 +35,21 @@ async def test_httpx_request_lines_no_longer_carry_the_secret(caplog):
     lines = [record.getMessage() for record in caplog.records if record.name == "httpx"]
     assert lines and all("S3cr3t-value" not in line for line in lines)
     assert "corpsecret=***" in lines[0]
+
+
+def test_access_log_hides_credentials_in_the_path(caplog):
+    logredact.hide_after("/api/drop")
+    logredact.hide_after("/api/drop")
+    access = logging.getLogger(logredact.ACCESS_LOGGER)
+    added = [f for f in access.filters if isinstance(f, logredact.PathSecretFilter) and f.prefix == "/api/drop"]
+    try:
+        assert len(added) == 1
+        with caplog.at_level(logging.INFO, logger=logredact.ACCESS_LOGGER):
+            for path in ("/api/drop/t0ken.value?x=1", "/api/other/t0ken"):
+                access.info('%s - "%s %s HTTP/%s" %d', "127.0.0.1:1", "PUT", path, "1.1", 200)
+        assert [r.getMessage() for r in caplog.records] == [
+            '127.0.0.1:1 - "PUT /api/drop/***?x=1 HTTP/1.1" 200', '127.0.0.1:1 - "PUT /api/other/t0ken HTTP/1.1" 200']
+        assert len(caplog.records[0].args) == 5, "访问日志的格式按位置取这五个参数"
+    finally:
+        for item in added:
+            access.removeFilter(item)

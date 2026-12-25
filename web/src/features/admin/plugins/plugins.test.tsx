@@ -186,7 +186,7 @@ describe('管理后台的插件页', () => {
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getByText(/没有容器隔离/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: '上传' }));
-    expect(await within(dialog).findByRole('alert')).toHaveTextContent('请先选一个 .tgz 压缩包');
+    expect(await within(dialog).findByRole('alert')).toHaveTextContent('请先选一个 .tgz 或 .zip 压缩包');
     fireEvent.change(within(dialog).getByLabelText('选择插件压缩包'), { target: { files: [archive()] } });
     await userEvent.click(within(dialog).getByRole('checkbox', { name: /本机对话/ }));
     expect(within(dialog).queryByText(/没有容器隔离/)).not.toBeInTheDocument();

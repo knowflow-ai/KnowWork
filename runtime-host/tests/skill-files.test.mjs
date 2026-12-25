@@ -32,8 +32,8 @@ function tempDir(t) {
   return dir
 }
 
-/** 只认绝对路径的内存文件服务，形状同 remote-fs（resolve、readText、writeText、writeBytes） */
-function memoryFs({ bytes = true } = {}) {
+/** 只认绝对路径的内存文件服务，形状同 remote-fs（resolve、readText、writeText、writeFiles） */
+function memoryFs() {
   const files = new Map()
   const writes = []
   const fs = {
@@ -45,7 +45,12 @@ function memoryFs({ bytes = true } = {}) {
     },
     writeText: async (target, text) => { writes.push(target.targetKey); files.set(target.targetKey, Buffer.from(text, 'utf8')) },
   }
-  if (bytes) fs.writeBytes = async (target, data) => { writes.push(target.targetKey); files.set(target.targetKey, Buffer.from(data)) }
+  fs.writeFiles = async (target, batch) => {
+    for (const { path, content } of batch) {
+      writes.push(`${target.targetKey}/${path}`)
+      files.set(`${target.targetKey}/${path}`, Buffer.from(content))
+    }
+  }
   return fs
 }
 
@@ -66,7 +71,7 @@ test('附带文件：路径安全、不重复、内容按随附的 SHA-256 核�
     { files: [item('a.md'), item('a.md')] },
     { files: [{ ...item('a.md'), sha256: digestOf('别的') }] },
     { files: [{ ...item('a.md'), sha256: 'short' }] },
-    { files: Array.from({ length: 1001 }, (_, i) => item(`f${i}.md`)) },
+    { files: Array.from({ length: 10_001 }, (_, i) => item(`f${i}.md`)) },
   ]
   for (const body of bad) assert.throws(() => filesOf(body, 'demo'), SkillCatalogError, JSON.stringify(body).slice(0, 80))
 })
@@ -144,14 +149,8 @@ test('云端：同一段会话里同一版并发加载只落一次；落不成�
   assert.equal(calls, 2, '失败那次不记住，再加载重取一次；并发的两次共用一次')
 })
 
-test('写不了二进制的文件服务：文本照写，遇到二进制整个这次落不成；没有会话工作区也落不成', async () => {
-  const skill = skillAt('doc-outline', 1)
-  const textOnly = memoryFs({ bytes: false })
-  await assert.rejects(placeSkillFiles({}, { kind: 'session' }, skill, { ...counting(), fs: textOnly, cwd: '/sessions/s-1' }), /二进制/)
-  const plain = await placeSkillFiles({}, { kind: 'session' }, skill,
-    { ...counting([{ path: 'a.md', content: Buffer.from('说明') }]), fs: textOnly, cwd: '/sessions/s-1' })
-  assert.ok(plain.endsWith(skill.digest.slice(0, 16)))
-  await assert.rejects(placeSkillFiles({}, { kind: 'session' }, skill, { ...counting(), fs: memoryFs() }), /会话工作区/)
+test('没有会话工作区落不成', async () => {
+  await assert.rejects(placeSkillFiles({}, { kind: 'session' }, skillAt('doc-outline', 1), { ...counting(), fs: memoryFs() }), /会话工作区/)
 })
 
 test('业务服务说没有文件：不建目录，返回 undefined（提供方据此报「只有说明」）', async (t) => {

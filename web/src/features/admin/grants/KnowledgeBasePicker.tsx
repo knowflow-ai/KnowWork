@@ -4,7 +4,7 @@
  * 选目录就是按目录授权，下面的子目录和知识库都算；其余知识源平铺知识库。值是完整资源（`类型:id`）。
  * 给专家选能查的知识库时也用它（folders 为假：目录只能展开、不能选，专家的范围只认知识库和「全部知识库」）。
  */
-import { BookOpen } from '@openai/apps-sdk-ui/components/Icon';
+import { SearchConnector } from '@openai/apps-sdk-ui/components/Icon';
 import { KnowledgeBaseIcon } from '../../../ui/KnowledgeBaseIcon';
 import type { SourceBases } from '../../../api/knowledge';
 import type { GrantTreeNode } from '../../../slots/registry';
@@ -50,7 +50,7 @@ export function knowledgeNodes(
       key: `source:${s.sourceId}`,
       label: sourceTitle(s),
       // 知识源和管理后台「知识源」菜单同一个图标
-      icon: <BookOpen />,
+      icon: <SearchConnector />,
       selectable: false,
       children: [
         { key: all, label: '全部知识库', icon: resourceIcon(all), coversSiblings: true, children: [] },

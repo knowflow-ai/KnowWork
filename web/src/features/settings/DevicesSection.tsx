@@ -10,8 +10,7 @@ import { RelativeTime } from '../../ui/RelativeTime';
 import { RowActions } from '../admin/common';
 import { useAction } from '../admin/useAction';
 import { Table, type Column } from '../../ui/Table';
-
-const DEVICES = ['me', 'devices'] as const;
+import { DEVICES } from './deviceKeys';
 
 export function DevicesSection() {
   const devices = useQuery({ queryKey: DEVICES, queryFn: listDevices });

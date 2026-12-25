@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { hueOf, IDENTITY_HUES } from './identity';
 
 describe('识别色按名字取', () => {
-  it('同一个名字永远同一种颜色，只从识别色里取，不取知识库专用的靛蓝', () => {
+  it('同一个名字永远同一种颜色，只从识别色里取', () => {
     expect(hueOf('weekly-dept-report')).toBe(hueOf('weekly-dept-report'));
     expect(hueOf('报销预审')).toBe(hueOf('报销预审'));
     const names = [
@@ -16,7 +16,6 @@ describe('识别色按名字取', () => {
       '',
     ];
     for (const name of names) expect(IDENTITY_HUES).toContain(hueOf(name));
-    expect(IDENTITY_HUES).not.toContain('indigo');
   });
 
   it('不同的名字分散开：一列卡片相邻的不容易撞色', () => {

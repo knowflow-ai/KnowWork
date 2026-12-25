@@ -65,6 +65,46 @@ describe('SettingsPage', () => {
     expect(await screen.findByText('li@corp.cn')).toBeInTheDocument();
   });
 
+  it('修改密码：先在页面上校验，通过了才提交；原密码不对时说明原因、留在对话框里', async () => {
+    let first = true;
+    const calls = api({
+      'GET /api/auth/me': jsonResponse({ ...ME, hasPassword: true }),
+      'PUT /api/auth/me/password': () => {
+        const wrong = first;
+        first = false;
+        return wrong ? jsonResponse({ detail: '原密码不正确' }, 422) : new Response(null, { status: 204 });
+      },
+    });
+    renderWithApp(<SettingsPage />);
+    await userEvent.click(await screen.findByRole('button', { name: '修改密码' }));
+    const dialog = await screen.findByRole('dialog', { name: '修改密码' });
+    const fill = (label: string, value: string) =>
+      fireEvent.change(within(dialog).getByLabelText(label), { target: { value } });
+    const save = () => userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    fill('原密码', 'old password');
+    fill('新密码', 'new password');
+    fill('确认新密码', 'not the same');
+    await save();
+    expect(await within(dialog).findByText('两次输入的密码不一致')).toBeInTheDocument();
+    expect(calls.find('PUT', '/api/auth/me/password')).toHaveLength(0);
+    fill('确认新密码', 'new password');
+    await save();
+    expect(await screen.findByText(/原密码不正确/)).toBeInTheDocument();
+    await save();
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    expect(calls.find('PUT', '/api/auth/me/password')[1]?.body).toEqual({
+      currentPassword: 'old password',
+      newPassword: 'new password',
+    });
+  });
+
+  it('没设过密码的人（单点登录进来的）没有修改密码', async () => {
+    api({ 'GET /api/auth/me': jsonResponse({ ...ME, hasPassword: false }) });
+    renderWithApp(<SettingsPage />);
+    expect(await screen.findByText('li@corp.cn')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '修改密码' })).not.toBeInTheDocument();
+  });
+
   it('API Key：列表、创建后只显示一次明文、吊销需确认', async () => {
     const calls = api();
     renderWithApp(<SettingsPage />);

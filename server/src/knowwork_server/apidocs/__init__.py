@@ -114,7 +114,7 @@ def tag_of(path: str) -> str | None:
         return "运维"
     if path.startswith("/api/v1/"):
         return "对外知识接口"
-    if path.startswith(("/api/auth/", "/api/system/login-providers")):
+    if path.startswith(("/api/auth/", "/api/system/login-providers", "/api/system/users")):
         return "账号与登录"
     if path.startswith("/api/mcp/"):
         return "工具（MCP）"

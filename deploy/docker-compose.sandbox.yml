@@ -22,10 +22,21 @@ services:
       # 空间插件的试装（默认关，见 .env.example）：worker 经同一个 Docker 起一个一次性的宿主容器加载一遍，
       # 用宿主的镜像、接在宿主那张内部网络上，回调与调模型的地址同 runtime-host
       KNOWWORK_PLUGIN_TRIAL: ${KNOWWORK_PLUGIN_TRIAL:-off}
-      KNOWWORK_PLUGIN_HOST_IMAGE: ${KNOWWORK_PLUGIN_HOST_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.1}}
+      KNOWWORK_PLUGIN_HOST_IMAGE: ${KNOWWORK_PLUGIN_HOST_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.2}}
       KNOWWORK_PLUGIN_HOST_NETWORK: ${KNOWWORK_PLUGIN_HOST_NETWORK:-knowwork_host-link}
       KNOWWORK_PLUGIN_HOST_CALLBACK_URL: http://api:8001
       KNOWWORK_PLUGIN_HOST_MODEL_BASE_URL: http://model-gateway:8002/internal/model/v1
       KNOWWORK_PLUGIN_HOST_MEMORY_MB: ${KNOWWORK_PLUGIN_HOST_MEMORY_MB:-768}
     volumes:
       - ${KNOWWORK_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
+
+  sandbox-image:
+    # 会话沙箱镜像：api 按会话用它创建容器，这里只为和其他服务一起拉下来、一起更新（docker compose pull、up -d 都带上它）。
+    # 启动后马上退出（Exited 0 是正常的）；这个停着的容器留着，清理无用镜像（docker image prune -a）时才不会把镜像删掉。
+    # 本地构建：docker build -f deploy/docker/sandbox.Dockerfile -t <KNOWWORK_SANDBOX_IMAGE 的值> .
+    image: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.2}}
+    pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
+    entrypoint: ["true"]
+    command: []
+    restart: "no"
+    network_mode: none

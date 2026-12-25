@@ -18,7 +18,7 @@ const BUNDLED: Readonly<Record<string, { readonly icon: ReactNode; readonly hue:
   'office-docx': { icon: <FileDocument />, hue: 'blue' },
   'office-xlsx': { icon: <FileSpreadsheet />, hue: 'green' },
   'office-pptx': { icon: <FilePresentation />, hue: 'orange' },
-  // 不用书本一类的图形：书本是知识库的（靛蓝底块），读文档用放大镜
+  // 不用书本一类的图形：书本是知识库的，读文档用放大镜
   'read-document': { icon: <MagnifyingGlassSearch />, hue: 'sky' },
   diagram: { icon: <Nodes />, hue: 'pink' },
 };

@@ -27,12 +27,13 @@ CONVERTED_KINDS = frozenset({Kind.DOC})
 # 要识别文字（OCR）的：图片，以及提取不出几个字的 PDF（扫描件）。私有化部署的模型多半看不了图，这一步交给 MinerU，
 # 没配 MinerU 时图片原样放进沙箱、不解析
 OCR_KINDS = frozenset({Kind.PNG, Kind.JPEG})
-# 纯文本里是成段文字的（做导读）；CSV、JSON 是数据
+# 纯文本里是成段文字的（做导读）；CSV、JSON 是数据，SQL 要逐条看原文
 PROSE_EXTENSIONS = frozenset({"md", "markdown", "txt"})
 
 EXTENSIONS = {
     "pdf": Kind.PDF, "doc": Kind.DOC, "docx": Kind.DOCX, "pptx": Kind.PPTX, "xlsx": Kind.XLSX,
     "md": Kind.TEXT, "markdown": Kind.TEXT, "txt": Kind.TEXT, "csv": Kind.TEXT, "json": Kind.TEXT,
+    "sql": Kind.TEXT,
     "png": Kind.PNG, "jpg": Kind.JPEG, "jpeg": Kind.JPEG,
 }
 MIME = {
@@ -64,7 +65,7 @@ class AttachmentRejected(Exception):
 
 
 UNSUPPORTED = ("unsupported_format",
-               "格式不支持：仅支持 PDF、Word(doc、docx)、PPT(pptx)、Excel(xlsx)、Markdown、TXT、CSV、JSON、图片(png、jpg)")
+               "格式不支持：仅支持 PDF、Word(doc、docx)、PPT(pptx)、Excel(xlsx)、Markdown、TXT、CSV、JSON、SQL、图片(png、jpg)")
 
 
 @dataclass(frozen=True)

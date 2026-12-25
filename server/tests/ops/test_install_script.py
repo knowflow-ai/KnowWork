@@ -103,8 +103,8 @@ def test_happy_path_prepares_env_and_waits_for_ready(sandbox, ready_server):
         f":{ready_server}")
     assert env["KNOWWORK_COOKIE_SECURE"] == "false"
     assert env["KNOWWORK_PUBLIC_BASE_URL"] in result.stdout
-    # 默认带上沙箱叠加文件，并拉沙箱镜像
-    assert "docker-compose.sandbox.yml" in calls and "--profile sandbox pull --quiet sandbox-image" in calls
+    # 默认带上沙箱叠加文件：沙箱镜像是里面的一个普通服务，和其他服务一起拉、一起启动
+    assert "docker-compose.sandbox.yml" in calls and "--profile" not in calls
     assert "up -d" in calls
 
 
@@ -113,6 +113,21 @@ def test_no_sandbox_drops_overlay_and_sandbox_image(sandbox, ready_server):
     assert result.returncode == 0, result.stderr
     assert _env(sandbox[0])["COMPOSE_FILE"] == "docker-compose.yml"
     assert "docker-compose.sandbox.yml" not in calls and "sandbox-image" not in calls
+
+
+def test_env_without_compose_file_gets_the_sandbox_by_default(sandbox, ready_server):
+    """旧的 .env 里没有 COMPOSE_FILE：以前只起主编排、悄悄没了沙箱，现在照模板补上；明说不要的照旧不带。"""
+    deploy = sandbox[0]
+    _run(sandbox, port=ready_server)
+    kept = "\n".join(line for line in (deploy / ".env").read_text().splitlines() if not line.startswith("COMPOSE_FILE="))
+    (deploy / ".env").write_text(kept + "\n")
+    _run(sandbox, port=ready_server)
+    assert _env(deploy)["COMPOSE_FILE"] == "docker-compose.yml:docker-compose.sandbox.yml"
+    (deploy / ".env").write_text(kept + "\n")
+    _run(sandbox, "--no-sandbox", port=ready_server)
+    assert _env(deploy)["COMPOSE_FILE"] == "docker-compose.yml"
+    _run(sandbox, port=ready_server)
+    assert _env(deploy)["COMPOSE_FILE"] == "docker-compose.yml", "关过的再跑不会自己打开"
 
 
 def test_no_sandbox_keeps_other_overlays(sandbox, ready_server):
@@ -193,14 +208,13 @@ def test_existing_env_values_are_kept(sandbox, ready_server):
 def test_pull_retried_then_succeeds(sandbox, ready_server):
     result, calls = _run(sandbox, port=ready_server, FAKE_PULL_FAILURES="2")
     assert result.returncode == 0, result.stderr
-    # 前两次主镜像拉取失败，第三次主镜像与沙箱镜像都成功
-    assert calls.count(" pull --quiet\n") == 3 and calls.count("pull --quiet sandbox-image") == 1
+    assert calls.count(" pull --quiet\n") == 3
 
 
 def test_pull_gives_up_after_three_attempts(sandbox, ready_server):
     result, calls = _run(sandbox, port=ready_server, FAKE_PULL_FAILURES="9")
     assert result.returncode != 0
-    assert calls.count(" pull --quiet\n") == 3 and "sandbox-image" not in calls
+    assert calls.count(" pull --quiet\n") == 3
     assert "up -d" not in calls
     # 私有仓库没登录也只报拉取失败：提示登录命令，只带主机、不带命名空间
     registry = _env(sandbox[0])["KNOWWORK_REGISTRY"]

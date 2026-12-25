@@ -56,6 +56,7 @@ from .service import WORKSPACE, Forbidden, Invalid
 from .trial_job import KIND as TRIAL_KIND
 from .trial_job import STAGED_FIELDS
 from .ui_manifest import PluginUi
+from .zip_upload import as_tgz
 
 log = logging.getLogger(__name__)
 RESOURCE_TYPE = "plugin"
@@ -542,6 +543,7 @@ class UploadService:
                 raise Invalid("个人插件只给桌面端的本机对话用；要在云端对话里用，请提交给空间管理员转成空间插件")
             wanted = [TARGET_DEVICE]
         try:
+            data = await asyncio.to_thread(as_tgz, data)  # 往下只有 .tgz 一种格式
             inspected = await asyncio.to_thread(inspect_archive, data)
         except ArchiveInvalid as error:
             raise Invalid(str(error)) from error

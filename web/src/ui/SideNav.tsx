@@ -9,6 +9,7 @@ import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { Sidebar } from '@openai/apps-sdk-ui/components/Icon';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
 import { cx } from './cx';
+import { DisabledReason } from './DisabledReason';
 
 /** 栏顶、内容区顶上的图标按钮：带悬停提示，读屏念 label */
 export function SideNavButton({
@@ -16,25 +17,32 @@ export function SideNavButton({
   onClick,
   children,
   disabled,
+  disabledReason = null,
 }: {
   readonly label: string;
   readonly onClick?: () => void;
   readonly children: ReactNode;
   readonly disabled?: boolean;
+  /** 不能点时悬停说明原因；没给就照旧只显示名称 */
+  readonly disabledReason?: string | null;
 }) {
+  const button = (
+    <Button
+      color="secondary"
+      variant="ghost"
+      size="sm"
+      uniform
+      aria-label={label}
+      disabled={disabled}
+      onClick={onClick}
+    >
+      {children}
+    </Button>
+  );
+  if (disabled && disabledReason) return <DisabledReason reason={disabledReason}>{button}</DisabledReason>;
   return (
     <Tooltip content={label} compact>
-      <Button
-        color="secondary"
-        variant="ghost"
-        size="sm"
-        uniform
-        aria-label={label}
-        disabled={disabled}
-        onClick={onClick}
-      >
-        {children}
-      </Button>
+      {button}
     </Tooltip>
   );
 }

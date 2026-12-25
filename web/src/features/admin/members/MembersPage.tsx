@@ -3,8 +3,10 @@ import { useMemo, useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { Plus } from '@openai/apps-sdk-ui/components/Icon';
+import { deleteUser } from '../../../api/identity';
 import { peopleOnly, removeMember, roleLabel, type Member } from '../../../api/workspace';
 import { useMe } from '../../auth/queries';
+import { useIsSystemAdmin } from '../../brand/queries';
 import { AdminPage, Toolbar } from '../AdminPage';
 import { RowActions } from '../common';
 import { useAction } from '../useAction';
@@ -16,20 +18,30 @@ import { Tabs } from '../../../ui/Tabs';
 import { KEYS, useMemberRules, useMembers, useOrgDepartments } from '../queries';
 import { AddMemberDialog, InviteDialog, RoleDialog } from './MemberDialogs';
 import { MemberRulesTab } from './MemberRulesTab';
+import { ResetPasswordDialog } from './ResetPasswordDialog';
 
 type Dialog =
-  { readonly type: 'add' } | { readonly type: 'invite' } | { readonly type: 'role'; readonly member: Member };
+  | { readonly type: 'add' }
+  | { readonly type: 'invite' }
+  | { readonly type: 'role' | 'password'; readonly member: Member };
 
 function MemberList() {
   const navigate = useNavigate();
   const members = useMembers();
   const me = useMe();
+  // 账号是全平台共用的，重置密码、删除账号只有系统管理员能做；空间管理员只能移出自己的空间
+  const systemAdmin = useIsSystemAdmin().data === true;
   const [keyword, setKeyword] = useState('');
   const [dialog, setDialog] = useState<Dialog | null>(null);
   const remove = useAction((userId: string) => removeMember(userId), {
     invalidate: [KEYS.members],
     success: '已移出',
     failure: '没能移出，请稍后重试',
+  });
+  const removeAccount = useAction((userId: string) => deleteUser(userId), {
+    invalidate: [KEYS.members],
+    success: '已删除用户',
+    failure: '没能删除，请稍后重试',
   });
   const rows = useMemo(
     () =>
@@ -88,6 +100,25 @@ function MemberList() {
               confirm: `把「${m.name ?? m.userId}」移出空间？这个人在本空间的部门、用户组与授权也会一并撤销。`,
               onClick: () => void remove.run(m.userId),
             },
+            ...(systemAdmin
+              ? [
+                  {
+                    key: 'password',
+                    label: '重置密码',
+                    // 自己的到个人设置里改；没有邮箱的人用不了密码登录
+                    disabled: m.userId === me.data?.id || !m.email,
+                    onClick: () => setDialog({ type: 'password', member: m }),
+                  },
+                  {
+                    key: 'delete',
+                    label: '删除用户',
+                    danger: true,
+                    disabled: m.userId === me.data?.id,
+                    confirm: `删除用户「${m.name ?? m.userId}」？会移出全部空间、不能再登录，且不能恢复。对话记录和建过的内容会保留。`,
+                    onClick: () => void removeAccount.run(m.userId),
+                  },
+                ]
+              : []),
           ]}
         />
       ),
@@ -127,6 +158,9 @@ function MemberList() {
         <AddMemberDialog members={members.data ?? []} onClose={() => setDialog(null)} />
       ) : null}
       {dialog?.type === 'invite' ? <InviteDialog onClose={() => setDialog(null)} /> : null}
+      {dialog?.type === 'password' ? (
+        <ResetPasswordDialog member={dialog.member} onClose={() => setDialog(null)} />
+      ) : null}
       {dialog?.type === 'role' ? <RoleDialog member={dialog.member} onClose={() => setDialog(null)} /> : null}
     </>
   );

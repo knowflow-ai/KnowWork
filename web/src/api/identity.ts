@@ -123,3 +123,16 @@ export async function searchUsers(query: string, limit = 20): Promise<readonly C
   const body = await request<unknown>(workspacePath('/users'), { query: { q, limit } });
   return listOf(body, (item) => parseUser(item) ?? undefined);
 }
+
+/** 重置别人的密码（只有系统管理员）：服务端生成新密码，明文只在这次返回。 */
+export async function resetUserPassword(userId: string): Promise<string> {
+  const body = await request<unknown>(`/api/system/users/${seg(userId)}/password-reset`, { method: 'POST' });
+  const password = isRecord(body) ? text(body.password) : undefined;
+  if (!password) throw new Error('服务返回的数据不完整，请再重置一次');
+  return password;
+}
+
+/** 删除账号（只有系统管理员）：移出全部空间、不能再登录，不能恢复；对话与建过的内容保留。 */
+export function deleteUser(userId: string): Promise<void> {
+  return request(`/api/system/users/${seg(userId)}`, { method: 'DELETE' });
+}

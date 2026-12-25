@@ -111,8 +111,8 @@ def test_env_block_followed_by_other_keys():
     (skill_md("name: ok\n"), "missing_metadata"),
     (skill_md("name: ok\ndescription: x", body="  "), "empty_skill_body"),
     (skill_md("name: ok\ndescription: x\nversion: 'has space'"), "invalid_version"),
-    (skill_md("name: ok\ndescription: x\nallowed-tools: 3bad"), "invalid_tools"),
-    (skill_md("name: ok\ndescription: x\nallowed-tools: {a: 1}"), "invalid_tools"),
+    (skill_md("name: ok\ndescription: x\nallowed-tools: 3bad\ncompletion-tools: a"), "invalid_tools"),
+    (skill_md("name: ok\ndescription: x\nallowed-tools: {a: 1}\ncompletion-tools: a"), "invalid_tools"),
     (skill_md("name: ok\ndescription: x\nallowed-tools: a\ncompletion-tools: b"), "completion_not_allowed"),
     (skill_md("name: ok\ndescription: x\nenv: []"), "invalid_env"),
     (skill_md("name: ok\ndescription: x\nenv:\n  lower required x"), "invalid_env"),
@@ -145,16 +145,20 @@ def test_specialized_tools_exclude_basic():
     assert specialized_tools(manifest, BASIC) == ("extract_records",)
 
 
-def test_unlocking_specialized_tools_requires_completion_tools():
-    manifest = parse_skill_md(skill_md("name: ok\ndescription: x\nallowed-tools: extract_records"))
-    with pytest.raises(PackageInvalid) as caught:
-        check_claims(manifest, BASIC, {})
-    assert caught.value.code == "completion_tools_required"
-
-
-def test_basic_only_skill_needs_no_completion():
-    manifest = parse_skill_md(skill_md("name: ok\ndescription: x\nallowed-tools: subagent"))
-    assert check_claims(manifest, BASIC, {}) == ()
+@pytest.mark.parametrize("line", [
+    "allowed-tools: Read, Write, Edit, Bash",
+    "allowed-tools:\n  - Read\n  - Bash(git:*)",
+    "allowed-tools: Bash(git add:*), mcp__github__create_issue",
+    "allowed-tools: bash read",
+    "allowed-tools: {a: 1}",
+    "allowed-tools: [" + ", ".join(f"T{i}" for i in range(100)) + "]",
+    "allowed-tools: Read\ncompletion-tools: []",
+])
+def test_third_party_allowed_tools_are_ignored(line):
+    """第三方技能的 allowed-tools 是「免确认」的意思，和专业工具无关：照样能装，也不认领、不锁任何工具。"""
+    manifest = parse_skill_md(skill_md(f"name: ok\ndescription: x\n{line}"))
+    assert manifest.allowed_tools == ()
+    assert check_claims(manifest, BASIC, {"bash": "other"}) == ()
 
 
 def test_a_tool_is_claimed_by_one_skill_only():

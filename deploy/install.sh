@@ -113,6 +113,10 @@ prepare_env() {
     set_env KNOWWORK_PUBLIC_BASE_URL "${public_url%/}"
     log "访问地址设为 ${public_url%/}"
   fi
+  if [ "$no_sandbox" -eq 0 ] && [ -z "$(env_value COMPOSE_FILE)" ]; then
+    # 旧的或自己写的 .env 里没有这一项：照模板默认带上会话沙箱
+    set_env COMPOSE_FILE "docker-compose.yml:$SANDBOX_FILE"
+  fi
   if [ "$no_sandbox" -eq 1 ]; then
     # 只去掉沙箱那一份（连同叠在它上面的出网代理）：整个重置成 docker-compose.yml 会冲掉用户自己加的覆盖文件和扩展的叠加文件
     files="$(compose_files | grep -vx -e "$SANDBOX_FILE" -e "$EGRESS_FILE" | paste -s -d: -)"
@@ -187,7 +191,7 @@ pull_images() {
   attempt=1
   while :; do
     log "拉取镜像（第 ${attempt}/${PULL_ATTEMPTS} 次）"
-    if compose pull --quiet && { ! sandbox_enabled || compose --profile sandbox pull --quiet sandbox-image; }; then
+    if compose pull --quiet; then
       return 0
     fi
     if [ "$attempt" -ge "$PULL_ATTEMPTS" ]; then

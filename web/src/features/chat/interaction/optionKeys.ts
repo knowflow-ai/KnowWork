@@ -6,8 +6,9 @@
  * - 上下键在选项与「输入你的答案」之间移动，只有停着的那一行高亮（样式在 chat.css，同鼠标悬停）；
  * - 左右键前后翻题（官方卡片底部的翻页按钮）；在填写栏里，光标已在最前面按左、已在最后面按右才翻（空的就直接翻），
  *   文字中间照常移动光标；
- * - Enter 选当前这一行并进下一题：单选选中它（官方单选选中就翻页）；多选还没勾任何一项时勾上它，已经勾过的不再动；
- *   没翻页的（最后一题、已经选中的）再按官方主按钮（下一题 / 提交）。
+ * - 单选题 Enter 选当前这一行并进下一题（官方单选选中就翻页）；没翻页的（最后一题、已经选中的）再按官方主按钮
+ *   （下一题 / 提交）；
+ * - 多选题 Enter 同空格，只勾选、取消当前这一行，不翻页不提交，能接着勾别的；勾完按右键翻题或点主按钮。
  * 选中、翻页、提交都经官方卡片自己的按钮，不改官方组件的行为。
  */
 
@@ -69,17 +70,18 @@ export function moveWithin(card: HTMLElement, event: KeyboardEvent): boolean {
 const primaryOf = (card: HTMLElement) =>
   [...card.querySelectorAll<HTMLButtonElement>('footer button')].at(-1);
 
-/** Enter 停在选项上：选它并进下一题（见文件头）。处理了交回 true */
+/** Enter 停在选项上：单选选它并进下一题，多选只勾选或取消（见文件头）。处理了交回 true */
 export function confirmOption(card: HTMLElement, event: KeyboardEvent): boolean {
   if (event.key !== 'Enter' || !plain(event)) return false;
   const option = document.activeElement as HTMLElement | null;
   if (option === null || !optionsOf(card).includes(option)) return false;
+  if (option.getAttribute('role') === 'checkbox') {
+    // 按住不放会连着触发，不跟着反复勾选
+    if (!event.repeat) option.click();
+    return true;
+  }
   const page = pageOf(card);
-  const multi = option.getAttribute('role') === 'checkbox';
-  const chosen = multi
-    ? optionsOf(card).some((item) => item.getAttribute('aria-checked') === 'true')
-    : option.getAttribute('aria-checked') === 'true';
-  if (!chosen) option.click();
+  if (option.getAttribute('aria-checked') !== 'true') option.click();
   // 等官方卡片按新的选择重画完：单选选中就翻页了；没翻页的再按主按钮
   setTimeout(() => {
     if (pageOf(card) === page) primaryOf(card)?.click();

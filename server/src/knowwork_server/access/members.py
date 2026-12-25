@@ -15,7 +15,7 @@ from . import org_links, store
 from . import rules as R
 from .core import Tx
 from .errors import Conflict, NotFound
-from .models import DepartmentMember, UserGroupMember, Workspace, WorkspaceMember
+from .models import DepartmentMember, OrgMember, UserGroupMember, Workspace, WorkspaceMember
 from .vocab import Action, Role, parse_role, validate_id
 from .workspaces import DEFAULT_WORKSPACE_ID, PLATFORM_WORKSPACE_ID, WorkspacesMixin
 
@@ -100,6 +100,26 @@ class MembersMixin(WorkspacesMixin):
             if member.role == Role.OWNER:
                 await self._ensure_other_owner(tx, user_id)
             await self._drop_member(tx, member)
+
+    async def remove_account(self, user_id: str) -> None:
+        """系统操作（删除账号）：把他移出全部空间和企业部门，不分手工加的还是按成员规则进来的。一个事务里做完，
+        哪个空间只有他一位所有者就整个不动，先换所有者再删。"""
+        validate_id(user_id, "user_id")
+        workspaces = await self._open_rows()
+        async with self._tx_all() as multi:
+            for workspace in workspaces:
+                tx = await multi.workspace(workspace.id)
+                member = await tx.session.scalar(select(WorkspaceMember).where(
+                    WorkspaceMember.workspace_id == workspace.id, WorkspaceMember.user_id == user_id).with_for_update())
+                if member is None:
+                    continue
+                if member.role == Role.OWNER:
+                    try:
+                        await self._ensure_other_owner(tx, user_id)
+                    except Conflict as error:
+                        raise Conflict(f"空间「{workspace.name}」只有这一位所有者，请先给它指定别的所有者") from error
+                await self._drop_member(tx, member)
+            await multi.session.execute(delete(OrgMember).where(OrgMember.user_id == user_id))
 
     async def _add_member_row(self, tx: Tx, user_id: str, role: str, origin: str = MANUAL) -> None:
         """加一个成员：成员行、角色规则、他所属企业部门的规则。重复时抛 IntegrityError（由调用方翻译）。"""

@@ -88,7 +88,7 @@ describe('输入框位置上的待交互（照官方选出规则与接管）', (
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('q1', [{ id: 'fmt', selected: ['Excel'] }]));
   });
 
-  it('键盘当列表选择框：翻到一题先停在已选项（没有就第一个），上下键移动焦点不选中，左右键前后翻题，Enter 选当前行并进下一题', async () => {
+  it('键盘当列表选择框：翻到一题先停在已选项（没有就第一个），上下键移动焦点不选中，左右键前后翻题，Enter 单选选中并进下一题、多选只勾选', async () => {
     const two = question('q9', {
       questions: [
         ...question('q9').questions,
@@ -121,12 +121,23 @@ describe('输入框位置上的待交互（照官方选出规则与接管）', (
     await userEvent.keyboard('{Enter}');
     await waitFor(() => expect(screen.getByRole('checkbox', { name: '摘要' })).toHaveFocus());
     await userEvent.keyboard('{ArrowDown}');
-    // Enter：还没勾任何一项，勾上停着的「结论」并提交（最后一题）
+    // 多选题的 Enter 只勾选、取消，不翻页不提交，能接着勾别的
     await userEvent.keyboard('{Enter}');
+    expect(screen.getByRole('checkbox', { name: '结论' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.keyboard('{ArrowUp}{Enter}');
+    expect(screen.getByRole('checkbox', { name: '摘要' })).toHaveAttribute('aria-checked', 'true');
+    expect(screen.getByRole('checkbox', { name: '结论' })).toHaveAttribute('aria-checked', 'true');
+    await userEvent.keyboard('{Enter}');
+    expect(screen.getByRole('checkbox', { name: '摘要' })).toHaveAttribute('aria-checked', 'false');
+    await userEvent.keyboard('{Enter}');
+    // 等过一拍：之前是延后一拍才按主按钮的
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(onAnswer).not.toHaveBeenCalled();
+    await userEvent.click(screen.getByRole('button', { name: '提交' }));
     await waitFor(() =>
       expect(onAnswer).toHaveBeenCalledWith('q9', [
         { id: 'fmt', selected: ['PDF'] },
-        { id: 'parts', selected: ['结论'] },
+        { id: 'parts', selected: expect.arrayContaining(['摘要', '结论']) },
       ]),
     );
   });

@@ -25,7 +25,8 @@ const TIMEOUT_MS = 10_000
 // 附带文件：业务服务那边合计不超过 50MB（解开后），base64 以后再大三分之一
 const MAX_FILES_RESPONSE_BYTES = 72 * 1024 * 1024
 const FILES_TIMEOUT_MS = 60_000
-const MAX_FILES = 1000
+// 同业务服务上传技能包的文件数上限（skills/package.py），两边一起改
+const MAX_FILES = 10_000
 const MAX_FILE_PATH = 512
 
 /** 业务服务拒绝、不可达或返回了不合格的内容。message 可以给模型看，不含内部细节。 */

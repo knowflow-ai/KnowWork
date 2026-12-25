@@ -70,6 +70,13 @@ class ProviderMixin(CatalogCore):
                 raise Conflict("该厂商下还有模型，请先删除模型")
             await session.delete(row)
 
+    async def provider_endpoint(self, actor_id: str, provider_id: str) -> tuple[str, str]:
+        """读模型列表用：这个厂商的地址与密钥明文（只在服务端用，不进任何返回）。停用的也能读。"""
+        self._require_admin(actor_id)
+        async with self._tx() as session:
+            row = await self._provider(session, provider_id)
+        return row.base_url, self._decrypt(row)
+
     def _set_key(self, row: ModelProvider, api_key: str | None) -> None:
         secret = (api_key or "").strip()
         if not secret:

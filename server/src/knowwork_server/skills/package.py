@@ -1,6 +1,6 @@
 """技能 ZIP 包的安装校验。
 
-限制：包不超过 100MB、解压后不超过 200MB、文件不超过 256 个、
+限制：包不超过 100MB、解压后不超过 200MB、文件不超过 10000 个、
 单条压缩比不超过 200；拒绝路径穿越、绝对路径、符号链接、加密条目、重复路径；
 `SKILL.md` 只能在根目录或唯一的一级目录下，且全包只能有一个技能。
 扩展登记了技能类型时（kinds.py），根目录下那份类型文件按类型解析，结果随包一起交回。
@@ -33,7 +33,9 @@ MAX_SCANNED_BYTES = 4 * 1024 * 1024  # 找环境变量用到没有时，单个�
 class PackageLimits:
     max_archive_bytes: int = 100 * 1024 * 1024
     max_uncompressed_bytes: int = 200 * 1024 * 1024
-    max_files: int = 256
+    # 和宿主加载附带文件时认的上限一致（dsh-host 的 skill-catalog.mjs），两边一起改。真正管着的是大小；
+    # 留个数量上限是防几十万个空文件的包（大小查不出来，光读目录就占很多内存）
+    max_files: int = 10_000
     max_compression_ratio: int = 200
 
 

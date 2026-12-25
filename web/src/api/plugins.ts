@@ -403,7 +403,7 @@ export async function uploadWorkspacePlugin(
   const made = await request<unknown>(workspacePath(`/plugins/uploads${targetQuery(targets)}`), {
     method: 'POST',
     raw: archive,
-    contentType: 'application/gzip',
+    contentType: 'application/octet-stream', // .tgz、.zip 都收，格式由业务服务看内容认
   });
   return uploadedOf(made);
 }
@@ -469,7 +469,7 @@ export async function uploadMyPlugin(archive: Blob, targets: readonly PluginTarg
   await request<unknown>(workspacePath(`/me/plugins/uploads${targetQuery(targets)}`), {
     method: 'POST',
     raw: archive,
-    contentType: 'application/gzip',
+    contentType: 'application/octet-stream', // .tgz、.zip 都收，格式由业务服务看内容认
   });
 }
 

@@ -47,12 +47,12 @@ def bump(tag: str) -> None:
     replace_once(ROOT / "server/uv.lock", r'(^name = "knowwork-server"\nversion = )"[^"]+"', rf'\g<1>"{plain}"')
     for directory in ("web", "runtime-host"):
         bump_package(directory, plain)
-    # compose 里每个我们自己的镜像都带一次版本默认值（server、runtime-host、两处 sandbox、gateway）
+    # compose 里每个我们自己的镜像都带一次版本默认值（server、runtime-host、sandbox、gateway）
     replace_once(ROOT / "deploy/docker-compose.yml", r"\$\{KNOWWORK_VERSION:-[^}]+\}", f"${{KNOWWORK_VERSION:-{tag}}}",
-                 count=5)
-    # 沙箱叠加文件里试装用的镜像（同版本的宿主镜像）：worker 试装空间插件，一处
+                 count=4)
+    # 沙箱叠加文件里两处：worker 试装空间插件用的宿主镜像、随服务一起拉的沙箱镜像
     replace_once(ROOT / "deploy/docker-compose.sandbox.yml", r"\$\{KNOWWORK_VERSION:-[^}]+\}",
-                 f"${{KNOWWORK_VERSION:-{tag}}}", count=1)
+                 f"${{KNOWWORK_VERSION:-{tag}}}", count=2)
     # 出网代理叠加文件：代理用业务服务镜像，一处
     replace_once(ROOT / "deploy/docker-compose.egress.yml", r"\$\{KNOWWORK_VERSION:-[^}]+\}",
                  f"${{KNOWWORK_VERSION:-{tag}}}", count=1)

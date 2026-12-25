@@ -3,7 +3,7 @@ import {
   Analytics,
   BarChart,
   Bolt,
-  BookOpen,
+  SearchConnector,
   Chats,
   EnterLogin,
   Groups,
@@ -56,7 +56,7 @@ export const ADMIN_NAV: readonly NavGroup[] = [
   },
   {
     label: '知识与数据',
-    items: [{ to: '/admin/knowledge', label: '知识源', icon: <BookOpen /> }],
+    items: [{ to: '/admin/knowledge', label: '知识源', icon: <SearchConnector /> }],
   },
   {
     label: '智能体与能力',

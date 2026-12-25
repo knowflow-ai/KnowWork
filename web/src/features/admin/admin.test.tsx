@@ -67,6 +67,48 @@ describe('MembersPage', () => {
     expect(await screen.findByText('资源授权页')).toBeInTheDocument();
   });
 
+  it('系统管理员：重置密码只显示一次，删除用户要确认；对自己都不能用', async () => {
+    const api = members({
+      'GET /api/system/check': jsonResponse({ allowed: true }),
+      'POST /api/system/users/*/password-reset': jsonResponse({ password: 'Fresh2Password' }),
+      'DELETE /api/system/users/*': new Response(null, { status: 204 }),
+    });
+    renderWithApp(<MembersPage />);
+    await screen.findByText('韩梅梅');
+    const open = (name: string) => userEvent.click(screen.getByRole('button', { name: `更多操作：${name}` }));
+    await waitFor(() => expect(api.find('GET', '/api/system/check')).toHaveLength(1));
+    await open('李雷');
+    expect(await screen.findByRole('menuitem', { name: '重置密码' })).toHaveAttribute('data-disabled');
+    expect(screen.getByRole('menuitem', { name: '删除用户' })).toHaveAttribute('data-disabled');
+    await userEvent.keyboard('{Escape}');
+
+    await open('韩梅梅');
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重置密码' }));
+    const reset = await screen.findByRole('dialog', { name: '重置「韩梅梅」的密码' });
+    expect(api.find('POST', '/api/system/users/u2/password-reset')).toHaveLength(0);
+    await userEvent.click(within(reset).getByRole('button', { name: '重置密码' }));
+    expect(await screen.findByText('Fresh2Password')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '完成' }));
+    await waitFor(() => expect(screen.queryByText('Fresh2Password')).not.toBeInTheDocument());
+
+    await open('韩梅梅');
+    await userEvent.click(await screen.findByRole('menuitem', { name: '删除用户' }));
+    const confirm = await screen.findByRole('dialog', { name: /删除用户「韩梅梅」/ });
+    await userEvent.click(within(confirm).getByRole('button', { name: '删除用户' }));
+    await waitFor(() => expect(api.find('DELETE', '/api/system/users/u2')).toHaveLength(1));
+  });
+
+  it('空间管理员看不到重置密码和删除用户', async () => {
+    const api = members({ 'GET /api/system/check': jsonResponse({ allowed: false }) });
+    renderWithApp(<MembersPage />);
+    await screen.findByText('韩梅梅');
+    await waitFor(() => expect(api.find('GET', '/api/system/check')).toHaveLength(1));
+    await userEvent.click(screen.getByRole('button', { name: '更多操作：韩梅梅' }));
+    expect(await screen.findByRole('menuitem', { name: '移出空间' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '重置密码' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '删除用户' })).not.toBeInTheDocument();
+  });
+
   it('添加成员：搜索账号，已是成员的不出现', async () => {
     const api = members({
       'GET /api/workspaces/default/users': jsonResponse([
