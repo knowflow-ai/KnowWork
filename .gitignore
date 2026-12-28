@@ -2,6 +2,8 @@
 .coverage
 node_modules
 deploy/.env
+# 放品牌包的目录，本机试过的不提交
+deploy/brand/
 # 打包脚本的输出
 /dist/
 .dev/

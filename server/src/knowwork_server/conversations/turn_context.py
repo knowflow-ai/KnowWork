@@ -32,10 +32,13 @@ class TurnContextRequest:
 
 
 TurnContextProvider = Callable[[TurnContextRequest], Awaitable[TurnContext]]
+# 平台给智能体定的身份（「品牌定制」插件里的智能体介绍）；扩展给这段对话定了身份（例如专家）时用扩展的
+DefaultPersona = Callable[[], Awaitable[str]]
 
 
 class TurnContextHook:
-    def __init__(self, *, timeout: float = TIMEOUT) -> None:
+    def __init__(self, *, timeout: float = TIMEOUT, default_persona: DefaultPersona | None = None) -> None:
+        self._default_persona = default_persona
         self._providers: tuple[TurnContextProvider, ...] = ()
         self._timeout = timeout
 
@@ -43,22 +46,25 @@ class TurnContextHook:
         self._providers = (*self._providers, provider)
 
     def __bool__(self) -> bool:
-        return bool(self._providers)
+        return bool(self._providers) or self._default_persona is not None
 
     async def collect(self, request: TurnContextRequest) -> TurnContext | None:
         """这一轮的上下文；没登记、有提供者出错或超时时返回 None（这一轮不带）。"""
-        if not self._providers:
+        if not self:
             return None
         try:
             parts = await asyncio.gather(*(asyncio.wait_for(provider(request), self._timeout)
                                            for provider in self._providers))
+            # 身份只能有一个：先登记的扩展说了算，都没定才用平台的
+            persona = next((p.persona for p in parts if p.persona), "")
+            if not persona and self._default_persona is not None:
+                persona = await asyncio.wait_for(self._default_persona(), self._timeout)
         except Exception:
             log.warning("turn context for conversation %s unavailable", request.conversation_id, exc_info=True)
             return None
-        # 身份只能有一个：先登记的扩展说了算
         return TurnContext(standing=_joined([p.standing for p in parts], STANDING_MAX),
                            turn=_joined([p.turn for p in parts], TURN_MAX),
-                           persona=next((p.persona for p in parts if p.persona), ""))
+                           persona=persona)
 
 
 def _joined(texts: list[str], limit: int) -> str:

@@ -282,3 +282,32 @@ test('待办：todo_write 整表写入，落成 todo/write 会话事件；非法
     await env.stop()
   }
 })
+
+test('插件用程序发起的提问：给编号、记进日志、显示中文；回答换回发起方认的选项值；停止时记成取消', async () => {
+  const env = await startQuestionHost([{ tool: 'kw_ask_access', args: {} }, { text: '好' }, { tool: 'kw_ask_access', args: {} }, { text: '好' }])
+  const records = (frames, type) => sessionEvents(frames).filter(e => e.type === `question/${type}`).map(e => e.data)
+  try {
+    const { host } = env
+    await host.call('POST', '/v1/sessions', { sessionId: 'q-program' })
+    await host.call('POST', '/v1/sessions/q-program/messages', { text: '打开文本编辑' })
+    const [pending] = await pendingQuestions(host, 'q-program')
+    assert.match(pending.id, /^ask_/)
+    const [item] = pending.questions
+    assert.equal(item.question, '文本编辑：允许智能体自动操作此应用吗？')
+    assert.deepEqual(item.options.map(o => o.label), ['本会话允许', '拒绝', '始终允许', '始终拒绝'])
+    const answers = [{ id: 'cua-app-access', selected: ['始终允许'] }]
+    assert.equal((await host.call('POST', `/v1/sessions/q-program/questions/${pending.id}`, { answers })).status, 200)
+    const frames = await collectEvents(host, 'q-program', isTurnEnd)
+    assert.deepEqual(records(frames, 'asked').map(d => [d.id, d.questions[0].question]), [[pending.id, item.question]])
+    assert.deepEqual(records(frames, 'settled'), [{ id: pending.id, answers }])
+    assert.match(messagesText(env.gateway.requests.at(-1)), /Always allow/, '发起方拿到的是它自己的选项值')
+
+    await host.call('POST', '/v1/sessions/q-program/messages', { text: '再来' })
+    const [again] = await pendingQuestions(host, 'q-program')
+    await host.call('POST', '/v1/sessions/q-program/cancel')
+    const rest = await collectEvents(host, 'q-program', isTurnEnd, { after: lastCursor(frames) })
+    assert.deepEqual(records(rest, 'settled'), [{ id: again.id, reason: 'cancelled' }])
+  } finally {
+    await env.stop()
+  }
+})

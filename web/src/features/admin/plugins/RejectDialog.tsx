@@ -8,7 +8,7 @@ import { rejectMemberPlugin, type UploadedPlugin } from '../../../api/plugins';
 import { currentWorkspaceId } from '../../../stores/workspace';
 import { Dialog, DialogActions } from '../../../ui/Dialog';
 import { Field } from '../../../ui/Field';
-import { pluginTitle } from '../../plugin-ui/surface';
+import { pluginTitle } from '../../plugins/title';
 import { useAction } from '../useAction';
 import { uploadsKey } from './queries';
 
@@ -36,7 +36,7 @@ export function RejectDialog({
   };
   return (
     <Dialog
-      title={`退回「${pluginTitle(plugin, plugin.ui[0]?.title)}」`}
+      title={`退回「${pluginTitle(plugin)}」`}
       onClose={onClose}
       onSubmit={() => void submit()}
       footer={<DialogActions okText="退回" loading={reject.pending} onCancel={onClose} />}

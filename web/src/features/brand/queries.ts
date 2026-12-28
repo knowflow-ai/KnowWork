@@ -2,17 +2,31 @@
 import { useEffect } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { checkSystemAdmin, DEFAULT_BRAND, getBrand, type Brand } from '../../api/system';
+import { rememberBrand, storedBrand } from './remembered';
 import { applyTheme } from './theme';
 
 export const BRAND_KEY = ['brand'] as const;
+/** 「品牌定制」插件里填的内容（只有系统管理员取得到） */
+export const BRAND_CONFIG_KEY = ['system', 'brand'] as const;
 export const SYSTEM_ADMIN_KEY = ['system', 'check'] as const;
 
 function useBrandQuery() {
-  return useQuery({ queryKey: BRAND_KEY, queryFn: getBrand, staleTime: 5 * 60_000, retry: false });
+  return useQuery({
+    queryKey: BRAND_KEY,
+    queryFn: getBrand,
+    staleTime: 5 * 60_000,
+    retry: false,
+    // 取到之前先用上次的，不闪一下默认品牌
+    placeholderData: storedBrand,
+  });
 }
 
+/** 第一次打开、还没取到时：名称空着，标识先不显示（BrandMark），免得闪一下默认品牌 */
+const PENDING: Brand = { ...DEFAULT_BRAND, name: '' };
+
 export function useBrand(): Brand {
-  return useBrandQuery().data ?? DEFAULT_BRAND;
+  const query = useBrandQuery();
+  return query.data ?? (query.isError ? DEFAULT_BRAND : PENDING);
 }
 
 export function useIsSystemAdmin() {
@@ -23,11 +37,16 @@ export function useIsSystemAdmin() {
 export function useBrandHead(): void {
   const brand = useBrand();
   // 取到品牌才套：取到之前（和取失败时）留着页面打开时套上的上次那种，不先退回黑白
-  const theme = useBrandQuery().data?.theme;
+  const { data, isPlaceholderData } = useBrandQuery();
+  const theme = data?.theme;
+  useEffect(() => {
+    if (data && !isPlaceholderData) rememberBrand(data);
+  }, [data, isPlaceholderData]);
   useEffect(() => {
     if (theme) applyTheme(theme);
   }, [theme]);
   useEffect(() => {
+    if (!brand.name) return;
     document.title = brand.name;
     const icon = document.querySelector<HTMLLinkElement>('link[rel="icon"]');
     if (!icon) return;

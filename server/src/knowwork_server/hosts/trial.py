@@ -33,6 +33,7 @@ class TrialResult:
     ok: bool
     reason: str = ""
     tools: tuple[str, ...] = ()
+    methods: tuple[str, ...] = ()  # 后端给页面用的方法（声明了后端才有）
     # 没通过只因为有组件在等这个宿主上没有的服务（官方网页层的那些，本机宿主才有），代码本身加载成功了
     waiting: bool = False
 
@@ -48,8 +49,9 @@ def _log_lines(logs: str, needle: str) -> str:
     return "；".join(dict.fromkeys(line for line in lines if line))[:MAX_REASON] if lines else ""
 
 
-def judge(inventory: PluginInventory, logs: str, modules: Sequence[str], baseline: frozenset[str]) -> TrialResult:
-    """modules 是插件包配置补丁插入的那几行的模块名（上传时静态读出的组件清单）。"""
+def judge(inventory: PluginInventory, logs: str, modules: Sequence[str], baseline: frozenset[str],
+          service: str = "") -> TrialResult:
+    """service 是声明的后端服务名，没有后端是空。modules 是插件包配置补丁插入的那几行的模块名（上传时静态读出的组件清单）。"""
     wanted = set(modules)
     rows = [entry for entry in inventory.entries if entry.module in wanted]
     tools = tuple(sorted(set(inventory.tools) - baseline))
@@ -68,7 +70,11 @@ def judge(inventory: PluginInventory, logs: str, modules: Sequence[str], baselin
         else:
             problems.append(f"{entry.module} 一直没有就绪（{entry.phase}）")
             waiting = waiting and entry.phase == "pending"
-    return TrialResult(not problems, _clip("；".join(problems)), tools, waiting=bool(problems) and waiting)
+    if not problems and service and inventory.methods is None:
+        problems.append(f"后端没有提供服务 {service}：核对 knowwork.backend 的 service 和代码里的服务名")
+        waiting = False
+    return TrialResult(not problems, _clip("；".join(problems)), tools, inventory.methods or (),
+                       waiting=bool(problems) and waiting)
 
 
 class PluginTrial:
@@ -77,11 +83,11 @@ class PluginTrial:
         self._baseline: frozenset[str] | None = None
         self._lock = asyncio.Lock()
 
-    async def _read(self, label: str, plugins: Sequence[HostPlugin]) -> tuple[PluginInventory, str]:
+    async def _read(self, label: str, plugins: Sequence[HostPlugin], service: str = "") -> tuple[PluginInventory, str]:
         launched = await self._launcher.launch(label, plugins)
         kernel = HostKernel(launched.base_url, launched.token)
         try:
-            inventory = await kernel.plugin_inventory()
+            inventory = await kernel.plugin_inventory(service)
             logs = await launched.logs()
         except Exception as error:
             raise TrialUnavailable("宿主没有回插件清单") from error
@@ -102,13 +108,13 @@ class PluginTrial:
                 self._baseline = frozenset(inventory.tools)
             return self._baseline
 
-    async def run(self, label: str, plugin: HostPlugin, modules: Sequence[str]) -> TrialResult:
+    async def run(self, label: str, plugin: HostPlugin, modules: Sequence[str], service: str = "") -> TrialResult:
         """label 区分同时在试的几个（容器名、临时目录用它），用登记表那一行的编号。"""
         baseline = await self.baseline()
         try:
-            inventory, logs = await self._read(label, (plugin,))
+            inventory, logs = await self._read(label, (plugin,), service)
         except LaunchFailed as error:
             found = _log_lines(error.detail, "Error") or _ANSI.sub("", error.detail.strip().splitlines()[-1]
                                                                  if error.detail.strip() else "")
             return TrialResult(False, _clip("带着这个插件，宿主没有起来" + (f"：{found}" if found else "")))
-        return judge(inventory, logs, modules, baseline)
+        return judge(inventory, logs, modules, baseline, service)

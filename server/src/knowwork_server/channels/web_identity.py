@@ -182,7 +182,7 @@ class EmbedPeople:
                     and self._access.check(user.id, channel.workspace_id, "workspace", "use")):
                 return user.id
         if not auto_create:
-            raise Rejected("还没有对上 KnowWork 的账号，请联系管理员开通")
+            raise Rejected("还没有对上平台的账号，请联系管理员开通")
         user = await self._people.create_external_account(claims.name or f"外部用户 {claims.subject[:12]}")
         await self._access.join_workspace(user.id, channel.workspace_id)
         return user.id

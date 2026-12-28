@@ -28,7 +28,7 @@ _RULES: tuple[tuple[str, tuple[str, ...]], ...] = (
 INTERNAL_ACTIONS = frozenset({
     "live.create", "events.create", "turns.create",          # 桌面端同步本机会话
     "token.create", "authorize.create",                       # OAuth 取令牌、授权
-    "rpc.create", "ui.create", "plugin_tools.create",         # 插件界面与宿主之间的调用
+    "rpc.create", "ui.create", "plugin_tools.create", "plugin.page_call",  # 插件页面调后端（前三个是以前的动作名，留给旧记录归类）
     "get.create", "query.create",                             # 插件数据的读取（走 POST）
     "open.create", "warm.create",                             # 编辑器、对话的打开与预热
     "completions.create",                                     # 检索服务经业务服务调模型

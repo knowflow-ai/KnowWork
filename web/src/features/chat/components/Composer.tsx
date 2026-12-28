@@ -10,8 +10,7 @@
  * / 开头却不是认得的命令或技能的，不当提问发出去。
  * 底部一行在「+」和 @ 后面是回答方式（智能体 / 快速问答，见 AnswerModeSelect；2026-12-12 设计稿从框外左上角挪进来，
  * 照 ChatGPT 输入框里的工具位，原来浮在框外像一块游离的标签）。框外左上角只剩扩展的提示（问数范围、额度）。
- * 左下角的「+」添加文件，这段对话有带右侧界面的插件时
- * 「+」是个菜单（照 ChatGPT 输入框的工具菜单）：添加文件，下面列出插件的界面，点了打开。快速问答只查知识库（检索与阅读），
+ * 左下角的「+」只管添加文件，插件在 @ 里（界面规范第 11 条）。快速问答只查知识库（检索与阅读），
  * 不能加文件、@ 菜单不列技能，@ 过的技能先不显示也不发，切回智能体还在。
  * 附件一加进来就传上去、开始解析（useDraftAttachments），打字的工夫多半就好了；点发送时还没好的先等着（卡片上显示
  * 上传中、解析中），好了自动发出去，这一轮模型就拿得到解析出的全文。等不及解析可以点「直接发送」。
@@ -27,8 +26,11 @@ import {
   type ReactNode,
 } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { ArrowUp, AtSign, PlusComposer, StopSm } from '@openai/apps-sdk-ui/components/Icon';
+import { ArrowUp, AtSign, Play, PlusComposer, StopSm } from '@openai/apps-sdk-ui/components/Icon';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
+import { QuotePreview } from '@deepseek-ai/dsh-client-ui-primitives/src/client/QuotePreview.tsx';
+import { withQuotes } from '../quotes';
+import { usePromptRecall } from '../hooks/usePromptRecall';
 import { validateMessage, type AnswerMode, type SendMode } from '../../../api/conversations';
 import { useComposerInbox } from '../editRequest';
 import { useQuery } from '@tanstack/react-query';
@@ -62,8 +64,7 @@ import {
   type MentionScope,
 } from '../mentions/useMentionMenu';
 import { AnswerModeSelect, type PresetChoice } from './AnswerModeSelect';
-import type { PluginWithUi } from '../../../api/pluginUis';
-import type { PluginTarget } from '../hooks/paneTargets';
+import type { ConversationPlugin } from '../../../api/pluginPages';
 import { ModelSelect } from './ModelSelect';
 import { AttachmentChips } from './AttachmentChips';
 import { isEditableFormat } from '../../preview/previewKind';
@@ -80,6 +81,8 @@ interface Props {
   readonly queued?: number;
   /** 输入框空着按 Ctrl/⌘ + 回车：把排着的全部插话发送（不给就不支持） */
   readonly onSteerQueue?: () => void;
+  /** 停止以后还有排着的消息、输入框空着：发送按钮照官方变成「继续发送队列」，从第一条接着发（不给就不支持） */
+  readonly onResumeQueue?: () => Promise<void>;
   readonly onSend: (
     text: string,
     mode: SendMode,
@@ -108,7 +111,7 @@ interface Props {
   readonly limits?: InputLimits;
   /** 回答方式下拉里的会话预设（例如创造模式）：新对话页能选，已有的预设对话固定显示（见 AnswerModeSelect） */
   readonly preset?: PresetChoice;
-  /** 「+」里的插件界面（带 open 才列）：有右侧标签类的界面时「+」变成菜单，列出它们，点了打开 */
+  /** @ 里列的上传的插件 */
   readonly plugins?: PluginMenu;
   /** 输入框正下方、那行小字之上的一排（例如新对话页的「在哪执行」） */
   readonly below?: ReactNode;
@@ -127,6 +130,8 @@ interface Props {
   readonly onOpenDraft?: (attachmentId: string, draft: ComposerDraft) => void;
   /** 接着用的草稿（新对话页点了输入框里的附件、建好对话进会话页时带过来）：打的字与附件；@ 照旧经 initialMentions */
   readonly initialDraft?: ComposerDraft;
+  /** 这段对话里发过的话（按先后）：输入框空着按 ↑ 找回 */
+  readonly prompts?: readonly string[];
   /** 新对话页备着的空白对话（还没有 conversationId）：别处交来的话（文件面板的「添加到对话」）按它认领 */
   readonly draftConversation?: string;
 }
@@ -139,15 +144,12 @@ export interface ComposerDraft {
 }
 
 /**
- * 输入框 @ 里列的插件（「+」只管添加文件，界面规范第 11 条）。对话页给这段对话的（plugin-ui/surface.ts 的 PluginSurface）；
- * 新对话页给自己能在云端用的（plugins/newChatMenu.ts）。没界面的 @ 了这一问优先用它的工具；有界面的同时打开界面，
- * 新对话页选了先建对话，所以打开时把输入框此刻的草稿（含刚 @ 的插件）一起交出去，带进新建的对话
+ * 输入框 @ 里列的插件（「+」只管添加文件，界面规范第 11 条）：@ 了这一问优先用它的工具。对话页给这段对话的
+ * （plugins/conversationPlugins.ts），有右侧标签的同时在右边打开；新对话页给自己能用的（plugins/newChatMenu.ts），还没有对话，不打开
  */
 export interface PluginMenu {
-  readonly plugins: readonly PluginWithUi[];
-  /** @ 里列的（含没界面的插件）；不给就列 plugins */
-  readonly mentionable?: readonly PluginWithUi[];
-  readonly open?: (target: PluginTarget, draft: ComposerDraft) => void;
+  readonly plugins: readonly ConversationPlugin[];
+  readonly paneOpener?: (id: string) => (() => void) | undefined;
 }
 
 /**
@@ -166,6 +168,7 @@ export interface InputLimits {
 
 const NO_SCOPE: MentionScope = {};
 const NO_SKILLS: readonly MentionSkill[] = [];
+const NO_PROMPTS: readonly string[] = [];
 const noBlock = () => undefined;
 export const DEFAULT_FOOTNOTE = '回答可能有误，重要结论请点开出处核对';
 const NO_FILES_IN_QUICK = '快速问答不能带附件，去掉附件或切换到智能体再发';
@@ -244,6 +247,7 @@ export function Composer({
   running,
   queued,
   onSteerQueue,
+  onResumeQueue,
   onSend,
   onStop,
   initialMentions = [],
@@ -266,6 +270,7 @@ export function Composer({
   onOpenDraft,
   initialDraft,
   draftConversation,
+  prompts = NO_PROMPTS,
 }: Props) {
   const canMention = limits?.mentions === undefined;
   const [value, setValue] = useState(initialDraft?.text ?? '');
@@ -273,6 +278,8 @@ export function Composer({
   const commandClaim = useCommandClaim();
   const [caret, setCaret] = useState(0);
   const [mentions, setMentions] = useState<readonly Mention[]>(initialMentions);
+  // 引用的回答（QuoteSelection 交来的）：发送时拼成消息开头的引用块
+  const [quotes, setQuotes] = useState<readonly string[]>([]);
   // Esc 关掉菜单后，同一个 @ 不再弹出，直到打下一个
   const [dismissed, setDismissed] = useState<number | null>(null);
   const [sending, setSending] = useState(false);
@@ -296,6 +303,7 @@ export function Composer({
   const skipWaiting = useRef<AbortController | null>(null);
   const [skipped, setSkipped] = useState(false);
   const [stopping, setStopping] = useState(false);
+  const [resuming, setResuming] = useState(false);
   const [dragging, setDragging] = useState(false);
   const draft = useDraftAttachments(initialDraft?.attachments);
   // 能编辑的附件传完就点得开、直接进编辑器；还有在传的先不给点（新对话页要带着附件跳进会话页，传到一半的会丢）
@@ -337,7 +345,7 @@ export function Composer({
   const slashing = commands !== undefined || slashSkills.length > 0 ? slashTrigger(value, caret) : null;
   const [slashClosed, setSlashClosed] = useState<string | null>(null);
   const slash = slashing && slashClosed !== value.slice(0, caret) ? slashing : null;
-  // 管理员设为「可选」、自己还没打开的预置插件：/ 菜单底下提示去哪儿开（嵌入页的访客没有个人设置，不提示）
+  // 管理员上架了、自己没装的预置插件：/ 菜单底下提示去哪儿装（嵌入页的访客没有个人设置，不提示）
   const { inspect: ownAccount, plugins: pluginsAllowed } = useEmbedMode();
   const myPlugins = useQuery({
     queryKey: myBuiltinKey(currentWorkspaceId()),
@@ -345,7 +353,7 @@ export function Composer({
     enabled: slash !== null && ownAccount,
     staleTime: 30_000,
   });
-  const unopened = (myPlugins.data ?? []).filter((p) => !p.enabled && !p.locked).map((p) => p.name);
+  const unopened = (myPlugins.data ?? []).filter((p) => !p.enabled).map((p) => p.name);
   const placeCaret = (position: number) => {
     setCaret(position);
     requestAnimationFrame(() => {
@@ -353,15 +361,15 @@ export function Composer({
       input.current?.setSelectionRange(position, position);
     });
   };
-  // 能 @ 的插件：预置的（@ 候选接口给，不靠插件界面运行时）加上传的；嵌入页的访客不列
-  const uploaded = plugins?.mentionable ?? plugins?.plugins;
+  // 能 @ 的插件：预置的（@ 候选接口给）加上传的；嵌入页的访客不列
+  const uploaded = plugins?.plugins;
   const mentionable = useMemo(
     () => [...(pluginsAllowed ? offered.plugins : []), ...(uploaded ?? [])],
     [pluginsAllowed, offered.plugins, uploaded],
   );
   const menu = useMentionMenu(
     trigger,
-    (mention, open) => {
+    (mention) => {
       if (!trigger) return;
       const picked = mentions.some((m) => mentionKey(m) === mentionKey(mention))
         ? mentions
@@ -370,8 +378,7 @@ export function Composer({
       setMentions(picked);
       setValue(text);
       placeCaret(trigger.start);
-      // 有界面的插件：同时在右边打开（新对话页先建对话，草稿连同刚 @ 的插件一起带过去）
-      if (open && plugins?.open) plugins.open(open, { text, attachments: draft.items, mentions: picked });
+      if (mention.type === 'plugin') plugins?.paneOpener?.(mention.id)?.();
     },
     () => setDismissed(found?.start ?? null),
     !quick,
@@ -541,7 +548,8 @@ export function Composer({
       return;
     }
     if (withMentions === undefined && (await slashLine(mode, text))) return;
-    const problem = validateMessage(text);
+    const message = withQuotes(quotes, text);
+    const problem = validateMessage(text) ?? validateMessage(message);
     if (problem) {
       toast.warning(problem);
       return;
@@ -561,11 +569,13 @@ export function Composer({
       setValue('');
       setCaret(0);
       draft.clear();
+      setQuotes([]);
       try {
-        await onSend(text, mode, sendable(ready), withMentions ?? scoped);
+        await onSend(message, mode, sendable(ready), withMentions ?? scoped);
       } catch (error) {
         setValue((current) => current || text);
         draft.restore(items);
+        setQuotes((current) => [...quotes, ...current]);
         throw error;
       }
       if (ready.some((item) => item.state === 'failed')) toast.warning(UNPARSED);
@@ -585,12 +595,19 @@ export function Composer({
   useEffect(() => {
     if (request === null || inbox === undefined || request.conversationId !== inbox) return;
     take(request.id);
+    if (request.quote) {
+      // 引用是外面交来的一件事，来一次加一条，不是由别的状态算出来的
+      // eslint-disable-next-line react-hooks/set-state-in-effect
+      setQuotes((current) => [...current, request.text]);
+      input.current?.focus();
+      return;
+    }
     if (request.caret) {
       insertAtCaret(request.text);
       return;
     }
     const current = input.current?.value ?? value;
-    if (request.send && !current.trim() && !sending && !disabled) {
+    if (request.send && !current.trim() && quotes.length === 0 && !sending && !disabled) {
       void submit('followup', request.text);
       return;
     }
@@ -619,12 +636,45 @@ export function Composer({
     }
   };
 
+  // 停止以后排着的消息留着（官方 InputBar 的 primaryResumesQueue）：输入框里什么都没有时，发送按钮就是接着发
+  const resumes =
+    onResumeQueue !== undefined &&
+    !running &&
+    (queued ?? 0) > 0 &&
+    !value.trim() &&
+    !commandClaim.claim &&
+    quotes.length === 0 &&
+    draft.items.length === 0;
+  const resume = async () => {
+    if (!onResumeQueue) return;
+    setResuming(true);
+    try {
+      await onResumeQueue();
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : official('queue.resumeFailed'));
+    } finally {
+      setResuming(false);
+    }
+  };
+  const sendLabel = running ? official('input.send.queue') : resumes ? official('queue.resume') : '发送';
+
+  const recall = usePromptRecall(prompts, {
+    value,
+    put: (text) => {
+      setValue(text);
+      placeCaret(text.length);
+    },
+  });
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (slashMenu.onKey(event) || menu.onKey(event)) {
       event.preventDefault();
       return;
     }
     if (commandClaim.onKey(event, slashMenu.commands, setValue, placeCaret)) return;
+    if (!commandClaim.claim && recall(event)) {
+      event.preventDefault();
+      return;
+    }
     const mode = modeForKey({ ...event, isComposing: event.nativeEvent.isComposing }, running);
     if (!mode) return;
     event.preventDefault();
@@ -704,6 +754,20 @@ export function Composer({
                     不等了，直接发送
                   </Button>
                 ) : null}
+              </div>
+            ) : null}
+            {quotes.length > 0 ? (
+              <div className="kw-composer-quotes" aria-label="引用的回答" role="group">
+                {quotes.map((text, index) => (
+                  <QuotePreview
+                    key={index}
+                    text={text}
+                    removal={{
+                      label: '去掉这条引用',
+                      onRemove: () => setQuotes((current) => current.filter((_, i) => i !== index)),
+                    }}
+                  />
+                ))}
               </div>
             ) : null}
             <MentionChips
@@ -836,16 +900,18 @@ export function Composer({
                   </Button>
                 </Tooltip>
               ) : null}
-              <Tooltip content={blocked ?? (running ? official('input.send.queue') : '发送')} compact>
+              <Tooltip content={blocked ?? sendLabel} compact>
                 <Button
                   color="primary"
                   uniform
-                  aria-label={running ? official('input.send.queue') : '发送'}
-                  loading={sending}
-                  disabled={(!value.trim() && !commandClaim.claim) || disabled || blocked !== null}
-                  onClick={() => void submit('followup')}
+                  aria-label={sendLabel}
+                  loading={sending || resuming}
+                  disabled={
+                    (!value.trim() && !commandClaim.claim && !resumes) || disabled || blocked !== null
+                  }
+                  onClick={() => void (resumes ? resume() : submit('followup'))}
                 >
-                  <ArrowUp />
+                  {resumes ? <Play /> : <ArrowUp />}
                 </Button>
               </Tooltip>
             </div>

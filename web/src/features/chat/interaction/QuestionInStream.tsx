@@ -1,6 +1,6 @@
 /**
  * 对话里一次提问留下的样子（卡片本身在输入框的位置，ComposerSeat）：
- * - 答完了：官方答卷气泡 QuestionReplyBubble（@deepseek-ai/dsh-client-ui-user-questions 0.2.3-alpha.4），右对齐、逐题写
+ * - 答完了：官方答卷气泡 QuestionReplyBubble（@deepseek-ai/dsh-client-ui-user-questions 0.4.0-rc.1），右对齐、逐题写
  *   题型、问题与回答，跳过的写「已跳过」，带时间与复制；
  * - 还在等：一行「等待你回答」；卡片被收起了，这一行上能重新打开（官方是从工具调用行重新打开）；
  * - 结束了没答上（超时、取消、运行时重启、本页提交时已结束）：一行说明，回答请在输入框里直接说。

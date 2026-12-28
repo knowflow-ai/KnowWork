@@ -65,6 +65,7 @@ export function mergeByTime(lists) {
  * @typedef {object} SessionPolicy
  * @property {string[]} [deny] 本会话不可见的全局工具名
  * @property {string[]} [denyCommands] 本会话没有的 / 命令（官方命令的稳定编号 definitionId，commands.mjs 按它挡）
+ * @property {string[]} [allowPlugins] 本会话放行的上传插件（包名）；只有桌面端本机宿主用（它装着各空间插件的并集），不带就是不限
  * @property {{ requiredTool?: string, maxNudges?: number }} [gate] 技能门：本轮结束前必须成功调用的工具，
  *   以及补救次数上限（也用于技能的完成判据）
  */

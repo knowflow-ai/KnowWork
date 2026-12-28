@@ -12,9 +12,7 @@ afterEach(() => window.localStorage.clear());
 
 const content: PaneContent = {
   fileBody: (path) => <section aria-label={path}>正文：{path}</section>,
-  pluginBody: () => null,
   viewBody: () => null,
-  pluginTitle: () => undefined,
 };
 
 /** 工作文件夹 /w：根下一个文件夹 out、一个文件 notes.md；out 里一个 report.docx */

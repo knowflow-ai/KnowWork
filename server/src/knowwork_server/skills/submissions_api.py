@@ -9,7 +9,6 @@ API Key 需要范围 skills:read（读）或 skills:write（写）。
 
 from collections.abc import Awaitable, Callable
 from typing import Annotated
-from urllib.parse import quote
 
 from fastapi import APIRouter, Depends, Response
 from pydantic import BaseModel, ConfigDict, Field
@@ -17,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ..access.deps import require_permission
 from ..access.service import AccessService
 from ..auth.principal import Principal
-from .api import IdPath, actor_of, call_service
+from .api import IdPath, actor_of, call_service, zip_response
 from .kinds import SkillKinds
 from .submissions import MAX_NOTE, SubmissionService
 from .views import SubmissionView
@@ -33,6 +32,7 @@ class ApproveBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     publish: bool = False
+    default_install: bool | None = None
 
 
 class RejectBody(BaseModel):
@@ -86,17 +86,17 @@ def build_submissions_router(submissions: SubmissionService, access: AccessServi
     @router.get(f"{base}/archive")
     async def archive(workspace_id: IdPath, submission_id: IdPath, who: Who):
         """下载提交的技能包"""
-        name, body = await call_service(submissions.archive(actor_of(who, workspace_id, write=False),
-                                                            submission_id))
-        disposition = f"attachment; filename*=UTF-8''{quote(name)}"
-        return Response(content=body, media_type="application/zip", headers={"content-disposition": disposition})
+        return zip_response(*await call_service(submissions.archive(actor_of(who, workspace_id, write=False),
+                                                                    submission_id)))
 
     @router.post(f"{base}/approve")
     async def approve(workspace_id: IdPath, submission_id: IdPath, who: Who, body: ApproveBody | None = None):
         """通过提交
-        第一次通过在空间里新建技能，以后是它的新版本；不直接发布时进草稿。"""
+        第一次通过在空间里新建技能，以后是它的新版本；不直接发布时进草稿。default_install 是要不要替成员装好，
+        不给就保持原来的（第一次进空间的不默认安装）。"""
         actor = actor_of(who, workspace_id, write=True)
-        view = await call_service(submissions.approve(actor, submission_id, publish=bool(body and body.publish)))
+        view = await call_service(submissions.approve(actor, submission_id, publish=bool(body and body.publish),
+                                                         default_install=body.default_install if body else None))
         return view.to_json()
 
     @router.post(f"{base}/reject")

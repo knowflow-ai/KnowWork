@@ -68,7 +68,7 @@ def build_skills(master_key: str, sessionmaker: async_sessionmaker, access: Acce
     kinds = SkillKinds()
     service = SkillService(sessionmaker, access, blobs, basic_tools=basic_tools, env_box=env_box, kinds=kinds)
     bundled_skills = BundledSkills(bundled)
-    available = SkillAvailability(catalog, bundled_skills)
+    available = SkillAvailability(sessionmaker, access, catalog, bundled_skills)
     runs = SkillRunStore(sessionmaker)
     submissions = SubmissionService(sessionmaker, access, blobs, limits=service.limits)
     return Skills(

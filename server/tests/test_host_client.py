@@ -344,15 +344,18 @@ async def test_queue_is_listed_and_updated_with_encoded_ids():
         seen.append((request.method, request.url.raw_path.decode(), request.content.decode() or None))
         if request.method == "GET":
             return httpx.Response(200, json=[{"id": "m1", "text": "第二句"}])
-        return httpx.Response(200, json={"accepted": True})
+        return httpx.Response(200, json={"accepted": True, "settled": True, "status": "idle"})
 
     client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
     kernel = HostKernel("http://h", "t" * 32, client=client)
     assert [(q.id, q.text) for q in await kernel.list_queue("s1")] == [("m1", "第二句")]
     await kernel.update_queue("s1", "a/b", "edit", "改")
     await kernel.update_queue("s1", "m1", "remove")
+    await kernel.resume_queue("s1")
+    await kernel.cancel("s1", keep_queue=True)
     assert seen[1][:2] == ("POST", "/v1/sessions/s1/queue/a%2Fb")
-    assert [json.loads(body) for _, _, body in seen[1:]] == [{"kind": "edit", "text": "改"}, {"kind": "remove"}]
+    assert [json.loads(body) for _, _, body in seen[1:]] == [{"kind": "edit", "text": "改"}, {"kind": "remove"}, {}, {"keepQueue": True}]
+    assert [path for _, path, _ in seen[3:]] == ["/v1/sessions/s1/queue", "/v1/sessions/s1/cancel"]
     await kernel.aclose()
 
 
@@ -462,13 +465,14 @@ async def test_bundled_skills_are_read_from_the_host():
     def handler(request: httpx.Request) -> httpx.Response:
         assert (request.method, request.url.path) == ("GET", "/v1/skills/bundled")
         return httpx.Response(200, json={"skills": [
-            {"name": "office-docx", "description": "处理 Word 文档", "userInvocable": True},
+            {"name": "office-docx", "description": "处理 Word 文档", "userInvocable": True, "content": "# Word"},
             {"name": "office-xlsx", "description": "处理表格", "userInvocable": False}]})
 
     client = httpx.AsyncClient(base_url="http://h", transport=httpx.MockTransport(handler))
     kernel = HostKernel("http://h", "t", client=client)
     found = await kernel.bundled_skills()
-    assert [(s.name, s.user_invocable) for s in found] == [("office-docx", True), ("office-xlsx", False)]
+    assert [(s.name, s.user_invocable, s.content) for s in found] == [
+        ("office-docx", True, "# Word"), ("office-xlsx", False, "")]
     await kernel.aclose()
 
 

@@ -95,15 +95,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends openssh-server 
  && mkdir -p /run/sshd /opt/dsh-ssh
 WORKDIR /opt/dsh-ssh
 # 装哪些、什么版本见 dsh/package.json 与它的锁文件（以宿主的锁为起点生成，和宿主同一套依赖版本；宿主测试
-# sandbox-packages.test.mjs 核对）。会话沙箱的守护进程 dsh-environment 也在这里。
-# dsh-tools：创造模式里智能体在沙箱里自查写好的插件包（加载插件、真调一次工具），用的是真的官方工具定义（用替身查不出
-# 参数写法的错，装进宿主才激活失败）。它的依赖 dsh-ssh 已经带着，只多它本身约 600KB。
-# sucrase：自查编译插件界面（ui/*.jsx），和页面上插件界面运行时同一个编译器、同一版（web/package.json），编不过的这里就报出来
+# sandbox-packages.test.mjs 核对）。会话沙箱的守护进程 dsh-exec-host 也在这里
+# （/opt/dsh-environment 是业务服务起守护进程用的固定路径，不随官方包改名）。
 COPY deploy/docker/sandbox/dsh/package.json deploy/docker/sandbox/dsh/package-lock.json ./
 RUN npm ci --omit=dev --no-audit --no-fund --registry="${NPM_REGISTRY}" \
  && npm cache clean --force \
  && mkdir -p /opt/dsh-environment \
- && ln -s /opt/dsh-ssh/node_modules/@deepseek-ai/dsh-environment/lib/daemon.js /opt/dsh-environment/daemon.js
+ && ln -s /opt/dsh-ssh/node_modules/@deepseek-ai/dsh-exec-host/lib/daemon.js /opt/dsh-environment/daemon.js
 COPY deploy/docker/sandbox-ssh/sshd_config /etc/ssh/sshd_config_kw
 
 # Office 辅助脚本（照搬 KnowFlow 的 docker/sandbox/office）：soffice 封装、公式重算、修订、批注、校验、缩略图等

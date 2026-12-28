@@ -2,6 +2,7 @@
 
 import asyncio
 import hashlib
+import json
 import logging
 
 import httpx
@@ -482,3 +483,25 @@ async def test_plugin_records_are_restored_to_the_original_types(sessionmaker, c
     assert [r.kind for r in rows] == ["session/event", "skill/loaded", "session/event"]
     assert rows[1].data == loaded and rows[1].host_cursor == 2
     assert rows[2].data == {"type": "content-safety/blocked", "seq": 3, "time": 1, "data": blocked}
+
+
+async def test_projection_state_survives_a_service_restart(sessionmaker, conversation_id):
+    """提问开着时业务服务重启（升级时宿主与业务服务一起重启）：之后读到的「已中止」仍要认得出是哪道题，把卡片关掉。"""
+    question = {"questions": [{"id": "fmt", "question": "用表格还是段落？", "options": [{"label": "表格"}, {"label": "段落"}]}]}
+    before = FakeKernel([[session_event(1, "turn/start", {"turn": 1}),
+                          session_event(2, "tool/call", {"turn": 1, "step": 1, "callId": "ask-1", "name": "ask_user_question",
+                                                         "arguments": json.dumps(question)}), HOLD]])
+    async with Harness(before, sessionmaker) as h:
+        h.pump.ensure(conversation_id, "default")
+        await wait_until(lambda: h.pump.produced_upto(conversation_id) == 2)
+        await h.rows(conversation_id)
+    aborted = {"turn": 1, "step": 1, "error": {"code": "ASK_ABORTED", "name": "UserQuestionError"},
+               "message": {"toolCallId": "ask-1", "isError": True, "content": [{"type": "text", "text": "aborted"}]}}
+    after = FakeKernel([[session_event(3, "tool/result", aborted),
+                         session_event(4, "turn/end", {"turn": 1, "reason": {"kind": "aborted"}}), HOLD]])
+    async with Harness(after, sessionmaker) as h:
+        h.pump.ensure(conversation_id, "default")
+        await wait_until(lambda: h.pump.produced_upto(conversation_id) == 4)
+        rows = await h.rows(conversation_id)
+    closed = [u for u in rows[2].ui if u["kind"] == "input_request"]
+    assert [(u["type"], u["item_id"], u["data"]) for u in closed] == [("item.failed", "ask-1", {"reason": "cancelled"})]

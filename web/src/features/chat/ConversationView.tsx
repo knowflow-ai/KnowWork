@@ -2,8 +2,7 @@
  * 一个会话的视图：消息列表、运行详情与底部输入框。对话页（ChatPage）和嵌在别的页面里的会话（EmbeddedChat）共用；
  * 给了 answerMode 就按它发消息、不显示回答方式下拉。
  */
-import type { PluginTarget } from './hooks/paneTargets';
-import { rememberPluginConversation } from '../plugins/recent';
+import { ConversationPluginsContext, useConversationPlugins } from '../plugins/conversationPlugins';
 import type { ChatPresetItem } from '../../slots/registry';
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
@@ -27,24 +26,27 @@ import { InteractionProvider } from './interaction/context';
 import { ComposerSeat } from './interaction/ComposerSeat';
 import { QueueBar } from './composer-stack/QueueBar';
 import { TodoBar } from './composer-stack/TodoBar';
+import { WorkBar } from './composer-stack/WorkBar';
 import { Composer, type ComposerDraft } from './components/Composer';
 import { ReadOnlyBar } from './components/ReadOnlyBar';
 import { FileLinks } from './components/Markdown';
+import { TurnRail } from './turns/TurnRail';
+import { useComposerInbox } from './editRequest';
 import { JumpToLatest } from './components/JumpToLatest';
 import { MessageList } from './components/MessageList';
 import {
   selectEndedTurn,
   selectFileNames,
   selectLastUserMessage,
+  promptsOf,
   selectCurrentTodos,
   selectQueueSending,
   selectRunState,
 } from './events/selectors';
 import { useConversation, type FirstMessage, type TurnExtras } from './hooks/useConversation';
 import { useDiscardedBack, useQueueActionsByUser } from './hooks/useDiscardedBack';
-import { useFileLinks, type PaneViews } from './hooks/useFileLinks';
-import { PluginSurfaceContext, usePluginSurface } from '../plugin-ui/surface';
-import { pluginPaneView } from '../plugin-ui/paneView';
+import { useFileLinks } from './hooks/useFileLinks';
+import { useToolDoneNotice } from '../plugin-pages/toolDone';
 import { useFollowLatest } from './hooks/useFollowLatest';
 import { useDraftsEditable } from './hooks/useDraftsEditable';
 import { PlaceLabel } from './components/PlaceSelect';
@@ -53,7 +55,11 @@ import { resolveMentions } from './mentions/resolve';
 import { SERVER_SOURCE, type ConversationSource } from './sources';
 import { useGoalOwned } from './goalOwner';
 import { useGoalArmed } from './useGoalArmed';
+import { useLiveWork } from './useLiveWork';
+import { workTitleOf } from './events/work';
+import type { WorkView } from './events/types';
 import { turnEnded } from './turnEnds';
+import { useTimeline } from './turns/useTimeline';
 import { slotItems } from '../../slots/registry';
 
 // 运行详情（运行调试视图）不常用，点开时才加载
@@ -98,8 +104,8 @@ interface Props {
   readonly initialDraft?: ComposerDraft;
   /** 进来就在编辑器里打开的附件（输入框里还没发出去的，暂存时给的 id） */
   readonly openOnArrival?: string;
-  /** 进来就在右边打开的插件界面（插件页的「打开」为它建好对话带过来） */
-  readonly pluginOnArrival?: PluginTarget;
+  /** 进来就在右边打开的插件（插件页的「使用」带过来）：每次带来是新的一份，打开一次 */
+  readonly pluginOnArrival?: { readonly plugin: string };
   /**
    * 嵌在别的页面侧边窄面板里（EmbeddedChat）：消息铺满整宽，右上角的按钮（文件页、展开右侧栏）浮着会压住字，
    * 改成在消息上面单独占一行。聊天页的消息列居中、右边有空，照旧浮着
@@ -132,6 +138,8 @@ function ConnectionNotice({ state, message }: { readonly state: string; readonly
     </div>
   );
 }
+
+const NO_WORK: readonly WorkView[] = [];
 
 export function ConversationView({
   conversationId,
@@ -228,8 +236,17 @@ export function ConversationView({
       }
     })();
   }, [conversationId, queueActions, queuedIds]);
+  const resumeQueue = useMemo(
+    () => (queueActions ? () => queueActions.resume(conversationId) : undefined),
+    [conversationId, queueActions],
+  );
   const goalArmed = useGoalArmed(source.id, conversationId, state.goal, actions.goalArmed, running);
   const goalOwned = useGoalOwned(conversationId);
+  // 正在进行的工作：这里不能操作的对话（在别的电脑上执行）没法核对还在不在，只在这一轮进行中照事件显示
+  const workActions = readOnly === null ? actions.work : undefined;
+  const liveWork = useLiveWork(source.id, conversationId, state.work, workActions);
+  const shownWork = workActions || running ? liveWork : NO_WORK;
+  const workTitle = useCallback((item: WorkView) => workTitleOf(state, item), [state]);
   const wasRunning = useRef(false);
   useEffect(() => {
     if (wasRunning.current && !running) {
@@ -338,36 +355,9 @@ export function ConversationView({
     },
     [answer],
   );
-  // 插件界面（features/plugin-ui）：这段对话能用哪些、调操作交给来源、对话里本插件的工具做完了右侧的界面刷新；
-  // 界面以用户的名义发的话照普通消息发，这里不能继续这段对话时不给
-  const pluginSend = useMemo(
-    () => (blocked === null ? (text: string) => onSend(text, 'followup', [], []) : undefined),
-    [blocked, onSend],
-  );
-  const pluginSurface = usePluginSurface(conversationId, actions, state, pluginSend, here);
-  const paneViews = useMemo<PaneViews>(
-    () => ({
-      view: (target) => pluginPaneView(pluginSurface, target),
-    }),
-    [pluginSurface],
-  );
-  const fileLinks = useFileLinks(conversationId, here ? source.files : undefined, paneViews);
-  // 插件界面在哪打开：回答下方那行的「打开」、输入框「+」里的插件都走这里（宽屏右侧标签，窄屏抽屉）
-  const openPlugin = fileLinks.openPlugin;
-  const surface = useMemo(
-    () =>
-      pluginSurface && openPlugin
-        ? {
-            ...pluginSurface,
-            open: (target: PluginTarget) => {
-              // 记下这个插件最近在这段对话里打开过：插件页的「打开」先回到这里
-              rememberPluginConversation(target.plugin, conversationId);
-              openPlugin(target);
-            },
-          }
-        : pluginSurface,
-    [pluginSurface, openPlugin, conversationId],
-  );
+  useToolDoneNotice(state);
+  const plugins = useConversationPlugins(conversationId, actions, state, here);
+  const fileLinks = useFileLinks(conversationId, here ? source.files : undefined, true);
   // 输入框里还没发出去的附件：这里开着在线编辑才点得开，点了建副本、在编辑器里打开，不用先发一句话
   const draftsEditable = useDraftsEditable(here ? source.files : undefined);
   const openAttachment = fileLinks.opener?.openAttachment;
@@ -385,17 +375,22 @@ export function ConversationView({
     arrivalOpened.current = true;
     openAttachment({ attachmentId: openOnArrival });
   }, [openOnArrival, openAttachment]);
-  // 插件页「打开」建好对话带过来的：插件界面清单到了、这个插件在里面就打开，只打开一次
-  const pluginOpened = useRef(false);
+  // 插件页「使用」带过来的：它在这段对话里、页面也加载好了就打开，带来一次打开一次
+  const pluginOpened = useRef<{ readonly plugin: string }>(undefined);
   useEffect(() => {
-    if (!pluginOnArrival || pluginOpened.current || !surface?.open) return;
-    if (!surface.plugins.some((plugin) => plugin.id === pluginOnArrival.plugin)) return;
-    pluginOpened.current = true;
-    surface.open(pluginOnArrival);
-  }, [pluginOnArrival, surface]);
+    if (!pluginOnArrival || pluginOpened.current === pluginOnArrival) return;
+    const open = plugins?.paneOpener(pluginOnArrival.plugin);
+    if (open === undefined) return;
+    pluginOpened.current = pluginOnArrival;
+    open();
+  }, [pluginOnArrival, plugins]);
 
   const empty = connection === 'connected' && !running && selectLastUserMessage(state) === undefined;
-  const ask = (text: string) => void onSend(text, 'followup', [], []);
+  const ask = useCallback((text: string) => void onSend(text, 'followup', [], []), [onSend]);
+  const quote = useComposerInbox((inbox) => inbox.quote);
+  const onQuote = useCallback((text: string) => quote(conversationId, text), [quote, conversationId]);
+  const timeline = useTimeline(state);
+  const prompts = useMemo(() => promptsOf(timeline.map(({ entry }) => entry)), [timeline]);
   const opening = empty && intro !== undefined;
   // 有开场时开场和输入框一起居中（kw-chat-intro）；问过以后照常消息在上、输入框贴底，输入框在树里的位置不变、不会重新挂载
   // 外面一层左右两栏：能编辑的文件打开时编辑区并排在右边、只开文件面板时右边是一栏目录树（useFileLinks 的 pane）。这层一直在，对话这一栏在树里的位置不变，
@@ -418,10 +413,16 @@ export function ConversationView({
             ))}
           </div>
         </FileLinks>
-        <div className="kw-chat-scroll" ref={scrollRef} onScroll={onMessagesScroll}>
+        <div
+          className="kw-chat-scroll"
+          data-conversation-scroll=""
+          ref={scrollRef}
+          onScroll={onMessagesScroll}
+        >
+          <TurnRail state={state} scrollRef={scrollRef} />
           <ConnectionNotice state={connection} message={connectionMessage} />
           {opening ? intro(ask) : null}
-          <PluginSurfaceContext.Provider value={surface}>
+          <ConversationPluginsContext.Provider value={plugins}>
             <FileLinks opener={fileLinks.opener}>
               <InteractionProvider value={interaction}>
                 <MessageList
@@ -432,11 +433,12 @@ export function ConversationView({
                   onInspect={canInspect ? onInspect : undefined}
                   feedback={feedback}
                   onAsk={ask}
+                  onQuote={blocked === null ? onQuote : undefined}
                   follow={atLatest}
                 />
               </InteractionProvider>
             </FileLinks>
-          </PluginSurfaceContext.Provider>
+          </ConversationPluginsContext.Provider>
         </div>
         {fileLinks.preview}
         {inspecting !== undefined ? (
@@ -462,6 +464,13 @@ export function ConversationView({
             countdown={actions.questionCountdown}
             decide={onDecide}
           >
+            {/* 正在进行的工作：子智能体、后台任务，有在跑的才出现 */}
+            <WorkBar
+              conversationId={conversationId}
+              work={shownWork}
+              titleOf={workTitle}
+              actions={workActions}
+            />
             {/* 输入框上方照官方从上到下：待办 → 目标 → 排队。待办条是这段对话当前的计划（官方 TodoPanel） */}
             <TodoBar todos={currentTodos} />
             {/* 长任务目标的进度（照官方：进行中、已暂停、受阻才显示，做完收起）：按钮执行的是 /goal 命令，能在这里继续这段对话时才给；
@@ -489,6 +498,7 @@ export function ConversationView({
                 running={running}
                 queued={queueActions ? state.queue.length : 0}
                 onSteerQueue={queueActions ? steerQueue : undefined}
+                onResumeQueue={resumeQueue}
                 onSend={onSend}
                 onStop={cancel}
                 initialMentions={initialDraft?.mentions ?? firstMessage?.mentions}
@@ -498,7 +508,7 @@ export function ConversationView({
                 answerMode={answerMode}
                 limits={source.limits}
                 {...(preset ? { preset: { items: [preset], value: preset.key } } : {})}
-                {...(surface ? { plugins: surface } : {})}
+                {...(plugins ? { plugins } : {})}
                 below={
                   server ? undefined : (
                     <div className="kw-place-row">
@@ -517,6 +527,8 @@ export function ConversationView({
                 dropFiles={blocked === null ? dropFiles : undefined}
                 pickFiles={blocked === null ? pickFiles : undefined}
                 commands={commands}
+                // 嵌入页发出前会在开头加上正在看的对象，找回来再发会加两遍，不给
+                prompts={decorate ? undefined : prompts}
                 onAttach={onAttach}
                 chooseModel={chooseModel}
               />

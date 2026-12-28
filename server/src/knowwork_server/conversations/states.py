@@ -1,6 +1,6 @@
 """侧栏会话状态（2026-12-11 起）：每段对话在跑、在等人、有没看过的回答、最近一轮失败了。
 
-照官方会话状态（dsh-client-ui-session-status，0.2.3-alpha.4）的四个字段：running、pendingInteraction、
+照官方会话状态（dsh-client-ui-session-status，0.4.0-rc.1）的四个字段：running、pendingInteraction、
 completionUnread、completionFailed。官方的已读记录存在宿主内存里、重启就丢；这里全从业务服务的库里算，网页、桌面端、
 手机看到的是同一份：
 - 在跑、在等什么：每段对话最近一轮的每轮汇总（run_summary 的 status 与 waiting，waiting 由 summaries.RunSummaries 记）；

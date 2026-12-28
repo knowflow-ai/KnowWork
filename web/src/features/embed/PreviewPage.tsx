@@ -85,7 +85,7 @@ export default function PreviewPage() {
   } else if (!config.data) {
     note = '正在读这个入口的设置…';
   } else if (config.data.access === 'member') {
-    note = `「${config.data.title}」的预览：右下角的按钮就是访客在你们网站上看到的样子。这是认证访问：登录着 KnowWork 的渠道管理员点开会按本人打开、能直接问；没登录的人（例如客户）只能看样子。`;
+    note = `「${config.data.title}」的预览：右下角的按钮就是访客在你们网站上看到的样子。这是认证访问：登录着平台的渠道管理员点开会按本人打开、能直接问；没登录的人（例如客户）只能看样子。`;
   } else {
     note = `「${config.data.title}」的预览：右下角的按钮就是访客在你们网站上看到的样子，点开就能问，也能传附件。`;
   }

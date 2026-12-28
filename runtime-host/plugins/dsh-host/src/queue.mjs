@@ -2,11 +2,12 @@
  * 排队：一轮还在跑时用户发来的「完成后发送」（intake.mjs 的 followup）排在智能体收件箱的「下一轮」（官方 dsh-agent-loop 的
  * inbox.nextTurn），这一轮结束后官方按顺序发。这里按会话列出、修改它们，页面的排队栏（照官方 QueueDock）用。
  *
- * 规则照官方 `dsh-api-session-controller` 0.2.3-alpha.4 的 updateQueue（我们的宿主不挂官方会话控制器——它是官方网页客户端
+ * 规则照官方 `dsh-api-session-controller` 0.4.0-rc.1 的 updateQueue、resumeQueue（我们的宿主不挂官方会话控制器——它是官方网页客户端
  * 那条 Remote 协议——只照它的规则，登记在 official-copies.json）：
  * - 编辑：只收文字、不能全是空白；整条换成新内容、编号不变；
  * - 删除：从收件箱去掉；
  * - 插话：只对「下一轮」里的、而且这一轮还在跑——从收件箱拿出来交给正在跑的这一轮（agent.steer）；
+ * - 接着发：点停止时排着的照官方留着（http-host.mjs 的 cancel），叫醒智能体从头一条开始发；
  * - 找不到（已经发出去、被取消、会话不在）是 queue_item_not_found；不能插话是 steer_unavailable。
  *
  * 和官方不同的两处：
@@ -14,7 +15,8 @@
  *   官方整份替换会把附件与 @ 一起丢掉；列出时也只给原话；
  * - 官方删除时回收这条用官方上传接口带的文件（fileUploads.retirePrompt），我们的附件由业务服务管、不在宿主上，没有这一步；
  *   改为去掉宿主为这条记下的回答方式（state.answerModes，按消息编号）。
- * 会话没开着（被空闲释放、宿主重启）时收件箱是空的：官方此时会先恢复智能体，宿主恢复会话由业务服务决定，这里按找不到报。
+ * 会话没开着（被空闲释放、宿主重启）时这里列不出也改不了：官方此时会先恢复智能体，宿主恢复会话由业务服务决定，这里按
+ * 会话不在报。有排着的消息时不做空闲释放（idle-sessions.mjs），宿主崩了重开的排着的从会话日志里回来（官方收件箱投影）。
  */
 import { HostError } from './intake.mjs'
 import { getSession } from './state.mjs'
@@ -80,5 +82,13 @@ export function createQueue({ agentOf }) {
     return { accepted: true }
   }
 
-  return { listQueue, updateQueue }
+  /** 停止以后接着发排着的（官方 resumeQueue）；没有排着的报找不到，免得页面以为已经接着发了 */
+  function resumeQueue(sessionId) {
+    const agent = agentOf(sessionId)
+    if (!agent.inbox.hasPending) throw new HostError(404, 'queue_item_not_found', '没有排队的消息')
+    agent.wake()
+    return { accepted: true }
+  }
+
+  return { listQueue, updateQueue, resumeQueue }
 }

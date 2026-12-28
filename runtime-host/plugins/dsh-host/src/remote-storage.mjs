@@ -1,5 +1,5 @@
 /**
- * 存到业务服务的官方存储后端（照 dsh-storage 0.2.3-alpha.2 的后端约定 src/backend.ts 与 dsh-storage-json 的注册写法）。
+ * 存到业务服务的官方存储后端（照 dsh-storage 0.4.0-rc.1 的后端约定 src/backend.ts 与 dsh-storage-json 的注册写法）。
  *
  * 为什么：官方定时任务的任务表、多用户适配层的属主账本是官方存储领域里的数据，官方后端只写宿主所在机器的盘。K8s 上宿主换了
  * 机器、每次重启都是空目录（宿主随便挪的前提），这些就没了。共享宿主把这两个领域路由到这里（host-bundle 的 storage-domain
@@ -11,6 +11,8 @@
  *   都失败就按约定报 unknown-state（写到没写到不确定，领域隔离到重开）；
  * - 业务服务那边还没有这个单元、本机有官方 JSON 后端留下的老数据（单机升级上来的）：用官方 JsonStorageBackend 读出来，
  *   整份导进去（业务服务那边已有就不导），本机的改名留底，以后不再读；
+ * - 业务服务存的是旧格式、官方又不认的：有登记的转换（storage-upgrades.mjs）就转好整份换掉再打开，没有才报 version-mismatch。
+ *   放在这里而不是业务服务的数据库迁移：升级时旧宿主可能还在写，迁移转完会被它写回旧版；宿主打开单元时只有它自己在写；
  * - 同一时间只有一个宿主写（K8s 上宿主一个副本、先停后起），并发写的顺序由领域层保证（每个单元一条写入链）。
  */
 
@@ -19,6 +21,7 @@ import { join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
 import { StorageError, UNIT_NAME_RE, storageBackendServiceKey } from '@deepseek-ai/dsh-storage'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
+import { upgradeUnit } from './storage-upgrades.mjs'
 
 export const name = 'knowwork-remote-storage'
 export const inject = ['storage']
@@ -156,6 +159,12 @@ export class RemoteStorageBackend {
       try {
         const unit = await request(this.baseUrl, this.token, 'GET', `/storage/${descriptor.name}`)
         if (unit !== undefined && !accepted(descriptor, unit.version)) {
+          const upgraded = upgradeUnit(descriptor.name, unit, descriptor.version)
+          if (upgraded !== undefined) {
+            await request(this.baseUrl, this.token, 'PUT', `/storage/${descriptor.name}?replaces=${unit.version}`, upgraded)
+            this.log.info('storage unit %s: upgraded from version %d to %d', descriptor.name, unit.version, upgraded.version)
+            return upgraded
+          }
           throw new StorageError('version-mismatch', `业务服务存的单元 ${descriptor.name} 是第 ${unit.version} 版，这个宿主认 ${descriptor.version}`)
         }
         return unit

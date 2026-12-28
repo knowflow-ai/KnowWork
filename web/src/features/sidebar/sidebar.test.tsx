@@ -241,12 +241,16 @@ describe('左栏会话区（官方组件）', () => {
 
     fireEvent.keyDown(window, { key: 'k', code: 'KeyK', metaKey: true });
     // 只按 ⌘K 不算（网页上留给浏览器）：搜索框没拿到焦点
-    expect(document.activeElement?.getAttribute('placeholder')).not.toBe('搜索对话名称');
+    expect(document.activeElement?.getAttribute('placeholder')).not.toBe('搜索对话');
     fireEvent.keyDown(window, { key: '˚', code: 'KeyK', metaKey: true, altKey: true });
-    const search = await screen.findByPlaceholderText('搜索对话名称');
+    const search = await screen.findByPlaceholderText('搜索对话');
     await waitFor(() => expect(search).toHaveFocus());
     await userEvent.type(search, '合同');
-    expect(await screen.findByRole('treeitem', { name: /合同条款对比/ })).toBeInTheDocument();
+    expect(await screen.findByRole('treeitem', { name: /合同\s*条款对比/ })).toBeInTheDocument();
+    // 命中的词标亮；搜完就停，不因为命中并进列表又重新搜
+    expect(document.querySelector('mark')).toHaveTextContent('合同');
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    expect(calls.find('GET', `${CONV}/search`)).toHaveLength(1);
   });
 });
 

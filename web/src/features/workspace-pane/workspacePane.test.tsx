@@ -6,22 +6,21 @@ import { migrateOldTabs } from './migrate';
 import {
   fileAddress,
   openFileIn,
-  openPluginIn,
+  openPluginTabIn,
+  openViewIn,
   pathOfAddress,
-  pluginAddress,
-  pluginOfAddress,
+  tabs,
   viewAddress,
   viewOfAddress,
 } from './pane';
+import { usePluginPages } from '../plugin-pages/store';
 import { PaneContentProvider, WorkspacePane, type PaneContent } from './WorkspacePane';
 
 afterEach(() => window.localStorage.clear());
 
 const content: PaneContent = {
   fileBody: (path) => <section aria-label={path}>正文：{path}</section>,
-  pluginBody: (plugin, ui) => <section aria-label={`${plugin}/${ui}`}>插件界面</section>,
   viewBody: (pane, id) => <section aria-label={`${pane}/${id}`}>扩展视图</section>,
-  pluginTitle: (_plugin, ui) => (ui === 'desk' ? '审查台' : undefined),
 };
 
 function mount(conversationId: string) {
@@ -41,13 +40,8 @@ function mount(conversationId: string) {
 }
 
 describe('右侧工作区（官方停靠面板）', () => {
-  it('标签地址：文件、插件界面、扩展视图各自编码，解得回来，含中文与斜杠', () => {
+  it('标签地址：文件、扩展视图各自编码，解得回来，含中文与斜杠', () => {
     expect(pathOfAddress(fileAddress('wp-0', '/w/报告 1.docx'))).toBe('/w/报告 1.docx');
-    expect(pluginOfAddress(pluginAddress('@kw/desk', 'main', '审查台'))).toEqual({
-      plugin: '@kw/desk',
-      ui: 'main',
-      title: '审查台',
-    });
     expect(viewOfAddress(viewAddress('run', 'r/1', '运行 1'))).toEqual({
       pane: 'run',
       id: 'r/1',
@@ -74,19 +68,32 @@ describe('右侧工作区（官方停靠面板）', () => {
     await waitFor(() => expect(presented.at(-1)).toBe(window.innerWidth - 320));
   });
 
-  it('插件界面的标签标题按现在的名字取；收起后对话页不再让出宽度', async () => {
+  it('扩展的视图也开成标签；收起后对话页不再让出宽度', async () => {
     const presented = mount('wp-2');
-    act(() => openPluginIn('wp-2', '@kw/desk', 'desk'));
+    act(() => openViewIn('wp-2', 'run', 'r1', '审查台'));
     expect(await screen.findByRole('tab', { name: /审查台/ })).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '收起右侧边栏' }));
     await waitFor(() => expect(presented.at(-1)).toBe(0));
+  });
+
+  it('插件停用以后它开着的标签还在：写明打不开的原因，不留一片空白', async () => {
+    const remove = tabs.register({ id: 'kw-made-1', kind: 'kw-made-1', title: () => '备忘' });
+    usePluginPages.setState({ loading: false, panes: [] });
+    mount('wp-gone');
+    act(() => {
+      openPluginTabIn('wp-gone', 'kw-made-1');
+      remove();
+    });
+    expect(await screen.findByText('它所在的插件停用了，或没有对你开放')).toBeInTheDocument();
+    act(() => openFileIn('wp-gone', '/w/a.md'));
+    expect(await screen.findByRole('region', { name: '/w/a.md' })).toBeInTheDocument();
   });
 
   it('旧版右栏存在浏览器里的标签搬过来、旧键删掉；坏数据整份不要', async () => {
     window.localStorage.setItem(
       'kw.file-tabs.v1.wp-3',
       JSON.stringify({
-        items: [{ path: '/w/a.md' }, { plugin: '@kw/desk', ui: 'desk' }],
+        items: [{ path: '/w/a.md' }, { pane: 'run', id: 'r1', title: '审查台' }],
         activeId: '/w/a.md',
         expanded: true,
       }),

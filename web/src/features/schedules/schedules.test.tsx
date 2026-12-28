@@ -4,7 +4,7 @@ import userEvent from '../../test/user';
 import { jsonResponse, renderWithApp, routeFetch } from '../../test/render';
 import { describeRule, formatWhen, zoneOf } from './describe';
 import SchedulesPage from './SchedulesPage';
-import { SchedulesEntry } from './SchedulesEntry';
+import { SidebarMenu } from '../../layout/SidebarMenu';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -134,13 +134,14 @@ describe('定时任务页', () => {
 
   it('侧栏入口：建过任务的人才有', async () => {
     routeFetch({ [`GET ${URL}`]: jsonResponse({ items: [] }) });
-    const empty = renderWithApp(<SchedulesEntry collapsed={false} />);
+    const empty = renderWithApp(<SidebarMenu collapsed={false} />);
+    expect(await screen.findByRole('link', { name: '技能' })).toBeInTheDocument();
     await new Promise((resolve) => setTimeout(resolve, 30));
     expect(screen.queryByRole('link', { name: /定时任务/ })).toBeNull();
     empty.unmount();
     vi.unstubAllGlobals();
     routeFetch({ [`GET ${URL}`]: jsonResponse({ items: [task('t1')] }) });
-    renderWithApp(<SchedulesEntry collapsed={false} />);
+    renderWithApp(<SidebarMenu collapsed={false} />);
     expect(await screen.findByRole('link', { name: /定时任务/ })).toHaveAttribute('href', '/schedules');
   });
 });

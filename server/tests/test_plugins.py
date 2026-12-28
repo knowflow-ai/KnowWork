@@ -1,4 +1,4 @@
-"""插件：管理员给空间定预置插件的档，成员在可选的里面自己开关；编运行配置时算出每个人生效的插件，进开会话的合同。"""
+"""插件：管理员给空间定预置插件的档，成员在上架到市场的里面自己装；编运行配置时算出每个人生效的插件，进开会话的合同。"""
 
 import json
 import uuid
@@ -17,8 +17,10 @@ from knowwork_server.profile.compiler import ProfileFacts, compile_profile
 from knowwork_server.profile.snapshot import ProfileUpload
 
 pytestmark = pytest.mark.anyio
-CATALOG = (CatalogPlugin("goal", "长任务目标", "记目标", commands=(CatalogCommand("goal", "记目标", definition_id="g"),)),
-           CatalogPlugin("plan", "规划模式", "先出计划"))
+# 测管理员怎么改档，从未上架开始；真目录里的默认档见 test_presets_reach_everyone_by_default
+CATALOG = (CatalogPlugin("goal", "长任务目标", "记目标", default_mode="off",
+                         commands=(CatalogCommand("goal", "记目标", definition_id="g"),)),
+           CatalogPlugin("plan", "规划模式", "先出计划", default_mode="off"))
 
 
 @pytest.fixture
@@ -48,14 +50,14 @@ async def test_admin_sets_modes_and_members_switch_optional_ones(env):
     base = f"/api/workspaces/{ws}"
 
     listed = (await http.get(f"{base}/plugins", headers=admin)).json()["plugins"]
-    assert [(p["key"], p["mode"]) for p in listed] == [("goal", "off"), ("plan", "off")], "没设过就是关闭"
+    assert [(p["key"], p["mode"]) for p in listed] == [("goal", "off"), ("plan", "off")], "没设过就是目录里的默认档"
     assert (await http.get(f"{base}/me/plugins", headers=alice)).json() == {"plugins": []}
     assert await service.effective(ws, "alice") == ()
 
     assert (await http.put(f"{base}/plugins/goal", json={"mode": "on"}, headers=admin)).status_code == 200
     assert (await http.put(f"{base}/plugins/plan", json={"mode": "optional"}, headers=admin)).json()["mode"] == "optional"
     mine = (await http.get(f"{base}/me/plugins", headers=alice)).json()["plugins"]
-    assert [(p["key"], p["enabled"], p["locked"]) for p in mine] == [("goal", True, True), ("plan", False, False)]
+    assert [(p["key"], p["enabled"]) for p in mine] == [("goal", True), ("plan", False)], "默认安装的不用装就有"
     assert mine[0]["commands"] == [{"name": "goal", "description": "记目标", "hint": None, "definition_id": "g"}], \
         "插件带的 / 命令一起给（新对话页列命令用）"
 
@@ -63,16 +65,58 @@ async def test_admin_sets_modes_and_members_switch_optional_ones(env):
     assert await service.effective(ws, "alice") == ("goal", "plan")
     assert await service.effective(ws, "bob") == ("goal",), "别人的开关不影响他"
 
-    locked = await http.put(f"{base}/me/plugins/goal", json={"enabled": False}, headers=bob)
-    assert locked.status_code == 422 and "全员启用" in locked.json()["detail"]
+    # 默认安装的自己能卸，只影响他自己；卸过的，管理员重新设一遍默认安装也不会再装回来，自己装得回来
+    assert (await http.put(f"{base}/me/plugins/goal", json={"enabled": False}, headers=bob)).json()["enabled"] is False
+    assert await service.effective(ws, "bob") == ()
+    assert await service.effective(ws, "alice") == ("goal", "plan")
+    for mode in ("optional", "on"):
+        await http.put(f"{base}/plugins/goal", json={"mode": mode}, headers=admin)
+    assert await service.effective(ws, "bob") == ()
+    assert await service.effective(ws, "alice") == ("goal", "plan")
+    await http.put(f"{base}/me/plugins/goal", json={"enabled": True}, headers=bob)
+    assert await service.effective(ws, "bob") == ("goal",)
 
-    # 管理员改成关闭：个人开着的也不再生效；再打开成可选时，之前开过的人还是开着
+    # 管理员改成未上架：装了的也不再生效；再上架时，之前装过的人还是装着
     await http.put(f"{base}/plugins/plan", json={"mode": "off"}, headers=admin)
     assert await service.effective(ws, "alice") == ("goal",)
     off = await http.put(f"{base}/me/plugins/plan", json={"enabled": True}, headers=alice)
     assert off.status_code == 422
     await http.put(f"{base}/plugins/plan", json={"mode": "optional"}, headers=admin)
     assert await service.effective(ws, "alice") == ("goal", "plan")
+
+
+async def test_admin_pins_for_everyone_and_members_pin_or_opt_out(env):
+    ws, http, service, *_ = env
+    admin, alice, bob = {"x-user": "boss"}, {"x-user": "alice"}, {"x-user": "bob"}
+    base = f"/api/workspaces/{ws}"
+
+    async def seen(who) -> dict:
+        found = (await http.get(f"{base}/me/plugins", headers=who)).json()["plugins"]
+        return {p["key"]: (p["pinned"], p["pinned_for_all"]) for p in found}
+
+    # 管理员固定的同时就是默认安装；没固定时点过取消的，不算「不要」
+    await http.put(f"{base}/plugins/goal", json={"mode": "optional"}, headers=admin)
+    await http.put(f"{base}/me/plugins/goal/pin", json={"pinned": False}, headers=bob)
+    put = await http.put(f"{base}/plugins/goal", json={"pinned": True}, headers=admin)
+    assert (put.json()["mode"], put.json()["pinned"]) == ("on", True), put.text
+    assert await seen(alice) == await seen(bob) == {"goal": (True, True)}
+    assert await service.effective(ws, "alice") == ("goal",)
+
+    # 自己取消只影响自己，管理员再固定一遍也不塞回来
+    off = await http.put(f"{base}/me/plugins/goal/pin", json={"pinned": False}, headers=alice)
+    assert (off.json()["pinned"], off.json()["pinned_for_all"]) == (False, True)
+    await http.put(f"{base}/plugins/goal", json={"pinned": True}, headers=admin)
+    assert (await seen(alice), await seen(bob)) == ({"goal": (False, True)}, {"goal": (True, True)})
+
+    # 改给谁用不动固定；取消默认安装就不再给所有人固定，自己固定的留着
+    await http.put(f"{base}/plugins/goal", json={"grants": [{"subject": "role:editor"}]}, headers=admin)
+    assert await seen(bob) == {"goal": (True, True)}
+    await http.put(f"{base}/me/plugins/goal/pin", json={"pinned": True}, headers=alice)
+    await http.put(f"{base}/plugins/goal", json={"mode": "optional"}, headers=admin)
+    assert (await seen(alice), await seen(bob)) == ({"goal": (True, False)}, {"goal": (False, False)})
+
+    assert (await http.put(f"{base}/plugins/goal", json={"pinned": True}, headers=alice)).status_code == 403
+    assert (await http.put(f"{base}/me/plugins/plan/pin", json={"pinned": True}, headers=alice)).status_code == 422
 
 
 async def test_permissions_and_validation(env):
@@ -107,7 +151,7 @@ async def test_who_can_use_a_builtin_plugin(env):
 
     await http.put(f"{base}/plugins/plan", json=only_alice, headers=admin)
     refused = await http.put(f"{base}/me/plugins/plan", json={"enabled": True}, headers=bob)
-    assert refused.status_code == 422, "没给他的可选插件自己开不了"
+    assert refused.status_code == 422, "没给他的自己装不了"
 
     await access.grant("boss", ws, "user:bob", "plugin:goal", "use")  # 资源授权页授的同一张表
     assert await service.effective(ws, "bob") == ("goal",)
@@ -122,6 +166,36 @@ async def test_who_can_use_a_builtin_plugin(env):
                              headers=admin)
     assert widened.json()["narrowed"] is False
     assert await service.effective(ws, "bob") == ("goal",)
+
+
+async def test_a_plugin_can_be_on_by_default_and_only_on_the_users_device(env):
+    """目录里写了默认打开的：没设过的空间就是开着，管理员能关、关了就是关；只适用于本机对话的，云端对话当它没开。"""
+    ws, _, _, sessionmaker, access = env
+    service = PluginService(sessionmaker, access, catalog=(
+        *CATALOG, CatalogPlugin("computer-use", "电脑操作", "操作应用", default_mode="on", targets=("device",))))
+    assert await service.effective(ws, "alice", True) == ("computer-use",)
+    assert await service.effective(ws, "alice") == ()
+    assert {p.key: p.mode for p in await service.workspace_plugins("boss", ws)}["computer-use"] == "on"
+    assert [(p.key, p.enabled) for p in await service.my_plugins("alice", ws)] == [("computer-use", True)]
+
+    only_alice = await service.update("boss", ws, "computer-use", grants={"user:alice": "use"})
+    assert (only_alice.mode, only_alice.narrowed) == ("on", True), "只改给谁用，档还是默认的"
+    assert await service.effective(ws, "bob", True) == ()
+    await service.set_mode("boss", ws, "computer-use", "off")
+    assert await service.effective(ws, "alice", True) == ()
+
+
+async def test_presets_reach_everyone_by_default(env):
+    """预置插件没人设过时全体成员都装好，成员能自己卸；电脑操作只在本机对话里有。"""
+    from knowwork_server.plugins.catalog import CATALOG as REAL_CATALOG
+
+    ws, _, _, sessionmaker, access = env
+    service = PluginService(sessionmaker, access, catalog=REAL_CATALOG)
+    assert {p.mode for p in await service.workspace_plugins("boss", ws)} == {"on"}
+    keys = {p.key for p in REAL_CATALOG}
+    for user in ("alice", "bob"):
+        assert set(await service.effective(ws, user, True)) == keys
+        assert set(await service.effective(ws, user)) == keys - {"computer-use"}
 
 
 async def test_workspaces_do_not_see_each_other(env):
@@ -152,7 +226,7 @@ def test_builtin_components_copy_the_official_chinese_meta():
 
     modules = Path(__file__).resolve().parents[2] / "runtime-host" / "node_modules"
     for plugin in REAL_CATALOG:
-        assert plugin.detail and plugin.components, plugin.key
+        assert plugin.detail and (plugin.components or plugin.key == "conversation-history"), plugin.key
         for component in plugin.components:
             meta = json.loads((modules / component.module / "locale" / "zh.json").read_text("utf-8"))["meta"]
             assert (component.title, component.description) == (meta["title"], meta["description"]), component.module
@@ -266,10 +340,14 @@ def test_catalog_tools_are_the_official_tool_names():
     """预置插件目录里声明的工具名（桌面端按它禁掉本空间没开的插件）要和官方组件登记的工具名一致：升级 DSH 后改了名就跟着改。"""
     from pathlib import Path
 
+    from knowwork_server.conversations.history_tools import PLUGIN_KEY, READ_NAME, SEARCH_NAME
     from knowwork_server.plugins.catalog import CATALOG as REAL_CATALOG
 
     modules = Path(__file__).resolve().parents[2] / "runtime-host" / "node_modules"
     for plugin in REAL_CATALOG:
+        if plugin.key == PLUGIN_KEY:  # 工具是业务服务自己登记的，不来自官方组件
+            assert plugin.tools == (SEARCH_NAME, READ_NAME)
+            continue
         code = "".join(path.read_text("utf-8") for component in plugin.components
                        for path in (modules / component.module / "lib").rglob("*.js"))
         for tool in plugin.tools:
@@ -372,3 +450,41 @@ async def test_host_gives_plugin_tools_only_to_sessions_that_enable_it():
     assert len(requests) == 4, "命令不发给模型"
     assert "把三季度的合同都核对一遍" in json.dumps(requests[3]["body"]["messages"], ensure_ascii=False), \
         "目标工具的结果没有回到模型"
+
+
+class Switch:
+    def __init__(self) -> None:
+        self.on = True
+
+    async def is_admin(self, actor: str) -> bool:
+        return actor == "root"
+
+    async def enabled(self) -> bool:
+        return self.on
+
+    async def set_enabled(self, actor: str, enabled: bool) -> None:
+        self.on = enabled
+
+
+async def test_system_plugins_are_only_for_the_system_admin_and_never_reach_conversations(env):
+    ws, http, service, _, access = env
+    base, root, boss = f"/api/workspaces/{ws}", {"x-user": "root"}, {"x-user": "boss"}
+    access.set_system_admin("root")
+    switch = Switch()
+    service.add_system("branding", switch)
+    with pytest.raises(ValueError, match="没有"):
+        service.add_system("unknown", switch)
+
+    keys = lambda body: [p["key"] for p in body["plugins"]]
+    assert keys((await http.get(f"{base}/plugins", headers=boss)).json()) == ["goal", "plan"], "空间管理员看不到"
+    listed = (await http.get(f"{base}/plugins", headers=root)).json()["plugins"][-1]
+    assert (listed["key"], listed["scope"], listed["mode"]) == ("branding", "system", "on")
+
+    path = f"{base}/plugins/branding"
+    denied = await http.put(path, json={"mode": "off"}, headers=boss)
+    assert denied.status_code == 403 and "系统管理员" in denied.json()["detail"] and switch.on
+    for body in ({"mode": "optional"}, {"mode": "on", "pinned": True}, {"grants": []}):
+        assert (await http.put(path, json=body, headers=root)).status_code == 422
+    assert (await http.put(path, json={"mode": "off"}, headers=root)).json()["mode"] == "off" and not switch.on
+    assert keys((await http.get(f"{base}/me/plugins", headers=root)).json()) == []
+    assert await service.effective(ws, "root") == ()

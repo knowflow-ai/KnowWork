@@ -5,6 +5,7 @@
  *
  * 只释放真正停下来的：agent 空闲、没有待决的审批与提问、没有事件流订阅者（业务服务的事件泵已退出）、
  * 名下没有还在跑的后台任务（含后台子 Agent）——官方释放会话会取消它名下的后台任务（dsh-jobs-local 的 disposeOwned）。
+ * 收件箱里还有排着的消息的也不放（用户点了停止、还没「继续发送」）：官方释放会话会把排着的一起取消。
  * 业务服务定期续签令牌不算活动，否则会话永远不空闲。
  */
 
@@ -40,11 +41,11 @@ export function createIdleTracker(idleMs, now = Date.now) {
 }
 
 /**
- * 能不能释放：agent 空闲、没有待决的审批与提问、没有订阅者、名下没有还在跑的后台任务。
+ * 能不能释放：agent 空闲、没有排着的消息、没有待决的审批与提问、没有订阅者、名下没有还在跑的后台任务。
  * 查后台任务出错时当作不能释放（宁可多占一会儿内存，也不误杀任务）。
  */
 export function releasable(agent, state, jobs) {
-  if (agent.status !== 'idle') return false
+  if (agent.status !== 'idle' || agent.inbox?.hasPending === true) return false
   if (state !== undefined && (state.approvals.size > 0 || state.questions.size > 0 || state.subscribers.size > 0)) {
     return false
   }

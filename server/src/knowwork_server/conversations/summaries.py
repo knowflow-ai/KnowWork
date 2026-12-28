@@ -22,6 +22,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from ..access.rls import set_workspace
 from .events_v1 import TRIGGER_TITLES, assistant_text, trigger_text, user_parts
 from .models import AnswerFeedback, Conversation, RunSummary
+from .search import searchable
 
 log = logging.getLogger(__name__)
 
@@ -288,7 +289,7 @@ class RunSummaries:
             row = {"conversation_id": ended.conversation_id, "turn": ended.turn, "workspace_id": ended.workspace_id,
                    "user_id": user_id, "question": ended.question[:MAX_QUESTION], "status": ended.status,
                    "end_reason": (reason or "")[:32] or None, "started_at": at, "ended_at": at,
-                   "tools": list(tools), "facts": facts}
+                   "tools": list(tools), "facts": facts, "answer": searchable(ended.answer)}
             statement = insert(RunSummary).values(**row)
             async with self._sessionmaker() as session, session.begin():
                 await set_workspace(session, ended.workspace_id)
@@ -299,6 +300,7 @@ class RunSummaries:
                           # 重启后才收到结束帧时进程里没记下提问、工具：留着开始时（或上次）写的
                           "question": func.coalesce(func.nullif(statement.excluded.question, ""),
                                                     RunSummary.question),
+                          "answer": func.coalesce(func.nullif(statement.excluded.answer, ""), RunSummary.answer),
                           "tools": statement.excluded.tools if tools else RunSummary.tools,
                           "facts": RunSummary.facts.op("||")(statement.excluded.facts)}))
         except Exception:

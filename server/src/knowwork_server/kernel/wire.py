@@ -14,6 +14,8 @@ def session_body(spec: SessionSpec) -> dict:
     policy: dict = {"deny": list(spec.policy.deny)} if spec.policy.deny else {}
     if spec.policy.deny_commands:
         policy = {**policy, "denyCommands": list(spec.policy.deny_commands)}
+    if spec.policy.allow_plugins is not None:  # 空的也要带：一个都不放行
+        policy = {**policy, "allowPlugins": list(spec.policy.allow_plugins)}
     if spec.policy.gate is not None:
         gate = {} if spec.policy.gate.required_tool is None else {"requiredTool": spec.policy.gate.required_tool}
         if spec.policy.gate.max_nudges is not None:
@@ -67,7 +69,8 @@ def models_body(models: tuple[HostModel, ...]) -> dict:
     return {"models": [{"id": m.id, "name": m.name, "vision": m.vision,
                         **({"contextWindow": m.context_window} if m.context_window else {}),
                         **({"maxTokens": m.max_output} if m.max_output else {}),
-                        **({"default": True} if m.default else {})} for m in models]}
+                        **({"default": True} if m.default else {}),
+                        **({"background": True} if m.background else {})} for m in models]}
 
 
 def host_mentions(mentions: tuple[TurnMention, ...] | list[TurnMention]) -> list[dict]:

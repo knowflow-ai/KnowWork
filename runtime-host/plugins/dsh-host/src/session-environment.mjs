@@ -1,9 +1,9 @@
 /**
- * 每段对话的会话容器，作为一个 DSH 官方执行环境（dsh-environment）登记着。
+ * 每段对话的会话容器，作为一个 DSH 官方执行环境（dsh-exec-host）登记着。
  *
  * 服务端宿主的「本机」就是这段对话的容器：宿主的 ctx.fs（remote-fs.mjs）与 ctx.subprocess 的收集模式（remote-subprocess.mjs）
  * 都经官方登记表连进容器里的官方守护进程，官方 bash 与文件工具照本机的方式跑，只是落到容器里（同官方网页端组合里「本机」由挂哪个
- * ctx.fs、ctx.subprocess 决定）。不挂官方选主机（dsh-tool-environment）：它选的时候就要连进容器核对目录，做不到按需起容器。
+ * ctx.fs、ctx.subprocess 决定）。不挂官方选主机（dsh-exec-host-policy）：官方交付文件的 present 等工具还不支持它，挂了就得两条路并存。
  * 这里管每个根会话的那一个执行环境：
  *
  * - 登记（句柄 session-<根会话>）不连容器；第一次文件操作或命令时官方登记表才打开管道，业务服务这时才建容器。只问答的对话不起容器；
@@ -34,7 +34,7 @@ const entries = new Map()
 /** 宿主这份官方守护进程的摘要：业务服务拿它比对容器里那份，对不上（沙箱镜像和宿主不是同一版 DSH）就当部署不支持 */
 function daemonDigest() {
   try {
-    const lib = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-environment')))
+    const lib = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-exec-host')))
     return createHash('sha256').update(readFileSync(join(lib, 'daemon.js'))).digest('hex')
   } catch {
     return undefined  // 找不到就不带，业务服务只查有没有
@@ -107,14 +107,14 @@ function pipeTransport(rootId, log) {
 
 let logger = { warn() {}, info() {} }
 
-function entryOf(environments, rootId) {
+function entryOf(execHosts, rootId) {
   let entry = entries.get(rootId)
   if (entry !== undefined) return entry
-  const handle = environments.handle(`session-${rootId}`)
+  const handle = execHosts.handle(`session-${rootId}`)
   const transport = pipeTransport(rootId, logger)
   entry = {
     handle, transport, inflight: 0, lastUsed: Date.now(), stale: false,
-    dispose: environments.register({ handle, displayName: '会话容器' }, transport),
+    dispose: execHosts.register({ handle, displayName: '会话容器' }, transport),
   }
   entries.set(rootId, entry)
   return entry
@@ -123,13 +123,13 @@ function entryOf(environments, rootId) {
 /**
  * 用这个根会话的执行环境做一件事：按需登记，数着在跑的调用（凭据刷新、闲置断开都只在没有调用在跑时断开）。
  * @template T
- * @param {object} environments 官方登记表（ctx.environments）
+ * @param {object} execHosts 官方登记表（ctx.execHosts）
  * @param {string} rootId 根会话 id
  * @param {(handle: unknown) => Promise<T>} run
  * @returns {Promise<T>}
  */
-export async function withSession(environments, rootId, run) {
-  const entry = entryOf(environments, rootId)
+export async function withSession(execHosts, rootId, run) {
+  const entry = entryOf(execHosts, rootId)
   if (entry.stale && entry.inflight === 0) {
     entry.stale = false
     entry.transport.disconnect()  // 这次的运行还没发出去：登记表为它重连，守护进程拿到最新的环境变量
@@ -145,8 +145,8 @@ export async function withSession(environments, rootId, run) {
 }
 
 /** 这个根会话的执行环境句柄（按需登记，不连容器） */
-export function handleOf(environments, rootId) {
-  return entryOf(environments, rootId).handle
+export function handleOf(execHosts, rootId) {
+  return entryOf(execHosts, rootId).handle
 }
 
 export function apply(ctx, config = {}) {

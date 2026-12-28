@@ -13,7 +13,7 @@
  * 完整标签核对，用户一选推荐项提交就被拒（「没有选项『总体汇总』」）。
  */
 
-// 推荐标记，同官方 parseRecommendedLabel（dsh-client-ui-user-questions 0.2.3-alpha.4）：括号要成对
+// 推荐标记，同官方 parseRecommendedLabel（dsh-client-ui-user-questions 0.4.0-rc.1）：括号要成对
 const RECOMMENDED = /\s*(?:\((?:recommended|推荐)\)|（(?:recommended|推荐)）)\s*$/i
 
 const MAX_QUESTIONS = 64

@@ -95,11 +95,11 @@ def test_hosts_learn_the_context_window_and_output_limit():
     """管理后台填的上下文长度与最大输出推给宿主（官方按它算余量、满之前先压缩）；没填的不写，宿主用自己的默认值。
     default 落到的那个标出来，宿主的 default 路由也按它。"""
     models = (ChatModel("default", "qwen3.8-27b", False, True, context_length=32768, max_output_tokens=8192),
-              ChatModel("ds", "DeepSeek", False, False))
+              ChatModel("ds", "DeepSeek", False, False, background=True))
     assert models_body(host_models_of(models)) == {"models": [
         {"id": "default", "name": "qwen3.8-27b", "vision": False, "contextWindow": 32768, "maxTokens": 8192,
          "default": True},
-        {"id": "ds", "name": "DeepSeek", "vision": False}]}
+        {"id": "ds", "name": "DeepSeek", "vision": False, "background": True}]}
 
 
 async def test_quiet_push_swallows_host_errors():

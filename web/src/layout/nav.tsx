@@ -14,6 +14,7 @@ import {
   Pulse,
   Report,
   Settings,
+  Sidebar,
   ShieldCheck,
   ShieldKey,
   Sparkle,
@@ -30,6 +31,8 @@ export interface NavItem {
   readonly end?: boolean;
   /** 使用端侧栏里挂在这一项下面的子项（例如固定的常用专家）；侧栏收起时也给，由它自己决定画不画 */
   readonly Sub?: ComponentType<{ readonly collapsed: boolean }>;
+  /** 左栏菜单设置页里名字下面的一句说明（例如谁才看得到） */
+  readonly note?: string;
 }
 
 export interface NavGroup {
@@ -52,6 +55,7 @@ export const ADMIN_NAV: readonly NavGroup[] = [
       { to: '/admin/members', label: '成员', icon: <Members /> },
       { to: '/admin/org', label: '部门与用户组', icon: <Groups /> },
       { to: '/admin/grants', label: '资源授权', icon: <ShieldKey /> },
+      { to: '/admin/sidebar-menu', label: '侧栏菜单', icon: <Sidebar /> },
     ],
   },
   {

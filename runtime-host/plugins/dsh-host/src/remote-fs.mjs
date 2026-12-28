@@ -1,7 +1,7 @@
 /**
  * 服务端宿主的 `ctx.fs`：官方文件工具、present、工作目录服务读写的是这段对话的会话容器里的文件，不是宿主机的。
  *
- * 文件操作就是官方 @deepseek-ai/dsh-fs-env（0.2.3-alpha.4）：经执行环境（session-environment.mjs）连进容器里的官方守护进程，
+ * 文件操作就是官方 @deepseek-ai/dsh-fs-exec-host（0.4.0-rc.1）：经执行环境（session-environment.mjs）连进容器里的官方守护进程，
  * 规则与官方本机文件系统同一份（dsh-util-file-operations），一次操作一次运行。这一层只管：
  * - 路径按会话认（同老做法）：`/sessions/<会话>/…`（宿主写法）、`/workspace/…`（容器里的写法，按调用方的会话工作目录换）、
  *   相对路径（按 cwd）；工作区外的一律拒，调用方只能落到自己的会话。工作区里的路径用相对写法交给守护进程，按它的工作目录解析
@@ -11,9 +11,7 @@
  *   模型看到的路径也和以前一样；
  * - 会话根目录本地回答「是目录」、不进容器：官方工作目录服务每轮都核对一次它（dsh-working-directory 的 ensure），
  *   照官方走的话只问答的对话也会起容器；容器建起来时它一定在。真要列它里面的文件时才进容器解析；
- * - 写入按目标串行（照官方 dsh-fs-local 0.2.3-alpha.4 的 withLocks：官方 dsh-fs-env 说明里写着两次运行之间不加锁）；
- * - 区间读取：官方 EnvironmentFileOperations 没有 readByteRange，这里定义一个守护进程里的函数，照 dsh-fs-local 的 readByteWindow
- *   先核对是普通文件、只读那一段；
+ * - 写入按目标串行（照官方 dsh-fs-local 0.4.0-rc.1 的 withLocks：官方 dsh-fs-exec-host 说明里写着两次运行之间不加锁）；
  * - 成批写新文件（writeFiles，技能的附带文件用）：官方一个文件一次运行，几千个文件要来回几千趟，这里一批一次运行；
  * - 不支持监听（基类默认拒绝）。
  */
@@ -21,7 +19,7 @@
 import { posix } from 'node:path'
 import { z } from 'zod'
 import { FileSystem, FsError, FsVersion, fsErrorFromErrno } from '@deepseek-ai/dsh-fs'
-import { EnvironmentFiles } from '@deepseek-ai/dsh-fs-env'
+import { ExecHostFiles } from '@deepseek-ai/dsh-fs-exec-host'
 import { withSession } from './session-environment.mjs'
 import { onSessionDropped, rootSessionIdOf } from './state.mjs'
 import { SANDBOX, hostMount, locateHostPath } from './workpath.mjs'
@@ -33,25 +31,6 @@ const MAX_RANGE = 16 * 1024 * 1024
 // 一批写多少：官方一条消息最多 64MB；单个文件比 BATCH_BYTES 大的自己一批
 const BATCH_FILES = 500
 const BATCH_BYTES = 8 * 1024 * 1024
-
-/** 在守护进程里跑：按区间读一个普通文件（只能用 env 上的接口，不能引用外面的变量） */
-async function readRange(request, env) {
-  let handle
-  try {
-    const info = await env.fs.stat(request.path)
-    if (!info.isFile()) return { code: 'EISDIR', message: 'not a regular file' }
-    if (request.length === 0) return { data: new Uint8Array(0) }
-    handle = await env.fs.open(request.path, 'r')
-    const length = Math.max(0, Math.min(request.length, info.size - request.offset))
-    const buffer = new Uint8Array(length)
-    const { bytesRead } = await handle.read(buffer, 0, length, request.offset)
-    return { data: buffer.subarray(0, bytesRead) }
-  } catch (error) {
-    return { code: typeof error?.code === 'string' ? error.code : 'EIO', message: String(error?.message ?? error) }
-  } finally {
-    await handle?.close()
-  }
-}
 
 /** 在守护进程里跑：把一批文件写到 request.dir 下，缺的目录建好（只能用 env 上的接口，不能引用外面的变量） */
 async function writeBatch(request, env) {
@@ -83,27 +62,21 @@ function* batchesOf(files) {
 
 const BATCH_RESULT = z.union([z.object({ written: z.number() }), z.object({ code: z.string(), message: z.string() })])
 
-const RANGE_RESULT = z.union([
-  z.object({ data: z.instanceof(Uint8Array) }),
-  z.object({ code: z.string(), message: z.string() }),
-])
-
 function throwIfAborted(signal, verb) {
   if (signal?.aborted) throw new FsError(`${verb} aborted`, 'FS_ABORTED')
 }
 
 export default class RemoteFileSystem extends FileSystem {
-  static inject = ['environments']
+  static inject = ['execHosts']
   locks = new Map()
   /** 根会话 → 守护进程的工作目录（工作区在容器里的真实路径） */
   workspaces = new Map()
 
   constructor(ctx) {
     super(ctx)
-    this.environments = ctx.environments
-    this.envFiles = new EnvironmentFiles(ctx.environments)
-    this.readRange = ctx.environments.define(readRange, { result: RANGE_RESULT })
-    this.writeBatch = ctx.environments.define(writeBatch, { result: BATCH_RESULT })
+    this.execHosts = ctx.execHosts
+    this.envFiles = new ExecHostFiles(ctx.execHosts)
+    this.writeBatch = ctx.execHosts.define(writeBatch, { result: BATCH_RESULT })
     ctx.effect(() => onSessionDropped(sessionId => { this.workspaces.delete(sessionId) }))
   }
 
@@ -156,9 +129,9 @@ export default class RemoteFileSystem extends FileSystem {
 
   /** 在这个根会话的执行环境里做一件事；第一次用时记下工作区的真实路径 */
   session(rootId, signal, run) {
-    return withSession(this.environments, rootId, async handle => {
+    return withSession(this.execHosts, rootId, async handle => {
       if (!this.workspaces.has(rootId)) {
-        const capabilities = await this.environments.capabilities(handle, { signal: signal ?? AbortSignal.timeout(60_000) })
+        const capabilities = await this.execHosts.capabilities(handle, { signal: signal ?? AbortSignal.timeout(60_000) })
         this.workspaces.set(rootId, capabilities.cwd)
       }
       return run(this.envFiles.files(handle), handle)
@@ -242,12 +215,8 @@ export default class RemoteFileSystem extends FileSystem {
   async readByteRange(target, range, signal) {
     throwIfAborted(signal, 'read')
     if (this.parse(target).root) throw new FsError(`cannot read "${target.displayPath}": not a regular file`, 'FS_NOT_REGULAR_FILE')
-    const length = Math.min(range.length, MAX_RANGE)
-    const { rootId, real } = this.parse(target)
-    const result = await this.session(rootId, signal, (_files, handle) => this.readRange(handle,
-      { path: real, offset: range.offset, length }, { signal: signal ?? AbortSignal.timeout(60_000) }))
-    if ('data' in result) return result.data
-    throw fsErrorFromErrno('read', target.displayPath, Object.assign(new Error(result.message), { code: result.code }))
+    const window = { offset: range.offset, length: Math.min(range.length, MAX_RANGE) }
+    return this.op(target, signal, (files, own) => files.readByteRange(own, window, signal))
   }
 
   async listDir(target, signal) {

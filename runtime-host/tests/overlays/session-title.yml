@@ -1,0 +1,3 @@
+# 测会话标题时叠加：重新打开 test-tools.yml 里关掉的官方起标题
+- id: session-title-llm
+  disabled: false

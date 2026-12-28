@@ -337,7 +337,7 @@ class Records:
             if not matched:
                 raise DataRefused(403, f"不能把 {spec.name} 从 {current} 改成 {after}")
             if not call.ui and all(t.ui_only for t in matched):
-                raise DataRefused(403, f"把 {spec.name} 改成 {after} 只能由用户在插件界面上操作")
+                raise DataRefused(403, f"把 {spec.name} 改成 {after} 只能由用户在插件页面上操作")
             return
         rule = spec.write if spec.write is not None else call.table.access["update"]
         if not allows(rule, call.target.tier, owner=mine):

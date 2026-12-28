@@ -27,8 +27,10 @@ test('系统提示用中文的企业助手人设，要求调工具前先说明�
     await host.call('POST', '/v1/sessions/persona-1/messages', { text: '你好' })
     await collectEvents(host, 'persona-1', isTurnEnd)
     const system = JSON.stringify(host.llm.requests[0]?.body?.system ?? '')
-    assert.ok(system.includes('KnowWork 企业智能助手'), `系统提示里没有人设：${system.slice(0, 300)}`)
+    assert.ok(system.includes('你是企业智能助手'), `系统提示里没有人设：${system.slice(0, 300)}`)
     assert.ok(system.includes('调用工具前，先用一两句话告诉用户你要做什么'), '人设里没有工具前说明的要求')
+    assert.ok(system.includes('lead 只是智能体之间收发消息用的内部编号'), '没有说明 lead 不是名字')
+    assert.ok(!system.includes('KnowWork'), '宿主垫底的人设不该写产品名，客户会换成自己的品牌')
     assert.ok(!system.includes('software engineer assistant'), '官方英文人设没有被替换')
     // 画 mermaid 示意图写在自带技能 diagram 里，要用时才加载，系统提示里不常驻（问数里会被引着在正文再画一遍图）
     assert.ok(!system.includes('mermaid'), '系统提示里不该常驻 mermaid 的说明')
@@ -47,33 +49,20 @@ test('扩展给对话定的身份（例如专家）进系统提示、只换这�
     await collectEvents(host, 'expert-1', isTurnEnd)
     const expert = JSON.stringify(host.llm.requests.at(-1)?.body?.system ?? '')
     assert.ok(expert.includes('你是专家「经营分析」'), `系统提示里没有专家的身份：${expert.slice(0, 300)}`)
-    assert.ok(!expert.includes('KnowWork 企业智能助手'), '部署人设没有被这个会话的身份替换')
+    assert.ok(!expert.includes('你是企业智能助手'), '部署人设没有被这个会话的身份替换')
     assert.ok(expert.includes('调用工具前，先用一两句话告诉用户你要做什么'), '换了身份，人设后缀里的通用要求丢了')
     await host.call('POST', '/v1/sessions/plain-1/messages', { text: '你是谁' })
     await collectEvents(host, 'plain-1', isTurnEnd)
     const plain = JSON.stringify(host.llm.requests.at(-1)?.body?.system ?? '')
-    assert.ok(plain.includes('KnowWork 企业智能助手') && !plain.includes('经营分析'), '别的会话不该受影响')
+    assert.ok(plain.includes('你是企业智能助手') && !plain.includes('经营分析'), '别的会话不该受影响')
     await host.call('POST', '/v1/sessions/expert-1/messages', { text: '还在吗', context: { standing: '', turn: '', persona: '' } })
     await collectEvents(host, 'expert-1', (frame) => isTurnEnd(frame) && host.llm.requests.length >= 3)
     // DSH 0.2.3 起系统提示只追加不重写（前缀缓存）：撤掉身份时官方在末尾追加一段「以下取代 deployment:persona-prefix
     // 之前的说明」再跟部署人设，开头那份专家身份还留着。所以看最后生效的是哪一份
     const cleared = JSON.stringify(host.llm.requests.at(-1)?.body?.system ?? '')
     const restored = cleared.lastIndexOf('replaces the earlier instructions from deployment:persona-prefix')
-    assert.ok(restored > cleared.lastIndexOf('经营分析') && cleared.indexOf('KnowWork 企业智能助手', restored) > restored,
+    assert.ok(restored > cleared.lastIndexOf('经营分析') && cleared.indexOf('你是企业智能助手', restored) > restored,
       `身份清空后没回到默认人设：${cleared.slice(-400)}`)
-  } finally {
-    await host.stop()
-  }
-})
-
-test('换了人设（KNOWWORK_PERSONA）系统提示里是换上的人设', async () => {
-  const host = await startHost({ sequence: ['success'], successText: '好' }, { KNOWWORK_PERSONA: '你是测试助手。' })
-  try {
-    await host.call('POST', '/v1/sessions', { sessionId: 'persona-2' })
-    await host.call('POST', '/v1/sessions/persona-2/messages', { text: '你好' })
-    await collectEvents(host, 'persona-2', isTurnEnd)
-    const system = JSON.stringify(host.llm.requests[0]?.body?.system ?? '')
-    assert.ok(system.includes('你是测试助手。') && !system.includes('KnowWork 企业智能助手'), system.slice(0, 300))
   } finally {
     await host.stop()
   }

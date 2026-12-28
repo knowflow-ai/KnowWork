@@ -38,9 +38,7 @@ def archive(name: str = "kw-demo-trial", *, apply: str | None = None, imports: s
     output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: String(v) }] },
     async execute(args) { return 'echo: ' + args.text },
   }))"""
-    ui = {"ui/panel.jsx": "export default function App() { return null; }\n"} if knowwork and knowwork.get("ui") else {}
     files = {
-        **ui,
         "package.json": json.dumps({"name": name, "version": "1.0.0", "type": "module", "main": "index.mjs",
                                     "description": "试装用的插件",
                                     "peerDependencies": {"@deepseek-ai/dsh-tools": "*"},
@@ -105,7 +103,7 @@ class FakeTrial:
     def __init__(self, result: TrialResult | Exception) -> None:
         self.result, self.calls = result, []
 
-    async def run(self, label, plugin: HostPlugin, modules):
+    async def run(self, label, plugin: HostPlugin, modules, service=""):
         self.calls.append((label, plugin.name, modules, len(await plugin.load())))
         if isinstance(self.result, Exception):
             raise self.result
@@ -145,7 +143,7 @@ async def uploads_row(sessionmaker, ws: str, plugin_id: str) -> PluginInstallati
 
 
 async def upload(http, ws, data: bytes) -> dict:
-    """空间插件：管理员上传、全员启用（要试装的是进共享宿主的空间插件；个人插件只给本机用，不试装）。"""
+    """空间插件：管理员上传、默认安装（要试装的是进共享宿主的空间插件；个人插件只给本机用，不试装）。"""
     response = await http.post(f"/api/workspaces/{ws}/plugins/uploads", content=data,
                                headers={"x-user": "boss", "content-type": "application/gzip"})
     assert response.status_code == 201, response.text
@@ -195,18 +193,14 @@ async def test_uploads_are_checked_before_they_take_effect(env):
     assert [item.name for item in await uploads.effective(ws, "alice", "cloud")] == ["kw-demo-trial"]
 
 
-async def test_tools_declared_for_the_ui_must_really_be_registered(env):
+async def test_declared_tools_must_really_be_registered(env):
     ws, http, _uploads, blobs, sessionmaker = env
-    panel = {"id": "panel", "title": "面板", "placement": "panel", "app": "ui/panel.jsx"}
-    uploaded = await upload(http, ws, archive(knowwork={"tools": ["demo_trial_echo", "demo_trial_missing"],
-                                                        "ui": [panel]}))
-    assert uploaded["ui"] == [panel]
+    await upload(http, ws, archive(knowwork={"tools": ["demo_trial_echo", "demo_trial_missing"]}))
     await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
     mine = (await http.get(f"/api/workspaces/{ws}/me/plugins/uploads", headers={"x-user": "alice"})).json()["plugins"][0]
     assert mine["status"] == "failed" and "demo_trial_missing" in mine["reason"], mine
-    assert mine["ui"] == [panel] and mine["official_client"] is False
 
-    await upload(http, ws, archive(knowwork={"tools": ["demo_trial_echo"], "ui": [panel]}))
+    await upload(http, ws, archive(knowwork={"tools": ["demo_trial_echo"]}))
     await runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",)))).run_once(ws)
     mine = (await http.get(f"/api/workspaces/{ws}/me/plugins/uploads", headers={"x-user": "alice"})).json()["plugins"][0]
     assert mine["status"] == "ready", "清单里的工具都登记了就通过"

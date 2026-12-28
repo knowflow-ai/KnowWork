@@ -90,7 +90,41 @@
   margin-bottom: auto;
 }
 
+/* 左边的轮次条（官方 TurnNavigator）按这几个量摆：消息列多宽、底下有没有盖着输入框（我们的输入框在消息区外面） */
+.kw-chat-scroll {
+  --dsh-chat-content-width: var(--kw-chat-max-width);
+  /* 官方答卷气泡的最宽：消息列的 70.2%（比例照 dsh-client-ui-conversation ConversationRoot.module.css） */
+  --dsh-chat-bubble-max-width: calc(var(--kw-chat-max-width) * 0.702);
+  --dsh-composer-height: 0px;
+}
+
+/* 选中回答时浮出的「引用文本」：位置由官方 useTextInteraction 写在行内样式上，相对消息列 */
+.kw-quote-surface {
+  position: absolute;
+  z-index: 6;
+  width: max-content;
+  visibility: hidden;
+}
+
+.kw-quote-surface button {
+  background: var(--color-surface);
+  box-shadow: var(--kw-shadow-floating);
+}
+
+.kw-composer-quotes {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  padding: 4px 14px;
+}
+
+.kw-user-quote {
+  display: flex;
+  min-width: 0;
+}
+
 .kw-chat-column {
+  position: relative;
   max-width: var(--kw-chat-max-width);
   margin: 0 auto;
   padding: 24px 16px;
@@ -379,6 +413,25 @@
 /* 同理：Tailwind 基础样式把 svg 都设成了块级，官方链接前的小图标会独占一行，这里改回行内（官方样式按行内对齐的） */
 :where(.kw-markdown) a > svg {
   display: inline;
+}
+
+/*
+ * 四列以上的表格（官方 Markdown 给它挂 md-table-wide，宽度由外层页面定）：照官方对话正文（dsh-client-ui-chat 0.4.0-rc.1
+ * AssistantMarkdown.module.css）按内容自然宽，长单元格先换行，实在放不下才在表格里横着滚，不把整页撑宽
+ */
+.kw-markdown .md-table-wide {
+  overflow-x: auto;
+  padding-bottom: 0;
+}
+
+.kw-markdown .md-table-wide > table {
+  width: auto;
+  max-width: none;
+}
+
+/* 表头最后一格和正文最后一格的右边距一致，免得明明放得下却要滚 */
+.kw-markdown .md-table-wide > table th:last-child {
+  padding-right: 0;
 }
 
 /* 引用上标：官方把 [n] 画成链接（kw-cite:n），去掉链接前的小图标，画成灰色小数字；点开出处气泡（Citation.tsx） */
@@ -980,7 +1033,7 @@ a.kw-source-item:hover {
 .kw-composer-dock {
   flex: none;
   padding: 0 16px 12px;
-  /* 官方输入框那组几何变量（dsh-client-ui-conversation 0.2.3-alpha.4 skeleton/ConversationRoot.module.css 的 .root、
+  /* 官方输入框那组几何变量（dsh-client-ui-conversation 0.4.0-rc.1 skeleton/ConversationRoot.module.css 的 .root、
      .composerStack），输入框上方的停靠条（待办 TodoPanel、排队 QueueDock）和接管输入框的官方提问、审批卡片都按它算：
      卡片最宽 = 我们输入框的最宽；左右留白已经由这一层的内边距给了（官方的 side-clearance 记 0），停靠条和接管卡片照官方都比
      输入框每边窄 16（官方说法「input card - 32」）。不声明的话官方的 calc 失效：停靠条退回整行宽，接管卡片的内边距整条
@@ -1007,23 +1060,74 @@ a.kw-source-item:hover {
   margin-bottom: 6px;
 }
 
-/*
- * 官方审批卡片的按钮行（dsh-client-ui-approval 0.2.3-alpha.4 ApprovalPanel.module.css 的 actionRow）不换行，按钮会被压缩：
- * 窄处（嵌在侧边面板里的对话）三个按钮放不下时字被截掉（「拒绝」只剩「拒」）。放不下就换行，按钮保持本来的宽度
- */
-.kw-composer-takeover [class*='actionRow'] {
-  flex-wrap: wrap;
+/* 正在进行的工作（composer-stack/WorkBar）：外壳、标题行、列表用官方待办面板的样式，这里只管一行里的几块和展开的内容 */
+.kw-work-bar .kw-work-list {
+  max-height: 260px;
 }
 
-.kw-composer-takeover [class*='actionRow'] > button {
-  flex-shrink: 0;
+.kw-work-row {
+  display: flex;
+  flex: 1;
+  gap: 10px;
+  align-items: center;
+  min-width: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+  background: none;
+  border: 0;
+}
+
+.kw-work-now {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-tertiary);
+}
+
+.kw-work-time {
+  flex: none;
+  color: var(--color-text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kw-work-detail {
+  padding: 4px 0 4px 26px;
+  font-size: var(--font-text-sm-size);
+  line-height: 20px;
+  color: var(--color-text-tertiary);
+}
+
+.kw-work-pre {
+  max-height: 160px;
+  padding: 8px 10px;
+  margin: 0 0 6px;
+  overflow: auto;
+  font-family: var(--font-mono);
+  font-size: var(--font-text-xs-size);
+  line-height: 18px;
+  color: var(--color-text-secondary);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  background: var(--color-surface-secondary);
+  border-radius: var(--radius-md);
+}
+
+@media (width <= 640px) {
+  .kw-work-now {
+    visibility: hidden;
+  }
 }
 
 /* 接管输入框的官方卡片（提问、审批）：和输入框同宽、居中，卡片本身的外观是官方的 */
 .kw-composer-takeover {
   max-width: var(--kw-chat-max-width);
   margin: 0 auto;
-  /* 接管卡片里会滚动的正文的上限，照官方输入框那一层（dsh-client-ui-conversation 0.2.3-alpha.4
+  /* 接管卡片里会滚动的正文的上限，照官方输入框那一层（dsh-client-ui-conversation 0.4.0-rc.1
      skeleton/ConversationRoot.module.css 的 .composerSeat）：官方审批卡片的正文按它限高、超了在卡片里滚，按钮一直在。
      不声明的话正文不限高，改动明细一多卡片就比面板还高，按钮被挤出去 */
   --dsh-composer-text-max-height: 336px;
@@ -1721,65 +1825,6 @@ a.kw-source-item:hover {
 .kw-waiting-elsewhere-go {
   flex: none;
   font-weight: var(--font-weight-semibold);
-}
-
-/* 插件界面（features/plugin-ui）：沙箱 iframe 本身不画边，铺满右侧标签那一栏，全屏时铺满整个窗口 */
-.kw-plugin-frame {
-  display: block;
-  width: 100%;
-  border: 0;
-  background: transparent;
-}
-
-.kw-plugin-frame-panel {
-  height: 100%;
-}
-
-.kw-plugin-panel {
-  display: flex;
-  flex-direction: column;
-  height: 100%;
-}
-
-.kw-plugin-panel > .kw-plugin-frame {
-  flex: 1;
-  min-height: 0;
-}
-
-/* 插件界面全屏：同一个面板原地铺满窗口（不挪 iframe，挪了会重新加载），顶上一行插件名和退出按钮（照 ChatGPT 应用的全屏）。
- * 靠 position: fixed 铺满，上层元素不能带 transform、filter、contain，否则只铺满那一层 */
-.kw-plugin-panel.is-fullscreen {
-  position: fixed;
-  inset: 0;
-  z-index: var(--kw-z-dialog);
-  background: var(--color-surface);
-}
-
-.kw-plugin-fullscreen-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 48px;
-  flex-shrink: 0;
-  padding: 0 12px 0 20px;
-  border-bottom: 1px solid var(--color-border-subtle);
-}
-
-.kw-plugin-fullscreen-title {
-  margin: 0;
-  font-size: var(--font-text-sm-size);
-  font-weight: var(--font-weight-semibold);
-}
-
-.kw-plugin-menu-item {
-  display: flex;
-  flex-direction: column;
-}
-
-.kw-plugin-menu-hint {
-  color: var(--color-text-tertiary);
-  font-size: var(--font-text-xs-size);
 }
 
 /* 只能看的对话（components/ReadOnlyBar）：输入框的位置换成一条说明栏，宽度同输入框 */

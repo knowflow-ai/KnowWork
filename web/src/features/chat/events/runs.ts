@@ -262,25 +262,6 @@ export function onToolEnded(state: ChatState, event: V1Event, runId: string, cal
   );
 }
 
-export function onSubagent(state: ChatState, event: V1Event, runId: string, childId: string): ChatState {
-  const done = event.type !== 'item.started';
-  return updateRun(withRun(state, runId, event.time), runId, (r) =>
-    upsertStep(r, childId, (s) => {
-      const base: StepView = s ?? {
-        callId: childId,
-        kind: 'subagent',
-        name: '子任务',
-        arguments: '',
-        status: 'running',
-        startedAt: event.time,
-      };
-      if (!done) return base;
-      const failed = event.type === 'item.failed' || /fail|error/i.test(str(event.data.status) ?? '');
-      return { ...base, status: failed ? 'error' : 'done', endedAt: event.time };
-    }),
-  );
-}
-
 /** 用户消息带的文件：服务端把宿主的附件说明换成了名字、大小与工作区里的路径（input/…，不含沙箱的绝对路径）。 */
 function attachmentsOf(value: unknown): readonly AttachmentChip[] {
   if (!Array.isArray(value)) return [];

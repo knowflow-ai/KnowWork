@@ -2,7 +2,7 @@
  * 业务服务沙箱内部接口的测试桩：会话沙箱的守护进程管道（WS /internal/extensions/sandbox/environment，同业务服务的 environment_pipe），
  * 打开流式执行时另有 ssh-identity 与 WS /ssh。每个令牌对应一个会话。
  *
- * 守护进程管道默认在本机起官方守护进程（`node …/dsh-environment/lib/daemon.js serve --stdio`），工作目录是这个会话的本地临时目录
+ * 守护进程管道默认在本机起官方守护进程（`node …/dsh-exec-host/lib/daemon.js serve --stdio`），工作目录是这个会话的本地临时目录
  * （扮演容器的 /workspace），文件与命令真的落在那里，不需要 Docker；给了 environment.containers（会话 → 容器名）时照业务服务的做法
  * `docker exec -i -w /workspace <容器> …` 起容器里的守护进程。只为验证宿主侧的接线，容器本身的行为由业务服务的测试负责。
  *
@@ -25,7 +25,7 @@ import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const SSHD = ['/usr/sbin/sshd', '-i', '-f', '/etc/ssh/sshd_config_kw']
-const LOCAL_DAEMON = join(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-environment'))), 'daemon.js')
+const LOCAL_DAEMON = join(dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-exec-host'))), 'daemon.js')
 
 /** 流式执行的两个接口（同业务服务的 ssh_pipe）：登录账号固定 root（沙箱默认的执行账号）。 */
 function sshEndpoints(containers, sessionsByToken, requests) {

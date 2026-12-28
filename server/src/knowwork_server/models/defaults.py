@@ -2,7 +2,8 @@
 - chat（对话默认）：宿主请求 default、新对话没选模型时落到它；输入框标的「默认」、没选模型那一轮的能力都跟着它
   （catalog._lookup）。没选、选的停用了（模型或厂商）就退回原来的自动规则，不让所有对话都失败；
 - background（后台任务）：没人在旁边等的批量活（问数 AI 起草）声明要用它时换成它（conversations/background.py 的
-  background_model）；没选或不能用时跟对话默认一样。评测这类要量「用户实际用的模型」的活不声明，照旧用对话默认。
+  background_model）；官方起会话标题也用它（随模型清单标给宿主，host_sync.py）。没选或不能用时跟对话默认一样
+  （标题是跟这段对话的模型）。评测这类要量「用户实际用的模型」的活不声明，照旧用对话默认。
 按模型 id 记，改了别名照样认；模型删了这一行跟着删（外键级联），退回没选。改了和改模型一样走 _write：通知别的进程作废
 快照、重推宿主的可选清单（宿主按它标默认）。
 """
@@ -10,21 +11,12 @@
 from sqlalchemy import delete, select
 
 from ..access.members import PLATFORM_WORKSPACE_ID
-from .cache import CatalogSnapshot, ModelEntry, ProviderEntry
-from .catalog import CHAT_DEFAULT, DEFAULT_ALIAS, ModelMixin, _lookup
+from .catalog import BACKGROUND_DEFAULT, CHAT_DEFAULT, DEFAULT_ALIAS, ModelMixin, _background, _lookup
 from .errors import Invalid
 from .schemas import ModelDefaultsUpdate
 from .tables import ModelDefault
 
-BACKGROUND_DEFAULT = "background"
 PURPOSES = (CHAT_DEFAULT, BACKGROUND_DEFAULT)
-
-
-def _background(snapshot: CatalogSnapshot) -> tuple[ModelEntry, ProviderEntry] | None:
-    """后台任务选的、能用、又换得过去的那个：别名正好叫 default 的换不过去（请求名 default 落到的是对话默认），
-    跟对话默认一样，算没选。"""
-    found = snapshot.picked(BACKGROUND_DEFAULT)
-    return None if found is None or found[0].alias == DEFAULT_ALIAS else found
 
 
 class DefaultsMixin(ModelMixin):

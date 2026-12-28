@@ -109,8 +109,9 @@ def build_internal_router(delivery: SkillDelivery, *, path_prefix: str = PREFIX,
     async def catalog(authorization: str | None = Header(default=None)):
         try:
             claims = delivery.verify(authorization)
-            entries = await delivery.catalog.for_session(claims.workspace_id, claims.user_id)
-            bundled_off = await delivery.catalog.bundled_off(claims.workspace_id, claims.user_id)
+            named = await delivery.catalog.named_in(claims.workspace_id, claims.session_id)
+            entries = await delivery.catalog.for_session(claims.workspace_id, claims.user_id, named=named)
+            bundled_off = await delivery.catalog.bundled_off(claims.workspace_id, claims.user_id, named=named)
         except _Unauthorized:
             return _error(401, "unauthorized", "令牌无效")
         except Exception:
@@ -124,7 +125,9 @@ def build_internal_router(delivery: SkillDelivery, *, path_prefix: str = PREFIX,
                       authorization: str | None = Header(default=None)):
         try:
             claims = delivery.verify(authorization)
-            loaded = await delivery.catalog.load(claims.workspace_id, claims.user_id, name, digest)
+            loaded = await delivery.catalog.load(
+                claims.workspace_id, claims.user_id, name, digest,
+                named=await delivery.catalog.named_in(claims.workspace_id, claims.session_id))
         except _Unauthorized:
             return _error(401, "unauthorized", "令牌无效")
         except SkillError as error:
@@ -139,7 +142,9 @@ def build_internal_router(delivery: SkillDelivery, *, path_prefix: str = PREFIX,
         放行同 /content；路径相对技能根目录，内容 base64，带发布时记下的 SHA-256 给宿主核对。"""
         try:
             claims = delivery.verify(authorization)
-            found = await delivery.catalog.files(claims.workspace_id, claims.user_id, name, digest)
+            found = await delivery.catalog.files(
+                claims.workspace_id, claims.user_id, name, digest,
+                named=await delivery.catalog.named_in(claims.workspace_id, claims.session_id))
         except _Unauthorized:
             return _error(401, "unauthorized", "令牌无效")
         except SkillError as error:
@@ -151,7 +156,8 @@ def build_internal_router(delivery: SkillDelivery, *, path_prefix: str = PREFIX,
         async def env(body: EnvRequest, authorization: str | None = Header(default=None)):
             try:
                 claims = delivery.verify(authorization)
-                values = await device_environment.for_device(claims.workspace_id, claims.user_id, body.skills)
+                values = await device_environment.for_device(claims.workspace_id, claims.user_id, claims.session_id,
+                                                             body.skills)
             except _Unauthorized:
                 return _error(401, "unauthorized", "令牌无效")
             except Exception:

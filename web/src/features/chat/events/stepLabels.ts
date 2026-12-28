@@ -20,6 +20,11 @@ const LABELS: Readonly<Record<string, string>> = {
   // 官方网页工具（联网搜索插件）的说法（官方词典）
   web_search: '网页搜索',
   web_fetch: '网页获取',
+  conversation_search: '搜索以前的对话',
+  conversation_read: '阅读以前的对话',
+  // 电脑操作（官方 dsh-cua）：标准预设用程序形态，极简预设直接调
+  cua_run_code: '操作电脑',
+  cua: '操作电脑',
   read_image: '看图',
   bash: '运行命令',
   read: '读取文件',
@@ -70,10 +75,23 @@ function searchQueries(args: Record<string, unknown>): string {
   return queries.filter((query): query is string => typeof query === 'string').join('、');
 }
 
+/** 搜以前的对话：关键词和日期都可以不给 */
+function historyQuery(args: Record<string, unknown>): string {
+  const { query, since, until } = args;
+  const days = since || until ? `${String(since ?? '')} 至 ${String(until ?? '今天')}`.trim() : '';
+  return [query, days].filter(Boolean).join(' ') || '最近的对话';
+}
+
+/** 读以前的对话：参数里的对话编号是内部的，不给人看 */
+const historyTurn = (args: Record<string, unknown>): string =>
+  `从第 ${typeof args.turn === 'number' ? args.turn : 1} 轮起`;
+
 /** 目标要从几项里拼出来的工具 */
 const TARGET_OF: Readonly<Record<string, (args: Record<string, unknown>) => string>> = {
   present: presentedNames,
   web_search: searchQueries,
+  conversation_search: historyQuery,
+  conversation_read: historyTurn,
 };
 
 const MAX_TARGET = 80;
@@ -90,7 +108,6 @@ export function toolLabel(name: string): string {
 }
 
 export function stepLabel(step: StepView): string {
-  if (step.kind === 'subagent') return '子任务';
   return toolLabel(step.name);
 }
 
@@ -99,7 +116,7 @@ function clipLine(value: string): string {
   return line.length > MAX_TARGET ? `${line.slice(0, MAX_TARGET)}…` : line;
 }
 
-export function stepTarget(step: StepView): string {
+export function stepTarget(step: Pick<StepView, 'name' | 'arguments'>): string {
   const key = TARGET_KEY[step.name] ?? extensionTool(step.name)?.target;
   const targetOf = TARGET_OF[step.name];
   if (key || targetOf) {

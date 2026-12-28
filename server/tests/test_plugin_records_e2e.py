@@ -1,7 +1,7 @@
 """插件数据表端到端（方案 tech-design-shared-host-plugins 3.5.10 第 6 步）：真宿主（共享宿主运行中装空间插件）+ 真业务服务
 （内外两个端口）+ 模型桩，用报销台账走一遍：
 - 成员在对话里让智能体记报销，记录归他、只看得到自己的；主管（插件的管理档）看全部；
-- 智能体替主管改状态（普通工具硬改、调只给界面的审批工具）都被拒；主管在插件界面上点审批才通过，留下改动记录；
+- 智能体替主管改状态被拒；主管在插件页面上点审批（页面直接调后端）才通过，留下改动记录；
 - 按部门汇总的 SQL 只算调用人看得到的行。"""
 
 import contextlib
@@ -25,34 +25,45 @@ from .test_e2e import SseReader, run_ended
 pytestmark = pytest.mark.anyio
 WS = "default"
 BASE = f"/api/workspaces/{WS}"
-INDEX = """import { defineTool } from '@deepseek-ai/dsh-tools'
-export const name = 'kw-expense'
-export const inject = ['tools', 'pluginData']
+SERVICE = """import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+export default class Expense extends TypertRemoteService {
+  static inject = ['pluginData']
+  constructor(ctx) {
+    super(ctx, 'kwExpense')
+    for (const name of ['list', 'approve', 'summary']) Remote(this[name], { kind: 'method', name, static: false,
+      private: false, addInitializer: mark => mark.call(this) })
+  }
+  get items() { return this.ctx.pluginData.table('expenses') }
+  async add(args) { return (await this.items.insert({ ...args, date: '2026-11-03' }))._id }
+  async list() { return (await this.items.query({ orderBy: [{ field: 'amount' }] })).records.map(r => [r.title, r.status]) }
+  async approve(id) { return (await this.items.update(id, { status: '通过' })).status }
+  async summary() {
+    return (await this.ctx.pluginData.sql('SELECT dept, sum(amount) FROM expenses GROUP BY dept ORDER BY 2', [])).rows
+  }
+}
+"""
+TOOLS = """import { defineTool } from '@deepseek-ai/dsh-tools'
+export const name = 'kw-expense-tools'
+export const inject = ['tools', 'kwExpense']
 const out = { schema: { type: 'json' }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] }
 const id = { id: { type: 'string', required: true, description: 'record id' } }
 export function apply(ctx) {
-  const items = () => ctx.pluginData.table('expenses')
   ctx.tools.register(defineTool({ name: 'expense_add', description: 'Record an expense.', output: out,
     parameters: { title: { type: 'string', required: true, description: 'what' },
                   amount: { type: 'number', required: true, description: 'how much' },
                   dept: { type: 'string', required: true, description: 'department' } },
-    async execute(args) { return (await items().insert({ ...args, date: '2026-11-03' }))._id } }))
-  ctx.tools.register(defineTool({ name: 'expense_list', description: 'List expenses I can see.', output: out, parameters: {},
-    async execute() { return (await items().query({ orderBy: [{ field: 'amount' }] })).records.map(r => [r.title, r.status]) } }))
+    execute: args => ctx.kwExpense.add(args) }))
   ctx.tools.register(defineTool({ name: 'expense_force', description: 'Set an expense to approved.', output: out, parameters: id,
-    async execute(args) { return (await items().update(args.id, { status: '通过' })).status } }))
-  ctx.tools.register(defineTool({ name: 'expense_approve', description: 'Approve (user only).', output: out, parameters: id,
-    async execute(args) { return (await items().update(args.id, { status: '通过' })).status } }))
-  ctx.tools.register(defineTool({ name: 'expense_summary', description: 'Totals by department.', output: out, parameters: {},
-    async execute() { return (await ctx.pluginData.sql('SELECT dept, sum(amount) FROM expenses GROUP BY dept ORDER BY 2', [])).rows } }))
+    execute: args => ctx.kwExpense.approve(args.id) }))
 }
 """
 MANIFEST = {
-    "name": "kw-expense", "version": "1.0.0", "type": "module", "main": "index.mjs",
-    "peerDependencies": {"@deepseek-ai/dsh-tools": "*"}, "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+    "name": "kw-expense", "version": "1.0.0", "type": "module", 
+    "exports": {"./service": "./service.mjs", "./tools": "./tools.mjs", "./package.json": "./package.json"},
+    "peerDependencies": {"@deepseek-ai/dsh-tools": "*", "@deepseek-ai/dsh-typert-protocol": "*"}, "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
     "knowwork": {
-        "tools": ["expense_add", "expense_list", "expense_force", "expense_approve", "expense_summary"],
-        "appOnlyTools": ["expense_approve"],
+        "backend": {"module": "kw-expense/service", "service": "kwExpense"},
+        "tools": ["expense_add", "expense_force"],
         "data": {"tables": {"expenses": {
             "scope": "space",
             "fields": {"title": {"type": "text", "required": True}, "amount": {"type": "number", "required": True},
@@ -66,8 +77,10 @@ MANIFEST = {
 
 
 def package() -> bytes:
-    files = {"package.json": json.dumps(MANIFEST).encode(), "index.mjs": INDEX.encode(),
-             "cordis.patch.yml": b"- insert:\n    - id: 'kw-expense:main'\n      name: 'kw-expense'\n"}
+    files = {"package.json": json.dumps(MANIFEST).encode(), "service.mjs": SERVICE.encode(), "tools.mjs": TOOLS.encode(),
+             "cordis.patch.yml": (
+                 b"- insert:\n    - id: 'kw-expense:service'\n      name: 'kw-expense/service'\n"
+                 b"    - id: 'kw-expense:tools'\n      name: 'kw-expense/tools'\n")}
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path, content in files.items():
@@ -130,15 +143,12 @@ async def ask(client, headers: dict, text: str) -> str:
     return cid
 
 
-async def ui_call(client, headers: dict, cid: str, plugin_id: str, tool: str, arguments: dict) -> dict:
-    response = await client.post(f"{BASE}/conversations/{cid}/plugin-tools",
-                                 json={"pluginId": plugin_id, "tool": tool, "arguments": arguments}, headers=headers)
+async def page_call(client, headers: dict, plugin_id: str, method: str, *args) -> object:
+    response = await client.post(f"{BASE}/plugin-pages/{plugin_id}/call", json={"method": method, "args": list(args)},
+                                 headers=headers)
     assert response.status_code == 200, response.text
-    return response.json()
-
-
-def value(result: dict):
-    return json.loads(result["content"][0]["text"])
+    assert "error" not in response.json(), response.text
+    return response.json()["value"]
 
 
 async def test_expense_ledger_end_to_end(app_db):
@@ -158,7 +168,7 @@ async def test_expense_ledger_end_to_end(app_db):
                 row = await session.get(PluginInstallation, installed.id)
                 row.trialed_digest = row.archive_digest
 
-        alice_cid = await ask(client, alice_h, "记一笔打车 52")
+        await ask(client, alice_h, "记一笔打车 52")
         await ask(client, bob_h, "记一笔住宿 600")
         with in_workspace(WS):
             async with sessions() as session:
@@ -167,17 +177,15 @@ async def test_expense_ledger_end_to_end(app_db):
             (alice, "打车", "待审"), (bob, "住宿", "待审")], "智能体替各自记下，归记的人"
         target = rows[0].id
 
-        # 智能体替主管改状态：普通工具硬改被业务服务拒（只认界面），只给界面的审批工具模型调不动
-        upstream.texts.extend([{"tool": "expense_force", "args": {"id": target}},
-                               {"tool": "expense_approve", "args": {"id": target}}, "批不了"])
-        carol_cid = await ask(client, carol_h, "把打车那笔批了")
+        # 智能体替主管改状态：同一个后端方法，工具里调的被业务服务拒（只认页面上的操作）
+        upstream.texts.extend([{"tool": "expense_force", "args": {"id": target}}, "批不了"])
+        await ask(client, carol_h, "把打车那笔批了")
         with in_workspace(WS):
             async with sessions() as session:
                 assert (await session.get(PluginRecord, target)).data["status"] == "待审"
 
-        # 主管在插件界面上点审批：通过，留下改动记录
-        approved = await ui_call(client, carol_h, carol_cid, installed.id, "expense_approve", {"id": target})
-        assert approved["isError"] is False and value(approved) == "通过", approved
+        # 主管在插件页面上点审批：通过，留下改动记录
+        assert await page_call(client, carol_h, installed.id, "approve", target) == "通过"
         with in_workspace(WS):
             async with sessions() as session:
                 changes = (await session.scalars(select(PluginRecordChange).where(
@@ -185,11 +193,11 @@ async def test_expense_ledger_end_to_end(app_db):
         assert [(c.actor_user_id, c.op) for c in changes] == [(alice, "insert"), (carol, "update")]
 
         # 谁看得到什么：成员只看自己的，主管看全部；汇总的 SQL 也一样
-        assert value(await ui_call(client, alice_h, alice_cid, installed.id, "expense_list", {})) == [["打车", "通过"]]
-        assert value(await ui_call(client, carol_h, carol_cid, installed.id, "expense_list", {})) == [
+        assert await page_call(client, alice_h, installed.id, "list") == [["打车", "通过"]]
+        assert await page_call(client, carol_h, installed.id, "list") == [
             ["打车", "通过"], ["住宿", "待审"]]
-        assert value(await ui_call(client, alice_h, alice_cid, installed.id, "expense_summary", {})) == [["研发", 52.0]]
-        assert len(value(await ui_call(client, carol_h, carol_cid, installed.id, "expense_summary", {}))) == 2
+        assert await page_call(client, alice_h, installed.id, "summary") == [["研发", 52.0]]
+        assert len(await page_call(client, carol_h, installed.id, "summary")) == 2
         tools_seen = [msg for req in upstream.requests for msg in req["body"]["messages"] if msg.get("role") == "tool"]
         refusals = " ".join(str(msg.get("content")) for msg in tools_seen)
-        assert "插件界面" in refusals and "只能由用户在插件界面上操作" in refusals, refusals
+        assert "只能由用户在插件页面上操作" in refusals, refusals

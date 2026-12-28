@@ -8,6 +8,10 @@ import {
   editQueued,
   holdQuestion,
   removeQueued,
+  resumeQueue,
+  runningWork,
+  stopWork,
+  workOutput,
   steerQueued,
   questionDeadlines,
   timeOutQuestion,
@@ -17,7 +21,6 @@ import {
   runCommand,
   sendMessage,
 } from '../../api/conversations';
-import { callPluginTool } from '../../api/pluginUis';
 import type { ConversationActions } from './sources';
 
 export const SERVER_ACTIONS: ConversationActions = {
@@ -46,6 +49,18 @@ export const SERVER_ACTIONS: ConversationActions = {
     steer: async (conversationId, itemId) => {
       await steerQueued(conversationId, itemId);
     },
+    resume: async (conversationId) => {
+      await resumeQueue(conversationId);
+    },
+  },
+  work: {
+    running: (conversationId) => runningWork(conversationId),
+    stop: async (conversationId, workId) => {
+      await stopWork(conversationId, workId);
+    },
+    output: (conversationId, workId) => workOutput(conversationId, workId),
+    // 命令在沙箱里跑，官方的执行协议在命令结束时才把输出交回来
+    noOutputYet: '命令跑完才看得到输出',
   },
   // 限时提问：宿主报截止时间，页面续约认领、倒数到零时报到时（官方客户端的做法）
   questionCountdown: {
@@ -60,7 +75,5 @@ export const SERVER_ACTIONS: ConversationActions = {
   commands: (conversationId) => listCommands(conversationId),
   runCommand: (conversationId, line) => runCommand(conversationId, line),
   goalArmed: (conversationId) => getGoalArmed(conversationId),
-  // 插件界面的操作：业务服务按插件清单核对后送到共享宿主上的这段对话
-  pluginTool: (conversationId, call) => callPluginTool(conversationId, call),
   // 回答下方操作卡片上的操作：业务服务交给这段对话所在的宿主
 };

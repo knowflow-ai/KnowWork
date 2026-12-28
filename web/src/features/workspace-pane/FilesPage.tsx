@@ -1,9 +1,9 @@
 /**
- * 右侧工作区的文件页：直接用官方 dsh-client-ui-sidebar-files（0.2.3-alpha.4）的页面（FilesBody）、导航器（FileNavigator）、
+ * 右侧工作区的文件页：直接用官方 dsh-client-ui-sidebar-files（0.4.0-rc.1）的页面（FilesBody）、导航器（FileNavigator）、
  * 目录树（FileTree）、store 与业务面（filesFace：逐层列出、跟着变化、展开记忆、全工作区搜索与搜索设置，规则全在官方）。
  * 这里只是接线，照官方入口（src/client/index.ts 的 apply）去掉 cordis 与插槽运行时：
  * - 每段对话一份 store 和业务面（官方按会话分实例），数据经 workspaceFiles.ts 换成这段对话的文件来源；
- * - 树根是来源给的工作文件夹（官方从会话列表取工作目录，我们给它一份只有这一项的会话列表）；
+ * - 树根是来源给的工作文件夹（官方取会话的工作目录投影、没有就用会话的 cwd，我们只给 cwd）；
  * - 官方插槽运行时给组件拼的属性（store、业务面与它的钩子、文案、画导航器和目录树）在这里按同样的名字拼好。
  * 文件预览旁的导航器（官方文件预览头部末端的开关、正文右边的目录树）也在这里接，和文件页同一份
  * store：开没开按格记，同一格的文件标签共用（官方规则）。见 NavigatorToggleFor、NavigatorBeside。
@@ -125,6 +125,7 @@ function pageOf(conversationId: string) {
 // 目录树的行旁附加内容：官方默认没有（选的是一个空组件）；目录树按引用比较属性，放模块级保持不变
 const noSlot = () => null;
 const useFactorySlot = (_name: string, fallback: unknown) => fallback;
+const noProjection = () => undefined;
 const noFolder = { get: () => undefined, subscribe: () => () => undefined };
 
 const RECYCLED_NOTE =
@@ -142,16 +143,10 @@ function useFilesWiring(conversationId: string) {
   const folder = useSyncExternalStore(folderSource.subscribe, () => folderSource.get(conversationId));
   const page = pageOf(conversationId);
   const live = useWorkspaceLive(conversationId);
-  // 官方从会话列表取这段会话的工作目录（selectSessionDirectory 先看投影、再看 cwd）
-  const sessions = useMemo(
-    () => ({
-      projectionsBySession: {},
-      byId: folder === undefined ? {} : { [conversationId]: { cwd: folder } },
-    }),
-    [conversationId, folder],
-  );
   const shared = useMemo(() => {
-    const useSessions = <R,>(selector: (state: typeof sessions) => R): R => selector(sessions);
+    // 官方的 resolveWorkingDirectory(工作目录投影, 会话的 cwd)：投影没有就用 cwd
+    const session = { cwd: folder };
+    const useSession = <R,>(selector: (state: typeof session) => R): R => selector(session);
     const renderFactorySlot = (name: string, props: object): ReactNode => {
       if (name === 'sidebar.files.navigator') {
         const navigator = <FileNavigator {...({ ...base, ...props } as unknown as NavigatorProps)} />;
@@ -169,9 +164,9 @@ function useFilesWiring(conversationId: string) {
       }
       return null;
     };
-    const base = { ...page, useSessions, renderFactorySlot, renderSlot: noSlot };
+    const base = { ...page, useSession, useProjection: noProjection, renderFactorySlot, renderSlot: noSlot };
     return base;
-  }, [page, sessions, live]);
+  }, [page, folder, live]);
   return { files, shared };
 }
 

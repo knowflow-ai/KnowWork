@@ -1,7 +1,7 @@
 /**
  * 右键菜单与「…」按钮：直接用官方 dsh-client-ui-context-menu 的登记表（MenuRegistry）、菜单 store、触发绑定、浮层
  * （MenuOverlay）和按钮（ContextMenuButton）；这里只是把它们接起来的薄控制器，照官方入口
- * （@deepseek-ai/dsh-client-ui-context-menu 0.2.3-alpha.4 src/client/index.ts 的 apply）去掉 cordis 写的：
+ * （@deepseek-ai/dsh-client-ui-context-menu 0.4.0-rc.1 src/client/index.ts 的 apply）去掉 cordis 写的：
  * 打开、关闭、同一处再点一次关掉、开着时点外面或按 Esc 关掉、选中后执行、失败给提示，规则都同官方。
  * 菜单项由各处按目标种类登记（contextMenus.register），例如左栏的会话菜单（features/sidebar/sessionMenu.ts）。
  */

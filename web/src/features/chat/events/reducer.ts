@@ -15,7 +15,6 @@ import {
   onRunEnded,
   onRunStarted,
   onRunWaiting,
-  onSubagent,
   onThinking,
   onToolEnded,
   onToolStarted,
@@ -27,6 +26,7 @@ import { onLive, settleLive } from './live';
 import { onCommand, onLocalCommand } from './commands';
 import { onGoal } from './goal';
 import { onCompaction } from './compactions';
+import { onWork } from './work';
 
 export const initialChatState: ChatState = {
   log: [],
@@ -39,6 +39,7 @@ export const initialChatState: ChatState = {
   sent: [],
   discarded: [],
   queue: [],
+  work: [],
   commands: [],
   compactions: [],
   localCommands: [],
@@ -74,6 +75,7 @@ function applyItem(state: ChatState, event: V1Event): ChatState {
   if (event.kind === 'compaction') return onCompaction(state, event, itemId);
   if (event.kind === 'goal') return onGoal(state, event);
   if (event.kind === 'queue') return onQueue(state, event);
+  if (event.kind === 'subagent' || event.kind === 'background_job') return onWork(state, event, itemId);
   if (event.kind === 'message' && event.type === 'item.failed') return onDiscarded(state, itemId);
   const runId = runFor(state, event);
   if (!runId) return state;
@@ -82,8 +84,6 @@ function applyItem(state: ChatState, event: V1Event): ChatState {
       return event.type === 'item.started'
         ? onToolStarted(state, event, runId, itemId)
         : onToolEnded(state, event, runId, itemId);
-    case 'subagent':
-      return onSubagent(state, event, runId, itemId);
     case 'message':
       return event.type === 'item.completed' ? onMessage(state, event, runId) : state;
     case 'thinking':

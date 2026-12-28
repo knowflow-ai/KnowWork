@@ -50,6 +50,23 @@ def tgz(name="kw-demo-notes", version="1.0.0", *, code="export const name = 'x'\
     return buffer.getvalue()
 
 
+@pytest.mark.parametrize(("code", "row"), [
+    ("import './lib/client.js'\n", "x"), ("const run = require('./lib/client')\n", "x"),
+    ("await import('x/client')\n", "x"), ("export const name = 'x'\n", "x/client")])
+def test_page_code_that_also_runs_in_the_host_is_scanned_as_host_code(code, row):
+    """页面入口只在浏览器里跑时，里面的写法不算宿主能力；宿主代码引用它、或配置补丁直接加载它，就会在宿主里跑，要照实列给审核的人。"""
+    manifest = {"name": "x", "version": "1.0.0", "exports": {".": "./index.mjs", "./client": "./lib/client.js"},
+                "dsh": {"bundle": {"patch": "./cordis.patch.yml"}, "client": {}}}
+
+    def found(host: str, module: str) -> tuple[str, ...]:
+        patch = f"- insert:\n    - id: a\n      name: 'x'\n    - id: b\n      name: '{module}'\n"
+        return inspect_archive(tgz(manifest=manifest, code=host, extra={
+            "cordis.patch.yml": patch.encode(), "lib/client.js": b"import { exec } from 'child_process'\n"})).capabilities
+
+    assert found("export const name = 'x'\n", "x") == ()
+    assert found(code, row) == ("process",)
+
+
 def test_patch_must_load_the_plugin_itself():
     """照官方 Creator 装包时的规矩：补丁至少插入一行（不然什么都不加载）；声明了工具或界面的插件，要有一行加载本包自己的代码。
     出过：智能体把补丁编成 cordis: plugins: 的样子、行的 name 写成标题，装上了插件代码却从来没加载，工具一个都调不到。"""
@@ -86,6 +103,17 @@ def test_inspect_reads_identity_and_scans_own_code_only():
                   "await ctx.subagents.startActivation({ provider: 'spawn', parent: exec.agent })\n")
     assert inspect_archive(tgz(code=uses_agent)).capabilities == ("agent-tools", "subagents"), "用对话里的能力也列给审批的人看"
     assert inspect_archive(tgz(name="@acme/notes")).name == "@acme/notes"
+
+
+def test_old_structured_subagent_results_are_refused():
+    """派子智能体用 outputSchema 要结果的老写法拒掉、说清怎么改；别处的 outputSchema（MCP 工具定义）照常"""
+    old = ("await ctx.subagents.startActivation({ provider: 'spawn', prompt: [{ type: 'text', text: task }],\n"
+           "  outputSchema: schema })\n")
+    with pytest.raises(ArchiveInvalid, match="outputSchema") as caught:
+        inspect_archive(tgz(code=old))
+    assert caught.value.code == "old_subagent_result"
+    fine = "const mcp = { outputSchema: {} }\nawait ctx.subagents.startActivation({ provider: 'spawn', childId })\n"
+    assert inspect_archive(tgz(code=fine)).capabilities == ("subagents",)
 
 
 @pytest.mark.parametrize("spec", ["./ui/lib/x.js", "./src/../ui/x.mjs", "./ui"])
@@ -209,7 +237,7 @@ async def env(sessionmaker, tmp_path):
     async def principal(x_user: str = Header()) -> Principal:
         return Principal(user_id=x_user, auth_method="session")
 
-    async def builtin_of(workspace_id, user_id):  # 预置插件生效的键（真实的是 plugins.service.effective）
+    async def builtin_of(workspace_id, user_id, device):  # 预置插件生效的键（真实的是 plugins.service.effective）
         return ("goal",) if user_id == "bob" else ()
 
     app = FastAPI()
@@ -235,13 +263,16 @@ async def test_workspace_plugin_modes_audience_and_targets(env):
     assert await uploads.effective(ws, "alice", "cloud") == (), "传完默认关闭"
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("alice"))).json()["plugins"] == []
 
-    # 默认启用、全空间：每个人都有，自己不能关
+    # 默认安装、全空间：每个人都有，自己能卸
     assert (await http.put(f"{base}/plugins/uploads/{pid}", json={"mode": "on"}, headers=by("boss"))).status_code == 200
     assert [item.name for item in await uploads.effective(ws, "alice", "cloud")] == ["kw-demo-notes"]
     mine = (await http.get(f"{base}/me/plugins/uploads", headers=by("alice"))).json()["plugins"]
-    assert (mine[0]["enabled"], mine[0]["locked"], mine[0]["scope"]) == (True, True, "workspace")
-    locked = await http.put(f"{base}/me/plugins/uploads/{pid}", json={"enabled": False}, headers=by("alice"))
-    assert locked.status_code == 422
+    assert (mine[0]["enabled"], mine[0]["scope"]) == (True, "workspace")
+    for enabled in (False, True):
+        put = await http.put(f"{base}/me/plugins/uploads/{pid}", json={"enabled": enabled}, headers=by("alice"))
+        assert put.json()["enabled"] is enabled
+        assert len(await uploads.effective(ws, "alice", "cloud")) == int(enabled)
+        assert len(await uploads.effective(ws, "bob", "cloud")) == 1, "只影响他自己"
 
     # 收窄到 alice：bob 没有了；管理员一直有
     narrowed = await http.put(f"{base}/plugins/uploads/{pid}", json={"grants": [{"subject": "user:alice", "action": "use"}]},
@@ -254,7 +285,7 @@ async def test_workspace_plugin_modes_audience_and_targets(env):
     assert listed["plugins"][0]["grants"] == [{"subject": "user:alice", "action": "use"}]
     assert (await http.get(f"{base}/me/plugins/uploads/{pid}/archive", headers=by("bob"))).status_code == 404
 
-    # 可选：给了的人自己开；只适用于本机对话时，云端不生效
+    # 上架到市场：给了的人自己装；只适用于本机对话时，云端不生效
     await http.put(f"{base}/plugins/uploads/{pid}", json={"mode": "optional", "grants": [{"subject": "role:editor", "action": "use"}],
                                                            "targets": ["device"]}, headers=by("boss"))
     assert await uploads.effective(ws, "bob", "device") == ()
@@ -276,6 +307,37 @@ async def test_workspace_plugin_modes_audience_and_targets(env):
 
     assert (await http.delete(f"{base}/plugins/uploads/{pid}", headers=by("boss"))).status_code == 204
     assert await uploads.effective(ws, "bob", "device") == ()
+
+
+async def test_pinning_uploaded_plugins(env):
+    ws, http, _ = env
+    base = f"/api/workspaces/{ws}"
+    pid = (await http.post(f"{base}/plugins/uploads", content=tgz(), headers=by("boss", **GZIP))).json()["id"]
+    own = (await http.post(f"{base}/me/plugins/uploads", content=tgz("my-weekly"), headers=by("alice", **GZIP))).json()["id"]
+
+    async def seen(user: str) -> dict:
+        found = (await http.get(f"{base}/me/plugins/uploads", headers=by(user))).json()["plugins"]
+        return {p["name"]: p["pinned"] for p in found}
+
+    put = await http.put(f"{base}/plugins/uploads/{pid}", json={"pinned": True}, headers=by("boss"))
+    assert (put.json()["mode"], put.json()["pinned"]) == ("on", True), put.text
+    assert await seen("alice") == {"kw-demo-notes": True, "my-weekly": False}
+    for plugin, pinned in ((pid, False), (own, True)):
+        answer = await http.put(f"{base}/me/plugins/uploads/{plugin}/pin", json={"pinned": pinned}, headers=by("alice"))
+        assert answer.json()["pinned"] is pinned, answer.text
+    assert await seen("alice") == {"kw-demo-notes": False, "my-weekly": True}
+    assert await seen("bob") == {"kw-demo-notes": True}
+    other = await http.put(f"{base}/me/plugins/uploads/{own}/pin", json={"pinned": True}, headers=by("bob"))
+    assert other.status_code == 404, "别人自己装的看不到，也固定不了"
+
+    # 升级不动固定；删了再装同名的，各人原来的选择不留着
+    again = await http.post(f"{base}/plugins/uploads", content=tgz(version="1.1.0"), headers=by("boss", **GZIP))
+    assert again.json()["pinned"] is True
+    await http.delete(f"{base}/plugins/uploads/{pid}", headers=by("boss"))
+    fresh = (await http.post(f"{base}/plugins/uploads", content=tgz(), headers=by("boss", **GZIP))).json()
+    assert fresh["pinned"] is False
+    await http.put(f"{base}/plugins/uploads/{fresh['id']}", json={"pinned": True}, headers=by("boss"))
+    assert await seen("alice") == {"kw-demo-notes": True, "my-weekly": True}
 
 
 def with_tools(name: str, tools: list[str], version: str = "1.0.0") -> bytes:
@@ -391,43 +453,69 @@ async def test_personal_plugins_and_admin_controls(env):
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("bob"))).json()["plugins"] == []
     assert (await http.delete(f"{base}/me/plugins/uploads/{pid}", headers=by("bob"))).status_code == 404
 
-    # 提交给管理员：管理员转成空间插件（同一份压缩包、默认启用），之后可以授权给别人
+    # 桌面端的清单：说明是个人的、从哪来；自己关掉的放在 off 里（包留着不加载），也下得到包
+    async def device() -> dict:
+        return (await http.get(f"{base}/me/plugins/device", headers=by("alice"))).json()
+
+    synced = await device()
+    assert [(item["name"], item["personal"], item["source"]) for item in synced["plugins"]] == [("my-weekly", True, "upload")]
+    assert synced["off"] == [] and synced["plugins"][0]["title"] == "", "没写标题的交空串，插件页显示包名"
+    await http.put(f"{base}/me/plugins/uploads/{pid}", json={"enabled": False}, headers=by("alice"))
+    synced = await device()
+    assert (synced["plugins"], [item["name"] for item in synced["off"]]) == ([], ["my-weekly"])
+    assert (await http.get(f"{base}/me/plugins/uploads/{pid}/archive", headers=by("alice"))).status_code == 200
+    await http.put(f"{base}/plugins/settings", json={"allow_personal": True, "blocked": ["my-weekly"]}, headers=by("boss"))
+    assert ((await device())["plugins"], (await device())["off"]) == ([], []), "禁用的两边都没有，桌面端卸掉"
+    await http.put(f"{base}/plugins/settings", json={"allow_personal": True, "blocked": []}, headers=by("boss"))
+    await http.put(f"{base}/me/plugins/uploads/{pid}", json={"enabled": True}, headers=by("alice"))
+
+    # 提交给管理员：管理员转成空间插件（同一份压缩包、上架到市场），成员自己装
     assert (await http.post(f"{base}/me/plugins/uploads/{pid}/submit", headers=by("bob"))).status_code == 404
     submitted = await http.post(f"{base}/me/plugins/uploads/{pid}/submit", headers=by("alice"))
     assert submitted.status_code == 200 and submitted.json()["submitted"] is True
     assert (await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("alice"))).status_code == 403
     adopted = await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("boss"))
     assert adopted.status_code == 201, adopted.text
-    assert (adopted.json()["scope"], adopted.json()["mode"], adopted.json()["name"]) == ("workspace", "on", "my-weekly"), \
-        "转过来的默认启用：提交上来、管理员转过来就是给大家用的"
+    assert (adopted.json()["scope"], adopted.json()["mode"], adopted.json()["name"]) == ("workspace", "optional", "my-weekly"), \
+        "转过来的上架到市场，谁要谁装"
     assert adopted.json()["targets"] == ["cloud", "device"], "转成空间插件默认两边都适用，管理员再定"
-    assert [item.name for item in await uploads.effective(ws, "bob", "cloud")] == ["my-weekly"], "转过来不用再定档，别人马上能用"
-    await http.put(f"{base}/plugins/uploads/{adopted.json()['id']}", json={"mode": "optional"}, headers=by("boss"))
+    listed = {who: (await http.get(f"{base}/me/plugins/uploads", headers=by(who))).json()["plugins"] for who in ("alice", "bob")}
+    assert [(item["scope"], item["enabled"]) for item in listed["alice"]] == [("workspace", True)], "提交人原来装着，转过来还是已安装"
+    assert [(item["scope"], item["enabled"]) for item in listed["bob"]] == [("workspace", False)], "别人在市场里看得到，还没装"
+    assert await uploads.effective(ws, "bob", "cloud") == ()
+    await http.put(f"{base}/me/plugins/uploads/{adopted.json()['id']}", json={"enabled": True}, headers=by("bob"))
+    assert [item.name for item in await uploads.effective(ws, "bob", "cloud")] == ["my-weekly"], "装上就能用"
+    await http.put(f"{base}/plugins/uploads/{adopted.json()['id']}", json={"mode": "on", "category": " 办公 "}, headers=by("boss"))
     again = await http.post(f"{base}/plugins/uploads/{pid}/adopt", headers=by("boss"))
-    assert again.status_code == 201 and (again.json()["id"], again.json()["mode"]) == (adopted.json()["id"], "optional"), \
-        "同名再转是升级：还是那一个空间插件，管理员定的启用方式不动"
+    assert again.status_code == 201 and (again.json()["id"], again.json()["mode"]) == (adopted.json()["id"], "on"), \
+        "同名再转是升级：还是那一个空间插件，管理员定的状态不动"
+    assert again.json()["category"] == "办公", "分类也不动"
+    # 审核时当场定要不要默认安装：升级时也按它改，取消默认安装时给所有人的固定一起取消；乱写的字段不收
+    adopt = f"{base}/plugins/uploads/{pid}/adopt"
+    await http.put(f"{base}/plugins/uploads/{adopted.json()['id']}", json={"pinned": True}, headers=by("boss"))
+    shelved = (await http.post(adopt, json={"default_install": False}, headers=by("boss"))).json()
+    assert (shelved["mode"], shelved["pinned"], shelved["category"]) == ("optional", False, "办公")
+    assert (await http.post(adopt, json={"default_install": True}, headers=by("boss"))).json()["mode"] == "on"
+    assert (await http.post(adopt, json={"mode": "on"}, headers=by("boss"))).status_code == 422
+    mine = (await http.get(f"{base}/me/plugins/uploads", headers=by("bob"))).json()["plugins"]
+    assert [item["category"] for item in mine] == ["办公"]
+    too_long = await http.put(f"{base}/plugins/uploads/{adopted.json()['id']}", json={"category": "长" * 21}, headers=by("boss"))
+    assert too_long.status_code == 422
     assert (await http.delete(f"{base}/plugins/uploads/{adopted.json()['id']}", headers=by("boss"))).status_code == 204
     assert [item.name for item in await uploads.effective(ws, "alice", "device")] == ["my-weekly"], "个人那份还在"
 
     # 管理员看得到成员装了什么；禁用清单按包名拦
     listed = (await http.get(f"{base}/plugins/uploads", headers=by("boss"))).json()
     assert [(p["name"], p["owner"]) for p in listed["member_plugins"]] == [("my-weekly", "alice")]
-    settings = {"allow_personal": True, "allow_personal_device": True, "blocked": ["my-weekly"]}
+    settings = {"allow_personal": True, "blocked": ["my-weekly"]}
     assert (await http.put(f"{base}/plugins/settings", json=settings, headers=by("boss"))).status_code == 200
     assert await uploads.effective(ws, "alice", "device") == ()
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("alice"))).json()["plugins"][0]["blocked"] is True
     blocked = await http.post(f"{base}/me/plugins/uploads", content=tgz("my-weekly"), headers=by("bob", **GZIP))
     assert blocked.status_code == 422 and "禁用" in blocked.json()["detail"]
 
-    # 不许给本机对话装个人插件：个人插件只给本机用，这时就没有了，也不能再装
-    settings = {"allow_personal": True, "allow_personal_device": False, "blocked": []}
-    await http.put(f"{base}/plugins/settings", json=settings, headers=by("boss"))
-    assert await uploads.effective(ws, "alice", "device") == ()
-    refused = await http.post(f"{base}/me/plugins/uploads", content=tgz("another"), headers=by("alice", **GZIP))
-    assert refused.status_code == 422
-
     # 关掉个人安装：装过的不再生效，也不能再装
-    settings = {"allow_personal": False, "allow_personal_device": True, "blocked": []}
+    settings = {"allow_personal": False, "blocked": []}
     await http.put(f"{base}/plugins/settings", json=settings, headers=by("boss"))
     assert await uploads.effective(ws, "alice", "device") == ()
     closed = await http.post(f"{base}/me/plugins/uploads", content=tgz("another"), headers=by("alice", **GZIP))
@@ -435,8 +523,7 @@ async def test_personal_plugins_and_admin_controls(env):
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("alice"))).json()["can_install"] is False
 
     # 空间里有同名的：个人不能再装一份；已经装了的让位给空间的
-    await http.put(f"{base}/plugins/settings", json={"allow_personal": True, "allow_personal_device": True,
-                                                    "blocked": []}, headers=by("boss"))
+    await http.put(f"{base}/plugins/settings", json={"allow_personal": True, "blocked": []}, headers=by("boss"))
     shared = await http.post(f"{base}/plugins/uploads", content=tgz("my-weekly", "2.0.0"), headers=by("boss", **GZIP))
     assert shared.status_code == 201
     assert await uploads.effective(ws, "alice", "device") == (), "空间的同名插件还没开，个人那份也不算"
@@ -511,7 +598,7 @@ async def test_permissions_and_bad_uploads(env):
     base = f"/api/workspaces/{ws}"
     assert (await http.post(f"{base}/plugins/uploads", content=tgz(), headers=by("alice", **GZIP))).status_code == 403
     assert (await http.get(f"{base}/plugins/uploads", headers=by("alice"))).status_code == 403
-    assert (await http.put(f"{base}/plugins/settings", json={"allow_personal": False, "allow_personal_device": False},
+    assert (await http.put(f"{base}/plugins/settings", json={"allow_personal": False},
                            headers=by("alice"))).status_code == 403
     assert (await http.get(f"{base}/me/plugins/uploads", headers=by("mallory"))).status_code == 403
     assert (await http.get(f"{base}/me/plugins/device", headers=by("mallory"))).status_code == 403
@@ -535,7 +622,7 @@ async def test_permissions_and_bad_uploads(env):
 
 async def test_workspace_plugins_may_only_insert_their_own_rows(env):
     """空间插件进共享宿主：配置补丁里有停用、改动别的条目的操作，管理员上传、转成空间插件时都拦下并说明；个人插件只给本机，
-    照装。转成空间插件按包重新检查，界面清单（声明的工具、只给界面的操作）跟着过去。"""
+    照装。转成空间插件按包重新检查，清单里声明的工具跟着过去。"""
     ws, http, uploads = env
     base = f"/api/workspaces/{ws}"
     meddling = b"- insert:\n    - id: demo\n      name: demo\n- id: tool-bash\n  disabled: true\n"
@@ -549,13 +636,13 @@ async def test_workspace_plugins_may_only_insert_their_own_rows(env):
     assert adopt.status_code == 422 and "tool-bash" in adopt.json()["detail"]
 
     manifest = {"name": "desk-tool", "version": "1.0.0", "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
-                "knowwork": {"tools": ["desk_add", "desk_confirm"], "appOnlyTools": ["desk_confirm"]}}
+                "knowwork": {"tools": ["desk_add", "desk_confirm"]}}
     clean = (await http.post(f"{base}/me/plugins/uploads", content=tgz("desk-tool", manifest=manifest),
                              headers=by("alice", **GZIP))).json()
     adopted = await http.post(f"{base}/plugins/uploads/{clean['id']}/adopt", headers=by("boss"))
     assert adopted.status_code == 201, adopted.text
     row = await uploads._row(ws, adopted.json()["id"])
-    assert (row.declared_tools, row.app_only_tools) == (["desk_add", "desk_confirm"], ["desk_confirm"])
+    assert row.declared_tools == ["desk_add", "desk_confirm"]
 
 
 async def test_workspace_plugins_may_only_load_their_own_code(env):
@@ -658,35 +745,25 @@ async def test_plugins_written_for_one_person_stay_on_the_device(env):
     assert next(item for item in listed if item["name"] == "shared-tool")["version"] == "1.0.0", "原来那一版不动"
 
 
-async def test_official_client_interface_is_explained(env):
+async def test_what_the_page_cannot_show_is_explained(env):
+    """官方客户端写法的界面：占左栏和整页的照常显示、不用说明；登记到没开放的位置的，说明装上没有效果；带配置页的说明在哪打开
+    （压缩过的代码用反引号也认）；没声明官方客户端界面的，代码里碰巧有这几个词不算。"""
     ws, http, _uploads = env
-    manifest = {"name": "skin", "version": "1.0.0",
-                "dsh": {"bundle": {"patch": "./cordis.patch.yml"}, "client": {"platform": "web"}}}
-    made = await http.post(f"/api/workspaces/{ws}/plugins/uploads", content=tgz("skin", manifest=manifest),
-                           headers=by("boss", **GZIP))
-    assert made.status_code == 201 and "装上没有效果" in made.json()["notes"][0]
 
+    async def made(name: str, code: str, client: bool = True):
+        manifest = {"name": name, "version": "1.0.0", "exports": {"./client": "./index.mjs"},
+                    "dsh": {"bundle": {"patch": "./cordis.patch.yml"}, **({"client": {"platform": "web"}} if client else {})}}
+        response = await http.post(f"/api/workspaces/{ws}/plugins/uploads", headers=by("boss", **GZIP),
+                                   content=tgz(name, code=code, manifest=manifest))
+        assert response.status_code == 201, response.text
+        return response.json()
 
-async def test_own_page_in_the_official_client_is_recognised(env):
-    """侧栏入口和主区那一页都登记了才算有自己的页面（桌面端插件页能打开），压缩过的代码用反引号也认；没声明官方客户端界面的不算。"""
-    ws, http, _uploads = env
-    seats = "slots.register({ name: 'sidebar.panellist', id: 'x' }); slots.register({ name: 'main', key: 'x' })"
-
-    async def found(name: str, code: str, client: bool = True):
-        dsh = {"bundle": {"patch": "./cordis.patch.yml"}, **({"client": {"platform": "web"}} if client else {})}
-        made = await http.post(f"/api/workspaces/{ws}/plugins/uploads", headers=by("boss", **GZIP),
-                               content=tgz(name, code=code, manifest={"name": name, "version": "1.0.0", "dsh": dsh}))
-        assert made.status_code == 201, made.text
-        return made.json()
-
-    paged = await found("paged", seats)
-    assert "official-page" in paged["capabilities"] and "桌面端的插件页里打开" in paged["notes"][0]
-    assert "official-page" in (await found("minified", seats.replace("'", "`")))["capabilities"]
-    config = await found("config", "slots.register({ name: `plugins.bundle.config`, key: 'config' })")
+    seats = "ctx.slots.register({ name: 'sidebar.panellist', id: 'x' }); ctx.slots.register({ name: 'main', key: 'x' })"
+    assert (await made("paged", seats))["notes"] == []
+    assert "装上没有效果" in (await made("skin", "ctx.slots.register({ name: 'chat.header' })"))["notes"][0]
+    config = await made("config", "slots.register({ name: `plugins.bundle.config`, key: 'config' })")
     assert "official-config" in config["capabilities"] and "配置页在桌面端" in config["notes"][0]
-    assert "official-config" not in (await found("section", "['settings.section']", False))["capabilities"]
-    for name, code, client in (("plain", seats, False), ("row-only", seats.split(";")[0], True)):
-        assert "official-page" not in (await found(name, code, client))["capabilities"], name
+    assert "official-config" not in (await made("section", "['settings.section']", False))["capabilities"]
 
 
 async def test_package_names_of_builtin_plugins_are_reserved(env):
@@ -784,7 +861,7 @@ async def test_records_follow_the_installation_the_person_and_the_tier(sessionma
     await records.insert(ws, "alice", "team-desk", "drafts", {"text": "我的草稿"})
     assert (await records.me(ws, "bob", "team-desk"))["tier"] is None
 
-    # 转成空间插件、全员启用：空间那一份优先，共享表是空的（个人阶段的不带），按人的草稿跟着人走
+    # 转成空间插件、默认安装：空间那一份优先，共享表是空的（个人阶段的不带），按人的草稿跟着人走
     adopted = await http_free_adopt(uploads, ws, mine.id)
     await uploads.update("boss", ws, adopted, mode="on", grants={"role:editor": "use", "user:bob": "edit"})
     assert titles(await records.query(ws, "alice", "team-desk", "items", {})) == []

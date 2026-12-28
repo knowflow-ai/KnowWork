@@ -18,10 +18,11 @@ import { Skeleton } from '../../ui/Skeleton';
 import { toast } from '../../ui/toastStore';
 import { FileLinks, Markdown } from '../chat/components/Markdown';
 import { HtmlModeSwitch } from './HtmlModeSwitch';
+import { CodeView } from './CodeView';
 import { TextView } from './TextView';
 import type { PreviewLocate } from './locate';
 import { extensionOf, isEditableFormat, previewKindOf, type PreviewKind } from './previewKind';
-import { isFileGone, kindOf, previewKeyOf, useHeaderActions } from './previewFile';
+import { fillsFrame, isFileGone, kindOf, previewKeyOf, showsCode, useHeaderActions } from './previewFile';
 import { FileKindIcon } from '../../ui/FileKindIcon';
 import { BlobImage } from './BlobImage';
 import {
@@ -129,6 +130,7 @@ function Body({
   readonly wrap?: boolean;
 }) {
   const text = () => new TextDecoder('utf-8').decode(data);
+  if (showsCode(file, source, locate)) return <CodeView text={text()} name={file.name} wrap={wrap} />;
   if (source) return <TextView text={text()} wrap={wrap} />;
   switch (kind) {
     case 'pdf':
@@ -170,8 +172,8 @@ export function FilePreview({
   // 记下是哪个文件开了脚本：换一个文件预览时自动回到安全预览（关掉抽屉时整个卸载，状态随之清掉）
   const [scriptedId, setScriptedId] = useState<string>();
   const html = file !== undefined && previewKindOf(file.name) === 'html';
-  // HTML、PDF、Word 自己管滚动和留白（PDF 阅读器要贴边放缩放控件与页面底色，Word 的渲染自带灰底和页边）
-  const edgeToEdge = html || (file !== undefined && ['pdf', 'docx'].includes(kindOf(file)));
+  // HTML、PDF、Word、代码自己管滚动和留白（PDF 阅读器要贴边放缩放控件与页面底色，Word 的渲染自带灰底和页边）
+  const edgeToEdge = file !== undefined && fillsFrame(file, false, locate);
   const scripted = file !== undefined && scriptedId === file.id;
   const [actions, onGone] = useHeaderActions(file);
   if (!file) return null;
@@ -205,22 +207,7 @@ export function opensInEditor(file: PreviewFile): boolean {
   return file.edit !== undefined && file.docx === undefined && isEditableFormat(file.name);
 }
 
-/**
- * 右边这栏里不是文件的标签（插件界面，features/plugin-ui）：内容由调用方给，铺满、自己滚；标签条右端放调用方给的操作
- * （插件界面的「全屏」），没有文件操作。
- */
-export interface PaneView {
-  readonly kind: 'view';
-  readonly id: string;
-  readonly name: string;
-  readonly icon: ReactNode;
-  readonly content: ReactNode;
-  readonly actions?: ReactNode;
-}
-
-export type PaneItem = PreviewFile | PaneView;
-
-/** 右侧工作区里插件界面、扩展视图的标签正文：调用方给的操作放上面一行（例如插件界面的「全屏」），内容铺满 */
+/** 右侧工作区里扩展视图的标签正文：调用方给的操作放上面一行，内容铺满 */
 export function ViewTabBody({
   name,
   content,

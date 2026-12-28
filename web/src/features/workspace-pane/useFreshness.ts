@@ -1,5 +1,5 @@
 /**
- * 文件标签跟着文件变，照官方文件预览（dsh-client-ui-sidebar-documentpreview 0.2.3-alpha.4 的 TextPreview：元数据的版本号
+ * 文件标签跟着文件变，照官方文件预览（dsh-client-ui-sidebar-documentpreview 0.4.0-rc.1 的 TextPreview：元数据的版本号
  * 变了、开着自动刷新（官方默认开、开关藏着）就重新读；读不到元数据时在头部上方说一句、已经读到的内容留着）：
  * - 打开时先问一次版本号记下；来源说可能变了（云端每轮回答结束、本机文件夹有变化）再问，版本号不一样才重新读，
  *   所以 Office 转 PDF 这种不会每轮都重转；

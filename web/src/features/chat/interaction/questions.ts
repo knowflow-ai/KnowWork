@@ -1,5 +1,5 @@
 /**
- * 待答的提问 → 官方提问卡片要的 PendingQuestion（@deepseek-ai/dsh-client-ui-user-questions 0.2.3-alpha.4 contract/slots.ts）。
+ * 待答的提问 → 官方提问卡片要的 PendingQuestion（@deepseek-ai/dsh-client-ui-user-questions 0.4.0-rc.1 contract/slots.ts）。
  * 官方由远程事件（user-questions/request）建它、接上宿主的等待；我们的题来自业务服务的对话状态（state.questions），
  * 作答走业务服务的作答接口，两条官方通道都接到它上面：
  * - 前台还在等（open）：官方「瀑布」通道。提交后卡片保持「提交中」、草稿留着，直到对话状态里这题结束才关掉（官方同样
@@ -9,9 +9,11 @@
  * 以截止时间接上瀑布通道，官方卡片自己倒数、聚焦与填写时冻结、「慢慢回答」时停下；页面开着期间每 15 秒续约认领，执行的
  * 一方照官方「有客户端认领就不自己到期」；官方倒数到零时在瀑布上 reject('ASK_TIMED_OUT')，这里报给执行的一方结束前台等待。
  * 不给倒计时的来源（本机对话是官方 legacy 模式）、不限时的题照旧按不限时显示。
+ * 题在本页提交之前就结束的（停止了回答、别处答了）：照官方以 withdrawn 摘掉瀑布，已经选好填好的由官方卡片退回输入框
+ * （QuestionSeat 的 appendToDraft），不跟着卡片一起没了。
  * 每题一个对象，按对话缓存（卡片的草稿、收起状态按它的 key 记）；题结束（答了、关了、不在了）时 close()，官方据此清草稿。
  */
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useState } from 'react';
 import { PendingQuestion } from '@deepseek-ai/dsh-client-ui-user-questions/src/client/contract/slots.ts';
 import type { QuestionAnswer } from '../../../api/conversations';
 import type { QuestionCountdown } from '../sources';
@@ -30,6 +32,9 @@ interface Waterfall {
   reject(code: string): void;
   delegate(): void;
 }
+
+/** 本页提交了、还没失败的题：它结束是因为答上了，不用退回 */
+const submitted = new WeakSet<PendingQuestion>();
 
 const cache = new Map<string, Map<string, PendingQuestion>>();
 const waterfalls = new WeakMap<PendingQuestion, Waterfall>();
@@ -107,8 +112,11 @@ function arm(conversationId: string, view: QuestionView, pending: PendingQuestio
   const waterfall: Waterfall = {
     deadline,
     resolve: (answer) => {
+      submitted.add(pending);
       void submit(conversationId, view.id, answer.answers).then((ok) => {
-        if (!ok) useInteractionStore.getState().retry(view.id);
+        if (ok) return;
+        submitted.delete(pending);
+        useInteractionStore.getState().retry(view.id);
       });
     },
     // 官方倒数到零（PendingQuestion.timeout）：报给执行的一方，它以 ASK_TIMED_OUT 结束前台等待，模型先继续；题已经结束
@@ -173,7 +181,8 @@ export function usePendingQuestions(
       })),
     [conversationId, open, countdown],
   );
-  useEffect(() => {
+  // 布局阶段就收尾：卡片卸载时（被动副作用的清理）官方要已经看到「结束了、是被撤回的」，才会把草稿退回输入框
+  useLayoutEffect(() => {
     const known = questionsOf(conversationId);
     for (const { view, pending } of live) {
       // 前台等待结束、模型先继续了：换成远程作答通道
@@ -182,11 +191,15 @@ export function usePendingQuestions(
     const still = new Set(live.map(({ view }) => view.id));
     for (const [id, pending] of known) {
       if (still.has(id)) continue;
+      const waterfall = waterfalls.get(pending);
+      const unanswered = questions.some((view) => view.id === id && view.status === 'closed');
+      if (waterfall !== undefined && (unanswered || !submitted.has(pending)))
+        pending.detachWaterfall(waterfall as never, true);
       pending.close();
       known.delete(id);
       useInteractionStore.getState().reveal(conversationId, id);
     }
-  }, [conversationId, live]);
+  }, [conversationId, live, questions]);
   // 前台还在等的新题：问执行的一方还剩多久，限时的接上官方倒计时（每题只问一次；问不到就按不限时显示）
   useEffect(() => {
     if (countdown === undefined) return;

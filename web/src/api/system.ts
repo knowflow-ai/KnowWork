@@ -1,6 +1,6 @@
 /**
- * 系统设置接口（server/src/knowwork_server/system/api.py）：品牌（名称、Logo、主题色）与系统信息。
- * 品牌不用登录就能取（登录页也要显示）；修改与系统信息只给系统管理员。
+ * 系统级接口（server/src/knowwork_server/system/api.py）：生效的品牌、「品牌定制」插件的配置、系统信息。
+ * 生效的品牌不用登录就能取（登录页也要显示）；配置与系统信息只给系统管理员。
  */
 import { request } from './http';
 import { isRecord, str } from './parse';
@@ -36,13 +36,17 @@ export const DEFAULT_BRAND: Brand = { name: 'KnowWork', logoUrl: null, theme: 'd
 export const DEFAULT_MARK = '/brand/knowwork-mark.svg';
 export const DEFAULT_LETTER_K = '/brand/knowwork-k.svg';
 
-function parseBrand(value: unknown): Brand {
+/** 只认本站的 Logo 地址，免得被塞进外链 */
+function ownLogo(value: unknown): string | null {
+  const url = str(value);
+  return url?.startsWith('/api/brand/logo') ? url : null;
+}
+
+export function parseBrand(value: unknown): Brand {
   if (!isRecord(value)) return DEFAULT_BRAND;
-  const logoUrl = str(value.logo_url);
   return {
     name: str(value.name)?.trim() || DEFAULT_BRAND.name,
-    // 只认本站的 Logo 地址，免得被塞进外链
-    logoUrl: logoUrl?.startsWith('/api/brand/logo') ? logoUrl : null,
+    logoUrl: ownLogo(value.logo_url),
     theme: themeColorOf(value.theme),
   };
 }
@@ -112,23 +116,66 @@ export function validateLogo(file: File): string | null {
   return null;
 }
 
-export async function renameBrand(name: string): Promise<Brand> {
-  const value = name.trim();
-  return parseBrand(
-    await request<unknown>('/api/system/brand', { method: 'PUT', body: { name: value || null } }),
-  );
+export const MAX_PERSONA = 2000;
+
+/** 配置里一起保存的几项文字；空串是没填（名称、介绍用默认的） */
+export interface BrandText {
+  readonly name: string;
+  readonly theme: ThemeColor;
+  /** 智能体介绍 */
+  readonly persona: string;
 }
 
-export async function uploadLogo(file: File): Promise<Brand> {
+/** 「品牌定制」插件里填的内容；停用时照样在，只是不生效 */
+export interface BrandConfig extends BrandText {
+  readonly enabled: boolean;
+  readonly logoUrl: string | null;
+  /** 没写智能体介绍时实际用的，按平台名称生成 */
+  readonly defaultPersona: string;
+}
+
+function parseBrandConfig(value: unknown): BrandConfig {
+  const record = isRecord(value) ? value : {};
+  return {
+    enabled: record.enabled === true,
+    name: str(record.name) ?? '',
+    theme: themeColorOf(record.theme),
+    persona: str(record.persona) ?? '',
+    logoUrl: ownLogo(record.logo_url),
+    defaultPersona: str(record.default_persona) ?? '',
+  };
+}
+
+const BRAND_PATH = '/api/system/brand';
+/** 导出品牌包的下载地址 */
+export const BRAND_PACKAGE_URL = `${BRAND_PATH}/package`;
+
+const fileForm = (file: File): FormData => {
   const form = new FormData();
   form.append('file', file, file.name);
-  return parseBrand(await request<unknown>('/api/system/brand/logo', { method: 'PUT', form }));
+  return form;
+};
+
+export async function getBrandConfig(): Promise<BrandConfig> {
+  return parseBrandConfig(await request<unknown>(BRAND_PATH));
 }
 
-export async function setBrandTheme(theme: ThemeColor): Promise<Brand> {
-  return parseBrand(await request<unknown>('/api/system/brand/theme', { method: 'PUT', body: { theme } }));
+export async function saveBrand({ name, theme, persona }: BrandText): Promise<BrandConfig> {
+  const body = { name: name.trim() || null, theme, persona: persona.trim() || null };
+  return parseBrandConfig(await request<unknown>(BRAND_PATH, { method: 'PUT', body }));
 }
 
-export async function resetLogo(): Promise<Brand> {
-  return parseBrand(await request<unknown>('/api/system/brand/logo', { method: 'DELETE' }));
+export async function uploadLogo(file: File): Promise<BrandConfig> {
+  const form = fileForm(file);
+  return parseBrandConfig(await request<unknown>(`${BRAND_PATH}/logo`, { method: 'PUT', form }));
+}
+
+export async function resetLogo(): Promise<BrandConfig> {
+  return parseBrandConfig(await request<unknown>(`${BRAND_PATH}/logo`, { method: 'DELETE' }));
+}
+
+/** 整份换成品牌包里的 */
+export async function importBrandPackage(file: File): Promise<BrandConfig> {
+  const form = fileForm(file);
+  return parseBrandConfig(await request<unknown>(BRAND_PACKAGE_URL, { method: 'POST', form }));
 }

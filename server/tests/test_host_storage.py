@@ -87,3 +87,18 @@ async def test_names_follow_the_official_rule(client, unit, path):
     bad_table = await client.put(f"{BASE}/{unit}/record", headers=AUTH,
                                  json={"table": "Tasks", "key": "k", "value": 1, "version": 1})
     assert bad_table.status_code == 422
+
+
+async def test_upgrading_replaces_the_whole_unit_only_from_the_expected_version(client, unit):
+    """宿主升级后把旧格式的单元转好整份换掉：只在库里还是那个旧版时换，换过的、版本对不上的都不动"""
+    old = {"version": 1, "global": {"n": 1}, "tables": {"sessions": {"a": {"bindings": []}, "gone": {}}}}
+    new = {"version": 2, "global": {"n": 2}, "tables": {"sessions": {"a": {"chat": "bot|c1"}}}}
+    missing = await client.put(f"{BASE}/{unit}?replaces=1", headers=AUTH, json=new)
+    assert missing.status_code == 409
+    await client.put(f"{BASE}/{unit}", headers=AUTH, json=old)
+    assert (await client.put(f"{BASE}/{unit}?replaces=3", headers=AUTH, json=new)).status_code == 409
+    assert (await client.get(f"{BASE}/{unit}", headers=AUTH)).json()["version"] == 1
+
+    assert (await client.put(f"{BASE}/{unit}?replaces=1", headers=AUTH, json=new)).status_code == 201
+    assert (await client.get(f"{BASE}/{unit}", headers=AUTH)).json() == {"name": unit, **new}
+    assert (await client.put(f"{BASE}/{unit}?replaces=1", headers=AUTH, json=old)).status_code == 409

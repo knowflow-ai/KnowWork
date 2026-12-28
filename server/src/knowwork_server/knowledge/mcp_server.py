@@ -16,7 +16,7 @@ from .models import MetaFilter
 from .reader import KnowledgeReader, ReadBody, SearchBody
 
 PATH = "/api/v1/mcp"
-TITLE = "KnowWork 知识检索"
+TITLE = "知识检索"
 INSTRUCTIONS = ("检索企业知识库。先用 knowledge_bases 看能查哪些库、有哪些元数据字段，再用 knowledge_search 检索，"
                 "需要上下文时用 knowledge_read 从结果里的 span_ref 接着读。回答时注明出处（title、locator）。")
 STRINGS = {"type": ["array", "null"], "items": {"type": "string"}}

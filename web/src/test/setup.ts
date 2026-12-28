@@ -71,6 +71,11 @@ if (typeof window.CSS?.supports !== 'function') {
 }
 
 // jsdom 没有 Element.getAnimations，官方右侧栏全屏滑入时等动画结束要用它。
+// 代码查看器（CodeMirror）量字宽要用，jsdom 没有
+if (typeof Range.prototype.getClientRects !== 'function') {
+  Range.prototype.getClientRects = () => [] as unknown as DOMRectList;
+  Range.prototype.getBoundingClientRect = () => new DOMRect();
+}
 if (typeof Element.prototype.getAnimations !== 'function') {
   Element.prototype.getAnimations = () => [];
 }

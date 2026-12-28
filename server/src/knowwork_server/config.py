@@ -6,7 +6,7 @@
 
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -72,6 +72,9 @@ class Settings(BaseSettings):
     master_key: SecretStr = Field(min_length=MIN_MASTER_KEY_LENGTH)
     master_key_file: Path | None = None
 
+    # 放品牌包的目录（部署目录的 brand/）：首次启动、还没设过品牌时套用里面的 zip（system/brand_package.py）
+    brand_dir: Path | None = None
+
     # 公开端口对浏览器与 SDK；内部端口只给宿主回调，只监听容器内网，网关不转发。
     public_host: str = "0.0.0.0"
     public_port: int = Field(default=8000, ge=1, le=65535)
@@ -98,12 +101,6 @@ class Settings(BaseSettings):
     plugin_trial: str = Field(default="off", pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     # 从 npm 添加插件时用的软件源（在会话沙箱里取，要沙箱能访问它）；国内可以换成镜像站，或公司自己的 npm 仓库
     plugin_npm_registry: str = Field(default="https://registry.npmjs.org", pattern=r"^https?://[^\s'\"]+$")
-    # 插件界面联网（方案 tech-design-plugin-ui 8.3）：界面在清单里声明能连的地址（connectDomains）、能加载资源的地址
-    # （resourceDomains），照 ChatGPT Apps 的 widgetCSP。off（默认）声明了也不生效，界面什么地址都连不了；on 按清单放行。
-    # plugin_ui_domains 是部署允许的地址（逗号分隔，写法同清单，可以写 https://*.corp.com）：设了就只放行清单里落在它里面的，
-    # 清单写 * 的只放行这几个
-    plugin_ui_network: Literal["off", "on"] = "off"
-    plugin_ui_domains: str = ""
     # docker：镜像（同共享宿主的镜像）、宿主那张内部网络的名字、容器的内存上限
     plugin_host_image: str = ""
     plugin_host_network: str = ""

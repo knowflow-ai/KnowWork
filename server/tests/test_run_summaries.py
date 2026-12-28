@@ -77,6 +77,9 @@ async def test_a_turn_is_running_at_start_and_complete_at_the_end(env):
     assert (done.status, done.end_reason, done.question, done.tools, done.facts, done.user_id) == (
         "completed", "completed", "合同有哪些条款", ["knowledge_search", "knowledge_read"],
         {"knowledge": {"searches": 2, "cited": 1}}, "alice")
+    async with sessionmaker() as session:
+        stored = await session.scalar(select(RunSummary.answer).where(RunSummary.conversation_id == cid, RunSummary.turn == 2))
+    assert stored == "付款分两期", "回答存成可搜的文字"
     assert (done.started_at, done.ended_at) == (datetime.fromtimestamp(START / 1000, UTC),
                                                 datetime.fromtimestamp(END / 1000, UTC))
     assert [(e.turn, e.question, e.answer, e.status, e.user_id) for e in seen] == [

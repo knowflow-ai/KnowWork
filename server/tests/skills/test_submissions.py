@@ -75,8 +75,10 @@ async def test_approve_copies_into_workspace_then_updates_it(env):
     assert (await subs.latest(actor("dave")))[view.id].status == "approved"
     with pytest.raises(SkillConflict):
         await subs.approve(actor("bob"), sub.id)
-    # 第一次进空间同新建的空间技能，默认全体成员可用；发布后别人的会话里就有
+    # 第一次进空间全体成员可用，但只放进市场：发布后别人自己装了会话里才有
     await svc.publish(actor("bob"), copy.id)
+    assert await env.skills.delivery.catalog.for_session("ws1", "carol") == ()
+    await env.skills.available.set_installed("ws1", "carol", f"workspace:{copy.id}", True)
     assert [e.name for e in await env.skills.delivery.catalog.for_session("ws1", "carol")] == ["my-notes"]
 
     await svc.replace_draft(actor("dave"), view.id, skill_zip("my-notes", version="2.0.0", body="改过", **EXTRACT),
@@ -85,11 +87,37 @@ async def test_approve_copies_into_workspace_then_updates_it(env):
     detail = await subs.detail(actor("bob"), second.id)
     assert detail.content.strip() == "改过" and detail.target is not None
     assert detail.target.skill_id == copy.id and detail.target.content.strip() == "按步骤抽取合同字段。"
+    await svc.set_enabled(actor("bob"), copy.id, False)
     updated = await subs.approve(actor("bob"), second.id, publish=True)
+    assert updated.enabled, "通过并上架：下架着的重新上架"
     assert updated.id == copy.id, "以后的提交是同一个空间技能的新版本"
     assert (updated.status, updated.published_version, updated.has_unpublished_changes) == ("published", "2.0.0",
                                                                                           False)
     assert (await subs.latest(actor("dave")))[view.id].target_skill_id == copy.id
+
+
+async def test_reviewer_decides_default_install_every_time(env):
+    """审核时勾了默认安装就替成员装好；下一版没勾就取消；接口没给就保持原来的。"""
+    svc, subs, catalog = env.skills.service, env.skills.submissions, env.skills.delivery.catalog
+
+    async def reviewed(default_install):
+        sub = await subs.submit(actor("dave"), view.id)
+        return await subs.approve(actor("bob"), sub.id, publish=True, default_install=default_install)
+
+    async def next_version(version):
+        await svc.replace_draft(actor("dave"), view.id, skill_zip("my-notes", version=version, body=version, **EXTRACT),
+                                scope="personal")
+        sub = await subs.submit(actor("dave"), view.id)
+        return (await subs.detail(actor("bob"), sub.id)).target.default_install
+
+    view = await mine(env)
+    assert (await reviewed(True)).default_install
+    assert [e.name for e in await catalog.for_session("ws1", "carol")] == ["my-notes"], "没装过也有"
+    assert await next_version("2.0.0") is True
+    assert (await reviewed(None)).default_install
+    await next_version("3.0.0")
+    assert not (await reviewed(False)).default_install
+    assert await catalog.for_session("ws1", "carol") == ()
 
 
 async def test_identical_version_already_in_workspace_is_not_resubmitted(env):

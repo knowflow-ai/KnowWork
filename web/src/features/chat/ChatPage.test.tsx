@@ -130,11 +130,11 @@ describe('ChatPage', () => {
     expect(
       calls
         .map((c) => c.url)
-        // 后台自动拉的（产物、@ 候选、每轮的赞踩、可选的回答方式、对话的范围、插件界面、新对话页「+」要列的我的插件、
+        // 后台自动拉的（产物、@ 候选、每轮的赞踩、可选的回答方式、对话的范围、这段对话的插件、新对话页 @ 要列的我的插件、
         // 可选的模型、输入框上面「别的对话在等你」读的会话列表、看着的对话标已读）不算
         .filter(
           (url) =>
-            !/\/(artifacts|mention-options|feedback|answer-modes|scope|plugin-uis|me\/plugins\/uploads|read)$/.test(
+            !/\/(artifacts|mention-options|feedback|answer-modes|scope|conversations\/[^/]+\/plugins|me\/plugins\/uploads|read)$/.test(
               url,
             ) &&
             !url.includes('/chat-models') &&
@@ -314,7 +314,35 @@ describe('ChatPage', () => {
     expect(screen.getByText('合同.docx')).toBeInTheDocument();
   });
 
-  it('一轮还在跑时发的消息排着队，点停止后官方连它一起取消：气泡和「思考中」都去掉，原文放回输入框', async () => {
+  it('一轮还在跑时发的消息排着队，点停止后留在排队栏里：不显示「思考中」，点「继续发送队列」接着发', async () => {
+    renderWithApp(<ChatPage />, { route: '/chat/c1', path: '/chat/:conversationId' });
+    act(() => streams[0]?.onStatus?.('connected'));
+    push(ev.runStarted(1, 5));
+    await userEvent.type(screen.getByRole('textbox'), '只看线上渠道');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(calls.some((c) => c.url.endsWith('/c1/messages'))).toBe(true));
+    push(
+      wire({
+        id: '2',
+        type: 'item.updated',
+        run: null,
+        item: 'queue',
+        kind: 'queue',
+        data: { items: [{ id: 'm1', text: '只看线上渠道' }] },
+      }),
+    );
+    push(ev.runCancelled(3, 5));
+    const resume = await screen.findByRole('button', { name: '继续发送队列' });
+    expect(screen.getAllByText('只看线上渠道')).toHaveLength(1);
+    expect(screen.queryByText('思考中')).not.toBeInTheDocument();
+    expect(screen.getByRole('textbox')).toHaveValue('');
+    await userEvent.click(resume);
+    await waitFor(() =>
+      expect(calls.some((c) => c.url.endsWith('/c1/queue/resume') && c.method === 'POST')).toBe(true),
+    );
+  });
+
+  it('排着队的消息被宿主取消了（会话重开、内部停止）：气泡和「思考中」都去掉，原文放回输入框', async () => {
     renderWithApp(<ChatPage />, { route: '/chat/c1', path: '/chat/:conversationId' });
     act(() => streams[0]?.onStatus?.('connected'));
     push(ev.runStarted(1, 5));
@@ -603,7 +631,7 @@ describe('ChatPage', () => {
     // 审批卡片照官方接管输入框的位置：输入框藏起来（不卸载），卡片上「允许一次」
     expect(screen.getByText('需要写入文件')).toBeInTheDocument();
     expect(screen.queryByRole('textbox')).toBeNull();
-    await userEvent.click(screen.getByRole('button', { name: '允许一次' }));
+    await userEvent.click(screen.getByRole('button', { name: '允许' }));
     await waitFor(() =>
       expect(
         calls.find((c) => c.url === '/api/workspaces/default/conversations/c1/approvals/ap1')?.body,

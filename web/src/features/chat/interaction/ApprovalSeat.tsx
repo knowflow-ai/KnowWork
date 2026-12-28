@@ -1,7 +1,8 @@
 /**
- * 输入框位置上的审批卡片：直接用官方共享审批卡片 ApprovalCard（@deepseek-ai/dsh-client-ui-approval 0.2.3-alpha.4）。
+ * 输入框位置上的审批卡片：直接用官方共享审批卡片 ApprovalCard（@deepseek-ai/dsh-client-ui-approval 0.4.0-rc.1）。
  * 官方说明这张卡片「调用方各自给作答方式」：官方工具审批只给允许一次、拒绝（ApprovalPanel），我们照它的写法接上业务服务的
- * 审批接口，另给「始终允许」= 以前的「本会话内同类操作不再询问」（执行的一方记得住授权时才给；范围仍是这段对话，所以写明）。
+ * 审批接口，另给官方的勾选框 = 「本对话内不再询问同类操作」（执行的一方记得住授权时才给；范围仍是这段对话，所以写明）。
+ * 记得住的只有允许：勾了再点拒绝，照样只拒绝这一次（文案写「允许后」）。
  * 键盘（详情区 Enter 允许一次、Esc 拒绝）、提交中锁住、提交失败回到可点，都是官方卡片自己的。
  * 扩展工具在插槽 chat.tools 登记了审批明细的（例如改语义模型），画在官方卡片的详情区（conversation.approval.detail）。
  */
@@ -49,7 +50,14 @@ export function ApprovalSeat({
     canAnswer: () => approval.status === 'pending',
     onAllow: () => decide(approval.id, true, false),
     onReject: () => decide(approval.id, false, false),
-    ...(rememberable ? { onAlways: () => decide(approval.id, true, true) } : {}),
+    ...(rememberable
+      ? {
+          remember: {
+            onAllow: () => decide(approval.id, true, true),
+            onReject: () => decide(approval.id, false, false),
+          },
+        }
+      : {}),
     t: approvalT,
     renderSlot: (name: string) =>
       name === 'conversation.approval.detail' && Details && step ? (

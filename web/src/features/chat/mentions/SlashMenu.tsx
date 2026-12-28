@@ -5,7 +5,6 @@
  */
 import { Bolt, Terminal } from '@openai/apps-sdk-ui/components/Icon';
 import { Link } from 'react-router';
-import { MY_PLUGINS } from '../../admin/plugins/queries';
 import { cx } from '../../../ui/cx';
 import { pointerMoved, useScrollIntoView } from './scrollActive';
 import type { MouseEvent } from 'react';
@@ -116,11 +115,11 @@ export function SlashMenu({
         ) : null}
         {unopened.length > 0 ? (
           <div className="kw-mention-empty">
-            可选的插件「{unopened.join('」「')}」你还没打开，到
-            <Link className="kw-link" to={MY_PLUGINS} onMouseDown={keep}>
+            市场里的插件「{unopened.join('」「')}」你还没装，到
+            <Link className="kw-link" to="/plugins" onMouseDown={keep}>
               插件页
             </Link>
-            里打开后，新开的对话就有它的命令
+            里装上，新开的对话就有它的命令
           </div>
         ) : null}
       </div>

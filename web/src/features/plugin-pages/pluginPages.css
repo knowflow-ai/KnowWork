@@ -1,0 +1,22 @@
+/* 插件的整页、右侧标签：我们只给大小和滚动，里面由插件自己排 */
+.kw-plugin-place {
+  height: 100%;
+  overflow: auto;
+}
+
+/* 插件的内容出错时官方渲染器只留一个空的占位：给一句话，别让人对着空白 */
+.kw-plugin-place [data-slot-error]::after {
+  content: '这里的内容出错了，刷新页面再试；还不行请联系插件的作者';
+  display: block;
+  padding: 48px 24px;
+  text-align: center;
+  color: var(--color-text-secondary);
+}
+
+.kw-plugin-menu-icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+}

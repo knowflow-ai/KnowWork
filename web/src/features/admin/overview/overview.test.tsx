@@ -42,7 +42,7 @@ const insights = (failed: number, disliked: number) => ({
 const uploads = (submitted: boolean) => ({
   plugins: [],
   member_plugins: [{ id: 'pi_1', name: 'team-expense', scope: 'personal', owner: 'u-a', submitted }],
-  settings: { allow_personal: true, allow_personal_device: true, blocked: [] },
+  settings: { allow_personal: true, blocked: [] },
   cloud_available: true,
 });
 const pending = {
@@ -84,8 +84,8 @@ describe('后台总览', () => {
       'href',
       '/admin/skills?tab=pending',
     );
-    expect(await screen.findByText('个成员提交的插件等你处理')).toBeInTheDocument();
-    expect(within(todo('个成员提交的插件等你处理')).getByRole('link')).toHaveAttribute(
+    expect(await screen.findByText('个插件等你审核')).toBeInTheDocument();
+    expect(within(todo('个插件等你审核')).getByRole('link')).toHaveAttribute(
       'href',
       '/admin/plugins?tab=members',
     );

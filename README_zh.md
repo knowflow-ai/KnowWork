@@ -10,7 +10,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.2.2-2b7de9" alt="Version: v0.2.2"></a>
+  <a href="https://github.com/knowflow-ai/KnowWork/releases"><img src="https://img.shields.io/badge/version-v0.2.3-2b7de9" alt="Version: v0.2.3"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache%202.0-blue" alt="License: Apache 2.0"></a>
   <a href="https://www.npmjs.com/package/@deepseek-ai/dsh"><img src="https://img.shields.io/badge/built%20on-DeepSeek%20Harness-4D6BFE" alt="Built on DeepSeek Harness"></a>
 </p>
@@ -38,7 +38,7 @@
 | 写操作有人批，每一步能回看 | 写入类和高风险的工具调用先由发起人批准；每一轮逐步回看，人和 Agent 的操作分开审计 |
 | 用量算得清 | 按人、按模型统计 token 与费用 |
 
-**Apache 2.0，没有附加条款。** 可以商用，可以改名、换 Logo、贴牌交付给客户；产品名和 Logo 在系统设置里就能换。
+**Apache 2.0，没有附加条款。** 可以商用，可以改名、换 Logo、贴牌交付给客户；产品名和 Logo 在「插件 → 品牌定制」里就能换。
 
 ## 演示
 
@@ -239,7 +239,7 @@ cd server && uv sync && uv run python ../scripts/dev_stack.py
 
 **持续兼容 DSH。** KnowWork 不 fork DSH，具体做法有三条。
 
-- 所有 `@deepseek-ai/*` 包锁在同一个版本（当前 `0.2.3-alpha.4`）；
+- 所有 `@deepseek-ai/*` 包锁在同一个版本（当前 `0.4.0-rc.1`）；
 - 升级前先跑预检和准入测试（建会话、执行、取消、恢复、技能加载、子 Agent、工具桥等），通过才换版本；
 - DSH 发新版本后跟进升级，DSH 自带的新能力直接用上。
 
@@ -333,7 +333,7 @@ cd server && uv sync && uv run python ../scripts/dev_stack.py
 |---|---|
 | 登录 | 账号密码、邀请注册、OIDC 单点登录；登录失败有限流 |
 | API Key | 个人 API Key 只存哈希，限定权限范围，可设过期、可吊销 |
-| 品牌 | 产品名称和 Logo 可以在系统设置里换成自己的 |
+| 品牌 | 名称、Logo、主题色和智能体的自我介绍都能换成自己的，还能导出成品牌包给下一套部署用 |
 
 ### 部署与运维
 
@@ -350,7 +350,7 @@ cd server && uv sync && uv run python ../scripts/dev_stack.py
 
 ## 现状与路线图
 
-当前版本 v0.2.2，接口和数据结构在 1.0 之前还可能变。已知限制见 [CHANGELOG.md](CHANGELOG.md)。
+当前版本 v0.2.3，接口和数据结构在 1.0 之前还可能变。已知限制见 [CHANGELOG.md](CHANGELOG.md)。
 
 接下来要做：技能验证台（用例、结构断言、草稿版对比发布版）、场景包、固定工作流的界面、备份与恢复、禁用账号。
 

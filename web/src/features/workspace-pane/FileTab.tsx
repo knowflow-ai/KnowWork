@@ -1,5 +1,5 @@
 /**
- * 右侧工作区里一个文件标签：头部与正文那一行照官方文件预览（dsh-client-ui-sidebar-documentpreview 0.2.3-alpha.4 的
+ * 右侧工作区里一个文件标签：头部与正文那一行照官方文件预览（dsh-client-ui-sidebar-documentpreview 0.4.0-rc.1 的
  * PreviewFrame、TextPreview），正文仍是我们的阅读器（preview/FilePreview：PDF、Word、表格、网页、Markdown、文本、图片，
  * 能编辑的 Office 进编辑器）。
  * 头部从左到右，同官方的顺序：
@@ -26,7 +26,7 @@ import {
 import { useContextMenu } from '../../official/contextMenu';
 import { cx } from '../../ui/cx';
 import { opensInEditor, PreviewContent, type PreviewFile } from '../preview/FilePreview';
-import { EDGE_TO_EDGE, kindOf, previewKeyOf, useHeaderActions } from '../preview/previewFile';
+import { fillsFrame, kindOf, previewKeyOf, useHeaderActions } from '../preview/previewFile';
 import { previewViewsOf, type PreviewView } from '../preview/views';
 import { NavigatorBeside, NavigatorToggleFor } from './FilesPage';
 import { pathOfAddress } from './pane';
@@ -88,7 +88,7 @@ export function FileTab({
     [setGoneId],
   );
   const { getTriggerProps } = useContextMenu();
-  const padded = !editing && (source || !EDGE_TO_EDGE.includes(kind));
+  const padded = !editing && !fillsFrame(file, source);
   return (
     <section className="kw-file-tab" aria-label={file.name}>
       {gone ? (

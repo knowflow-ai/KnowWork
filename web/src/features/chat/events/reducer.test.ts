@@ -106,20 +106,6 @@ describe('chatReducer 正常轮次', () => {
     expect(state.runs['run-2']!.steps).toHaveLength(1);
   });
 
-  it('子任务显示为步骤并记录结果', () => {
-    const state = fold([
-      ev.runStarted(1),
-      ev.subagent(2, 'child-1'),
-      ev.subagent(3, 'child-1', true, 'completed'),
-      ev.subagent(4, 'child-2'),
-      ev.subagent(5, 'child-2', true, 'failed'),
-    ]);
-    expect(state.runs['run-1']!.steps.map((s) => [s.kind, s.name, s.status])).toEqual([
-      ['subagent', '子任务', 'done'],
-      ['subagent', '子任务', 'error'],
-    ]);
-  });
-
   it('事件丢失与技能门失败记成可读的问题，重复的不再追加', () => {
     const state = fold([
       ev.runStarted(1),

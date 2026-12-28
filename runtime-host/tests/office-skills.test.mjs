@@ -63,6 +63,7 @@ test('业务服务能问到自带技能清单（技能页与 @ 菜单列出来�
     assert.equal(status, 200)
     assert.deepEqual(skills.map(s => s.name), ['diagram', 'office-docx', 'office-pptx', 'office-xlsx', 'read-document'])
     assert.ok(skills.every(s => s.description.length > 0 && s.userInvocable === true))
+    assert.ok(skills.every(s => s.content.length > 0 && !s.content.startsWith('---')), '带正文，不含开头的声明')
   } finally {
     await host.stop()
   }

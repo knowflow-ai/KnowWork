@@ -22,7 +22,7 @@ dsh-plugin-detail，0.2.2-rc.5）的取法从包里读，同样只读文件、�
 - 组件清单：配置补丁里插入的那几行（cordis:group 分组展开），用包本身的就用上面的标题和说明，别的只写模块名
   （官方对子路径插件读它导出的语言文件，要执行代码才知道，这里不做）。
 
-界面清单（package.json 的 knowwork 字段：工具、只给界面的工具、界面）另在 ui_manifest.py 读和检查。
+package.json 的 knowwork 字段（工具、后端）和官方客户端页面另在 page_manifest.py 读和检查。
 """
 
 import hashlib
@@ -38,8 +38,8 @@ from dataclasses import dataclass, field
 import yaml
 
 from .data_tables import TablesInvalid, parse_tables
+from .page_manifest import PageInvalid, PageManifest, client_file, read_backend, read_client, read_tools
 from .placement import foreign_modules
-from .ui_manifest import ManifestInvalid, UiManifest, read_ui_manifest
 
 MAX_ARCHIVE_BYTES = 100 * 1024 * 1024
 MAX_UNPACKED_BYTES = 400 * 1024 * 1024
@@ -64,10 +64,6 @@ NAME_PATTERN = re.compile(r"^(?:@[a-z0-9][a-z0-9._-]{0,48}/)?[a-z0-9][a-z0-9._-]
 VERSION_PATTERN = re.compile(r"^[0-9]+\.[0-9]+\.[0-9]+[0-9A-Za-z.+-]{0,40}$")
 _CODE_SUFFIXES = (".js", ".mjs", ".cjs", ".ts", ".mts", ".cts")
 
-OFFICIAL_PAGE = "official-page"
-# 官方客户端里有自己一页的插件：侧栏登记一个入口、主区登记同名的一页，两个插槽名写在同一个文件里（压缩过的
-# 代码用反引号写字符串，三种引号都认）。注释里碰巧都提到的会认错，只是多一个入口，打开后页面照实说没有
-_PAGE_SEATS = (re.compile(r"""['"`]sidebar\.panellist['"`]"""), re.compile(r"""['"`]main['"`]"""))
 OFFICIAL_CONFIG = "official-config"
 # 官方客户端里有配置页的插件：往官方插件管理页的配置插槽，或官方设置里登记了自己的（桌面端单页模式能单独打开）
 _CONFIG_SEAT = re.compile(r"""['"`](?:plugins\.(?:bundle|row)\.config|settings\.section)['"`]""")
@@ -86,7 +82,6 @@ _CAPABILITIES: tuple[tuple[str, re.Pattern[str] | None], ...] = (
     # 用调它的智能体调这段对话里的工具（知识库、MCP）、派子智能体：权限不超过用的人，列出来给审批的人看
     ("agent-tools", re.compile(r"\.tools\.execute\s*\(")),
     ("subagents", re.compile(r"\bstartActivation\s*\(")),
-    (OFFICIAL_PAGE, None),  # 官方客户端里自己的一页，见 _PAGE_SEATS
     (OFFICIAL_CONFIG, _CONFIG_SEAT),
 )
 CAPABILITY_KEYS = tuple(key for key, _ in _CAPABILITIES)
@@ -102,6 +97,9 @@ _FS_WRITE = re.compile(r"(?<!ctx\.fs\.)\b(?:writeFile|appendFile|mkdir|mkdtemp|u
 _OFFICIAL_IMPORT = re.compile(r"""(?:from\s*|import\s*\(?\s*|require\s*\(\s*)['"](@deepseek-ai/[a-z0-9][a-z0-9._-]*)""")
 _BUNDLED_OFFICIAL = re.compile(r"^node_modules/(@deepseek-ai/[a-z0-9][a-z0-9._-]*)/")
 # 代码里的相对引用（import … from './x'、import('../x')、require('./x')）：宿主代码不许引 ui/ 下的文件（见 _scannable）
+# startActivation({ … outputSchema … })：只看调用附近，别的地方（带进来的 MCP 库等）出现 outputSchema 不算
+_OLD_SUBAGENT_RESULT = re.compile(r"\bstartActivation\s*\([\s\S]{0,1500}?\boutputSchema\s*[:,}]")
+_IMPORT = re.compile(r"""(?:from\s*|import\s*\(?\s*|require\s*\(\s*)['"]([^'"]+)['"]""")
 _RELATIVE_IMPORT = re.compile(r"""(?:from\s*|import\s*\(?\s*|require\s*\(\s*)['"](\.{1,2}/[^'"]*)['"]""")
 
 
@@ -134,13 +132,14 @@ class InspectedArchive:
     title: str = ""  # 作者在语言文件里写的标题；没写为空，界面上显示包名
     detail: str = ""  # 说明文档（Markdown）
     components: tuple[Component, ...] = ()
-    ui_manifest: UiManifest = field(default_factory=UiManifest)  # 界面清单（ui_manifest.py）
+    tools: tuple[str, ...] = ()  # 清单里声明的工具名（knowwork.tools）
     # 配置补丁里插入新条目以外的操作（停用、改动别的条目、往别的分组里插），按条目编号列；空间插件要进共享宿主，有这些不收
     other_patches: tuple[str, ...] = ()
     # 配置补丁插入的、不是加载本包代码的模块（包名或包名/子路径以外的，分组展开）；空间插件要进共享宿主，有这些不能给云端对话用
     foreign_modules: tuple[str, ...] = ()
     # 清单里声明的数据表（knowwork.data.tables，data_tables.py 规整过的样子：表名 → 声明）
     data_tables: dict = field(default_factory=dict)
+    page: PageManifest = field(default_factory=PageManifest)  # 后端与页面（page_manifest.py）
 
 
 def safe_path(raw: str) -> str:
@@ -194,13 +193,15 @@ def inspect_archive(data: bytes) -> InspectedArchive:
 
 def _inspect(data: bytes) -> InspectedArchive:
     roots: set[str] = set()
-    sizes: dict[str, int] = {}  # 包里每个文件的大小（界面清单核对界面文件用）
+    sizes: dict[str, int] = {}  # 包里每个文件的大小（核对清单里写的文件在不在包里用）
     manifest: dict | None = None
-    found: set[str] = set()
+    found: dict[str, set[str]] = {}  # 文件 → 在里面扫到的能力
     reads_all: set[str] = set()  # 有读全部会话的写法的文件
     imported: set[str] = set()
+    imports: dict[str, set[str]] = {}  # 文件 → 它引用的模块、文件（照写法原样）
     bundled: set[str] = set()
     docs: dict[str, str] = {}
+    clients: dict[str, str] = {}  # 可能是页面代码的文件（package.json 不一定先出现，读完再认）
     unpacked = scanned = entries = kept = 0
     # 流式读（r|gz）：一边解压一边看条目，不把解开的内容留在内存里；解开的总量按条目头里声明的大小先算、超了就停
     with tarfile.open(fileobj=io.BytesIO(data), mode="r|gz") as archive:
@@ -234,16 +235,18 @@ def _inspect(data: bytes) -> InspectedArchive:
             elif _scannable(inner, member.size) and scanned + member.size <= MAX_SCANNED_TOTAL_BYTES:
                 scanned += member.size
                 text = _read(archive, member).decode("utf-8", errors="ignore")
-                found.update(key for key, pattern in _CAPABILITIES
-                             if pattern is not None and key not in found and pattern.search(text))
+                hits = found.setdefault(inner, set())
+                hits.update(key for key, pattern in _CAPABILITIES if pattern is not None and pattern.search(text))
                 if _FS_IMPORT.search(text) and _FS_WRITE.search(text):
-                    found.add("fs-write")
+                    hits.add("fs-write")
                 if _ALL_SESSIONS.search(text):
                     reads_all.add(inner)
-                if all(seat.search(text) for seat in _PAGE_SEATS):
-                    found.add(OFFICIAL_PAGE)
+                if "slots" in text:
+                    clients[inner] = text
                 imported.update(_OFFICIAL_IMPORT.findall(text))
+                imports[inner] = set(_IMPORT.findall(text))
                 _refuse_ui_imports(inner, text)
+                _refuse_old_subagent_results(inner, text)
     if manifest is None:
         raise ArchiveInvalid("missing_manifest", "压缩包里没有 package.json（要在顶层目录下）")
     name, version, patch, description = _identity(manifest)
@@ -255,30 +258,40 @@ def _inspect(data: bytes) -> InspectedArchive:
         raise ArchiveInvalid("undeclared_peer", "代码里用到的官方包没有写进 package.json 的 peerDependencies，装上后会加载失败："
                              + "、".join(missing[:5]))
     try:
-        ui_manifest = read_ui_manifest(manifest, sizes)
-    except ManifestInvalid as error:
-        raise ArchiveInvalid("invalid_ui_manifest", str(error)) from error
-    _require_rows(docs.get(patch), name, bool(ui_manifest.tools or ui_manifest.ui))
+        tools = read_tools(manifest)
+    except PageInvalid as error:
+        raise ArchiveInvalid("invalid_tools", str(error)) from error
+    _require_rows(docs.get(patch), name, bool(tools))
     data_tables = _data_tables(manifest)
     title, description = _presentation(docs, name, description)
-    if reads_all - _client_only(manifest):
-        found.add("all-sessions")
+    # 只在浏览器里跑的代码碰不到宿主：扫到的能力只留「有配置页」
+    components = _components(docs.get(patch), name, title, description)
+    client_only = _client_only(manifest)
+    if _host_loads(client_only, name, imports, {item.module for item in components}):
+        client_only = set()
+    capabilities = {key for inner, hits in found.items() for key in hits
+                    if inner not in client_only or key == OFFICIAL_CONFIG}
+    if reads_all - client_only:
+        capabilities.add("all-sessions")
+    try:
+        page = PageManifest(backend=read_backend(manifest, (item.module for item in components)),
+                            client=read_client(manifest, sizes, clients.get(client_file(manifest) or "", "")))
+    except PageInvalid as error:
+        raise ArchiveInvalid("invalid_page", str(error)) from error
     return InspectedArchive(name=name, version=version, description=description,
                             digest=hashlib.sha256(data).hexdigest(), size=len(data),
-                            capabilities=_capabilities(found, ui_manifest),
+                            capabilities=_capabilities(capabilities, page.client is not None),
                             title=title, detail=_detail(docs),
-                            components=_components(docs.get(patch), name, title, description),
-                            ui_manifest=ui_manifest, other_patches=_other_patches(docs.get(patch)),
+                            components=components, page=page,
+                            tools=tools, other_patches=_other_patches(docs.get(patch)),
                             foreign_modules=_foreign_modules(docs.get(patch), name),
                             data_tables=data_tables)
 
 
-def _capabilities(found: set[str], ui_manifest: UiManifest) -> tuple[str, ...]:
-    """宿主代码里扫出来的，加上界面声明了要连外部地址（「界面联网」）。"""
-    reaches = any(item.connect_domains or item.resource_domains for item in ui_manifest.ui)
-    if not ui_manifest.official_client:  # 没声明官方客户端界面的，代码里碰巧有这两个词
-        found = found - {OFFICIAL_PAGE, OFFICIAL_CONFIG}
-    return tuple(key for key in CAPABILITY_KEYS if key in found) + (("ui-network",) if reaches else ())
+def _capabilities(found: set[str], has_client: bool) -> tuple[str, ...]:
+    if not has_client:  # 没声明官方客户端界面的，代码里碰巧有这几个词
+        found = found - {OFFICIAL_CONFIG}
+    return tuple(key for key in CAPABILITY_KEYS if key in found)
 
 
 def _data_tables(manifest: dict) -> dict:
@@ -291,12 +304,19 @@ def _data_tables(manifest: dict) -> dict:
 
 
 def _refuse_ui_imports(inner: str, text: str) -> None:
-    """ui/ 下的文件不扫能力（见 _scannable），宿主代码要是引用它们，扫描就被绕过去了：直接拒绝。"""
+    """ui/ 下是页面的源码，不扫能力（见 _scannable），宿主代码要是引用它们，扫描就被绕过去了：直接拒绝。"""
     for spec in _RELATIVE_IMPORT.findall(text):
         target = posixpath.normpath(posixpath.join(posixpath.dirname(inner), spec))
         if target == "ui" or target.startswith("ui/"):
-            raise ArchiveInvalid("host_imports_ui", f"宿主代码 {inner} 引用了 ui/ 下的 {spec}：ui/ 下只放界面的文件，"
+            raise ArchiveInvalid("host_imports_ui", f"宿主代码 {inner} 引用了 ui/ 下的 {spec}：ui/ 下只放页面的源码，"
                                  "宿主代码要用的放到别的目录")
+
+
+def _refuse_old_subagent_results(inner: str, text: str) -> None:
+    """派子智能体时用 outputSchema 要结构化结果：DSH 0.4 去掉了，装上后每次都当没办完。直接拒绝，说清怎么改。"""
+    if _OLD_SUBAGENT_RESULT.search(text):
+        raise ArchiveInvalid("old_subagent_result", f"{inner} 派子智能体时用了 outputSchema，这个写法已经不支持，装上后拿不到结果。"
+                             "请让智能体按现在的插件开发说明改（登记一个交结果的工具，让子智能体调它）后重新上传")
 
 
 def _client_only(manifest: dict) -> set[str]:
@@ -314,8 +334,18 @@ def _client_only(manifest: dict) -> set[str]:
     return files(exports.get("./client")) - host
 
 
+def _host_loads(client: set[str], name: str, imports: dict[str, set[str]], modules: set[str]) -> bool:
+    """页面入口也会在宿主里跑：配置补丁直接加载它，或宿主代码引用了它（按路径，可以不写后缀；或按包名的 ./client）。"""
+    own = f"{name}/client"
+    if own in modules:
+        return True
+    paths = client | {posixpath.splitext(path)[0] for path in client}
+    return any(spec == own or (spec.startswith(".") and posixpath.normpath(posixpath.join(posixpath.dirname(inner), spec)) in paths)
+               for inner, specs in imports.items() if inner not in client for spec in specs)
+
+
 def _scannable(inner: str, size: int) -> bool:
-    """宿主代码才扫：ui/ 下是界面的文件（含库的浏览器版），在浏览器沙箱里跑，联网由清单声明（ui_manifest.py）。
+    """ui/ 下是页面的源码（含库的浏览器版），编好的在 exports 的 ./client 里，装上后不跑它，不扫。
     宿主代码引用 ui/ 下的文件会被拒（_refuse_ui_imports），扫描绕不过去。"""
     return (inner.endswith(_CODE_SUFFIXES) and size <= MAX_SCANNED_FILE_BYTES
             and "node_modules/" not in f"/{inner}" and not inner.startswith("ui/"))
@@ -445,7 +475,7 @@ def _other_patches(patch: str | None) -> tuple[str, ...]:
 
 def _require_rows(patch: str | None, name: str, has_code: bool) -> None:
     """照官方 Creator 装包时的规矩（dsh-creation-recommendations：补丁添加该新包自身的条目）：补丁至少插入一行，不然什么都
-    不加载；声明了工具或界面的插件，要有一行加载本包自己的代码（行的 name 是包名或它的子路径）。只装官方包的配置包
+    不加载；声明了工具的插件，要有一行加载本包自己的代码（行的 name 是包名或它的子路径）。只装官方包的配置包
     （接 MCP 这类）不要求自己的行。出过：补丁编成别的样子、行的 name 写成标题，装上了插件代码却从来没加载。"""
     try:
         operations = yaml.load(patch, Loader=_PatchLoader) if patch else None
@@ -458,7 +488,7 @@ def _require_rows(patch: str | None, name: str, has_code: bool) -> None:
     if not rows:
         raise ArchiveInvalid("no_rows", f"配置补丁 cordis.patch.yml 没有插入任何插件行，装上后什么都不会加载：{template}")
     if has_code and not any(module == name or module.startswith(f"{name}/") for _row, module in rows):
-        raise ArchiveInvalid("no_own_row", f"配置补丁里没有加载本插件代码的行（行的 name 要是包名 {name}），装上后工具和界面操作都用不了："
+        raise ArchiveInvalid("no_own_row", f"配置补丁里没有加载本插件代码的行（行的 name 要是包名 {name}），装上后工具都用不了："
                              + template)
 
 

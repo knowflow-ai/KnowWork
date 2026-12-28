@@ -43,7 +43,9 @@ export function onLocalCommand(state: ChatState, command: Omit<CommandView, 'aft
 }
 
 /** 要显示的命令：事件里的，加上本页刚执行、事件还没到的 */
-export function visibleCommands(state: ChatState): readonly CommandView[] {
+export function visibleCommands(
+  state: Pick<ChatState, 'commands' | 'localCommands'>,
+): readonly CommandView[] {
   const seen = new Set(state.commands.map((command) => command.id));
   return [...state.commands, ...state.localCommands.filter((command) => !seen.has(command.id))];
 }

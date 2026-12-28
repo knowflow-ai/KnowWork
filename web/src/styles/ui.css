@@ -1155,7 +1155,7 @@
   margin-top: 24px;
 }
 
-.kw-detail-section > h3 {
+.kw-detail-section h3 {
   margin: 0 0 8px;
   font-size: var(--font-text-sm-size);
   font-weight: var(--font-weight-semibold);
@@ -1340,6 +1340,21 @@
   }
 }
 
+/* 卡片列表上面的一行（features/capabilities/CapabilityList）：搜索框、分类按钮，窄了换行 */
+.kw-cap-filter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-bottom: 16px;
+}
+
+.kw-cap-categories {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
 /* 能力卡片（ui/CapabilityCard，技能页、插件页）：照 ChatGPT 应用目录，细边框、圆角 12、不加投影，按宽度自适应列数 */
 .kw-cap-grid {
   display: grid;
@@ -1348,9 +1363,8 @@
 }
 
 .kw-cap-section + .kw-cap-section,
-.kw-cap-grid + .kw-cap-section,
-.kw-cap-empty + .kw-cap-section {
-  /* 卡片网格（或空状态）后面接一个分组（例如「我的技能」下面扩展加的一块）：和两个分组之间一样隔开 */
+.kw-cap-grid + .kw-cap-section {
+  /* 卡片网格后面接一个分组（例如「我的技能」下面扩展加的一块）：和两个分组之间一样隔开 */
   margin-top: 28px;
 }
 

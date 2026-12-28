@@ -12,6 +12,8 @@ export {
 } from '@deepseek-ai/dsh-client-ui-primitives/src/client/icons/artwork.ts';
 export { AnimatedRows } from '@deepseek-ai/dsh-client-ui-primitives/src/client/AnimatedRows.tsx';
 export { Button } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Button.tsx';
+export { CODE_HIGHLIGHT_EXTENSIONS, languageForPath } from '@deepseek-ai/dsh-util-code-language';
+export { Checkbox } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Checkbox.tsx';
 export { HoverCard } from '@deepseek-ai/dsh-client-ui-primitives/src/client/HoverCard.tsx';
 export { HoverCardGroup } from '@deepseek-ai/dsh-client-ui-primitives/src/client/HoverCardGroup.tsx';
 export { MarqueeText, useHoverMarquee } from '@deepseek-ai/dsh-client-ui-primitives/src/client/Marquee.tsx';

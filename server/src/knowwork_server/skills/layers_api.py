@@ -1,8 +1,9 @@
-"""空间管理员的「企业」页签：到达本空间的企业技能与宿主内置技能，可以在本空间停用、收窄给谁用（不能改）。
+"""空间管理员的技能列表里，来自上层的那些：到达本空间的企业技能与宿主内置技能，可以在本空间上架、下架，定默认安装、分类、给谁用（不能改内容）。
 
 - `GET /api/workspaces/{workspace_id}/platform-skills`：列表，每项带 key（platform:<id> 或 bundled:<名字>）、
   是否停用、是否收窄，以及收窄时授权挂的资源（resource）；
-- `POST .../platform-skills/disable`、`.../enable`：请求体 `{"key": ...}`；
+- `POST .../platform-skills/disable`、`.../enable`：下架、上架，请求体 `{"key": ...}`，上架时可带 `default_install`；
+- `PUT .../platform-skills/category`：请求体 `{"key": ..., "category": ...}`，空串是不分类；
 - `PUT .../platform-skills/users`：请求体 `{"key": ..., "subjects": [...]}`，含全体成员（role:editor）就是不收窄。
 都要求对全部技能有 owner（空间所有者、管理员），服务层判。API Key 需要范围 skills:read（读）或 skills:write（写）。
 """
@@ -24,6 +25,14 @@ class KeyBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: str = Field(min_length=1, max_length=80)
+
+
+class EnableBody(KeyBody):
+    default_install: bool | None = None  # 上架后替成员装好；不给就保持原来的
+
+
+class CategoryBody(KeyBody):
+    category: str = Field(max_length=80)  # 字数由服务层判
 
 
 class UsersBody(KeyBody):
@@ -51,14 +60,24 @@ def build_layers_router(layers: UpperSkills, access: AccessService,
                                                        body.subjects))
         return {"key": body.key, "narrowed": narrowed}
 
-    for verb, off in (("disable", True), ("enable", False)):
-        _toggle(router, layers, verb, off, Who)
-    return router
+    @router.put("/category")
+    async def set_category(workspace_id: IdPath, body: CategoryBody, who: Who):
+        """改企业技能、内置技能在本空间市场里的分类"""
+        category = await call_service(layers.set_category(actor_of(who, workspace_id, write=True), body.key, body.category))
+        return {"key": body.key, "category": category}
 
-
-def _toggle(router: APIRouter, layers: UpperSkills, verb: str, off: bool, Who) -> None:
-    @router.post(f"/{verb}", status_code=204)
-    async def toggle(workspace_id: IdPath, body: KeyBody, who: Who):
-        """在本空间停用或启用企业技能、内置技能"""
-        await call_service(layers.set_off(actor_of(who, workspace_id, write=True), body.key, off))
+    @router.post("/disable", status_code=204)
+    async def disable(workspace_id: IdPath, body: KeyBody, who: Who):
+        """在本空间下架企业技能、内置技能"""
+        await call_service(layers.set_off(actor_of(who, workspace_id, write=True), body.key, True))
         return Response(status_code=204)
+
+    @router.post("/enable", status_code=204)
+    async def enable(workspace_id: IdPath, body: EnableBody, who: Who):
+        """在本空间上架企业技能、内置技能
+        也用来改要不要默认安装（default_install）。"""
+        await call_service(layers.set_off(actor_of(who, workspace_id, write=True), body.key, False,
+                                          default_install=body.default_install))
+        return Response(status_code=204)
+
+    return router

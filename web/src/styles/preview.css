@@ -252,6 +252,16 @@
   word-break: break-word;
 }
 
+/* 官方代码查看器自己滚，占满所在的框；放在没有定高的地方时至少给一屏多一点能看的高度 */
+.kw-code-view {
+  height: 100%;
+  min-height: 240px;
+}
+
+.kw-code-fallback {
+  padding: 16px 20px;
+}
+
 /* 文件标签里关掉自动换行：整行不断，横着滚 */
 .kw-preview-text.is-nowrap {
   white-space: pre;
@@ -463,9 +473,9 @@
 
 /* 和标签条之间留出上下各 6px（按钮是组件库 sm，约 32px 高）；左边距同官方文件页的标题行（16px） */
 /*
- * 文件标签的头部照官方文件预览（dsh-client-ui-sidebar-documentpreview 0.2.3-alpha.4 TextPreview.module.css 的 .header、
+ * 文件标签的头部照官方文件预览（dsh-client-ui-sidebar-documentpreview 0.4.0-rc.1 TextPreview.module.css 的 .header、
  * .tool、.viewerTool、.externalActions，登记在 runtime-host/official-copies.json）：高 38，路径在左、工具在右；
- * 插件界面、扩展视图的标签（ViewTabBody）只有右边的操作
+ * 扩展视图的标签（ViewTabBody）只有右边的操作
  */
 .kw-file-tab-head {
   display: flex;

@@ -1,10 +1,11 @@
 """插件的登记。都按工作空间做行级安全。
 
 - plugin_installation：一个空间里装了什么。owner_user_id 为空串是空间级（预置插件的档位、空间上传的插件），
-  填了人是这个人自己装的个人插件。预置插件没有行就是「关闭」。上传相关的字段（版本、压缩包摘要、适用于、能力、工具、
-  状态）是上传的插件用的；标题、说明文档、组件清单是上传时从包里读出来给插件页看的（同 DSH 官方插件页）；界面清单
-  （界面、声明的工具、只给界面的工具、有没有官方客户端界面）也是上传时读的，页面放插件界面、转发界面的操作用；
-- plugin_switch：一个人对「可选」插件的开关（没有行就是没开）；
+  填了人是这个人自己装的个人插件。预置插件没有行就是它的默认档。上传相关的字段（版本、压缩包摘要、适用于、能力、工具、
+  状态）是上传的插件用的；标题、说明文档、组件清单是上传时从包里读出来给插件页看的（同 DSH 官方插件页）；清单里
+  写的（声明的工具、后端、页面）也是上传时读的，@ 插件、放插件页面、转发页面的调用用；
+- plugin_pin：一个人自己固定到侧栏的插件（pins.py）；
+- plugin_switch：一个人装没装市场里的插件（optional 的），和自己装的开着没有（没有行就是没装、没开）；
 - plugin_workspace_setting：空间的管控开关（允许成员安装个人插件、禁用清单）。没有行就是默认值；
 - plugin_data：插件留下来的数据（插件里的 ctx.pluginData），按空间 + 人 + 插件 + 键存（plugins/data.py）。
 """
@@ -39,14 +40,17 @@ class PluginInstallation(Base):
     owner_user_id: Mapped[str] = mapped_column(ID, default="")
     plugin: Mapped[str] = mapped_column(String(128))  # 预置插件的键，或上传包的名字
     source: Mapped[str] = mapped_column(String(16), default=SOURCE_BUILTIN)
-    # 空间级的档：off 关闭、on 全员（或授权范围内默认）启用、optional 成员自己决定
+    # 空间级的档：off 未上架、optional 已上架（成员自己装）、on 已上架并默认安装（替成员装好，自己能卸）
     mode: Mapped[str] = mapped_column(String(16), default=MODE_OFF)
+    # 管理员给所有人固定到侧栏（pins.py）；只有默认安装的才能
+    pinned: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     version: Mapped[str] = mapped_column(String(64), default="")
     description: Mapped[str] = mapped_column(String(500), default="")
     title: Mapped[str] = mapped_column(String(80), default="", server_default="")  # 作者写的标题，没写为空
     detail: Mapped[str] = mapped_column(Text, default="", server_default="")  # 说明文档（Markdown）
     # 组件清单：[{id, module, title, description}]，见 archive.Component
     components: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    category: Mapped[str] = mapped_column(String(20), default="", server_default="")  # 市场里按它筛，管理员填；没填为空
     archive_bytes: Mapped[int] = mapped_column(BigInteger, default=0)
     # 空间插件「给谁用」收窄了没有：没收窄是全空间；收窄后看资源授权（plugin:<id> 的 use）。同企业 MCP 的做法
     narrowed: Mapped[bool] = mapped_column(Boolean, default=False)
@@ -54,11 +58,10 @@ class PluginInstallation(Base):
     targets: Mapped[list[str]] = mapped_column(JSONB, server_default=text("""'["cloud", "device"]'::jsonb"""))
     capabilities: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     tool_names: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
-    # 界面清单（plugins/ui_manifest.py）：界面、声明的工具、只给界面的工具；包里带官方客户端界面（我们的页面不显示）
-    ui: Mapped[list[dict]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
+    # 清单里声明的工具名（knowwork.tools）
     declared_tools: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
-    app_only_tools: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
-    official_client: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
+    # 后端与页面（page_manifest.PageManifest.to_json，试装时补上给页面用的方法 methods）；都没有是空对象
+    page: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     # 清单里声明的数据表（data_tables.py 的 TableSpec.to_json，表名 → 声明）；没声明是空对象
     data_tables: Mapped[dict] = mapped_column(JSONB, server_default=text("'{}'::jsonb"))
     status: Mapped[str] = mapped_column(String(16), default="ready")
@@ -89,12 +92,22 @@ class PluginSwitch(Base):
                                                  onupdate=func.now())
 
 
+class PluginPin(Base):
+    __tablename__ = "plugin_pin"
+
+    workspace_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    plugin: Mapped[str] = mapped_column(String(128), primary_key=True)
+    pinned: Mapped[bool] = mapped_column(Boolean)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
+
+
 class PluginWorkspaceSetting(Base):
     __tablename__ = "plugin_workspace_setting"
 
     workspace_id: Mapped[str] = mapped_column(ID, primary_key=True)
     allow_personal: Mapped[bool] = mapped_column(Boolean, default=True)
-    allow_personal_device: Mapped[bool] = mapped_column(Boolean, default=True)
     blocked: Mapped[list[str]] = mapped_column(JSONB, server_default=text("'[]'::jsonb"))
     updated_by: Mapped[str | None] = mapped_column(ID)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),

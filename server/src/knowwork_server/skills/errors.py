@@ -1,5 +1,7 @@
 """技能包的业务异常。message 面向用户，不含内部细节；code 是稳定错误码，供前端与测试判定。"""
 
+NOT_IN_MARKET = "市场里没有这个技能，可能刚下架"
+
 
 class SkillError(Exception):
     status = 400

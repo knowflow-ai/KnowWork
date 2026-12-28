@@ -41,7 +41,7 @@ class ExtensionSkills:
         self._available = available
 
     async def available_skills(self, workspace_id: str, user_id: str) -> tuple[AvailableSkill, ...]:
-        """这个人在对话里能用的全部技能，含宿主自带的（同「技能」页的「可以用的」、@ 菜单，口径只有这一份），
+        """这个人在对话里能用的全部技能，含宿主自带的（同技能页「已安装」、@ 菜单，口径只有这一份），
         source 说是企业、自带、空间还是个人的。没接上时只有会话清单里的。"""
         if self._available is not None:
             return await self._available.for_user(workspace_id, user_id)
@@ -49,16 +49,20 @@ class ExtensionSkills:
         return tuple(AvailableSkill(name=e.name, description=e.description, source=e.scope, version=e.version,
                                     user_invocable=e.user_invocable, kind=e.kind) for e in entries)
 
-    async def session_skills(self, workspace_id: str, user_id: str, *, kind: str | None = None) -> list[SessionSkill]:
-        """这个人在这个空间的对话里能用的技能（已发布版本）；给了 kind 就只要这种类型的。"""
-        entries = await self._catalog.for_session(workspace_id, user_id)
+    async def session_skills(self, workspace_id: str, user_id: str, *, kind: str | None = None,
+                             session_id: str | None = None) -> list[SessionSkill]:
+        """这个人在这个空间的对话里能用的技能（已发布版本）；给了 kind 就只要这种类型的。给了对话，它的范围点了名的
+        （例如专家带的）没装也算。"""
+        named = await self._catalog.named_in(workspace_id, session_id) if session_id else ()
+        entries = await self._catalog.for_session(workspace_id, user_id, named=named)
         return [SessionSkill(skill_id=e.skill_id, release_id=e.release_id, scope=e.scope, name=e.name,
                              version=e.version, kind=e.kind, definition=e.kind_definition)
                 for e in entries if kind is None or e.kind == kind]
 
-    async def session_skill(self, workspace_id: str, user_id: str, name: str) -> SessionSkill | None:
-        """这个人在这个空间的对话里叫这个名字的技能；用不了（不是成员、没授权、没发布、被上层同名顶掉）就是 None。"""
-        return next((s for s in await self.session_skills(workspace_id, user_id) if s.name == name), None)
+    async def session_skill(self, workspace_id: str, user_id: str, name: str, *,
+                            session_id: str | None = None) -> SessionSkill | None:
+        """这个人在这个空间的对话里叫这个名字的技能；用不了（不是成员、没授权、没发布、没装、被上层同名顶掉）就是 None。"""
+        return next((s for s in await self.session_skills(workspace_id, user_id, session_id=session_id) if s.name == name), None)
 
     async def draft(self, actor: Actor, skill_id: str) -> SkillView:
         """含草稿的那份，要编辑权（编辑页、草稿试运行）。"""

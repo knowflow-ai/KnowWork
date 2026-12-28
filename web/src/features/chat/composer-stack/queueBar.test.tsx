@@ -10,6 +10,7 @@ function actions() {
     edit: vi.fn(async () => undefined),
     remove: vi.fn(async () => undefined),
     steer: vi.fn(async () => undefined),
+    resume: vi.fn(async () => undefined),
   };
 }
 

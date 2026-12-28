@@ -3,6 +3,7 @@
 import asyncio
 import json
 import uuid
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -520,12 +521,20 @@ async def test_0024_backfills_a_summary_for_every_turn_from_the_frames(owner_db,
         return "session/event", {"type": kind, "data": data}, list(ui)
 
     asked = {"type": "item.completed", "run_id": "run-1", "kind": "message", "data": {"role": "user", "text": "合同期限多久"}}
+
+    def answered(text_):
+        return session_frame("assistant/message", {}, [
+            {"type": "item.completed", "run_id": "run-1", "kind": "thinking", "data": {"text": "想一想"}},
+            {"type": "item.completed", "run_id": "run-1", "kind": "message", "data": {"role": "assistant", "text": text_}}])
+
     frames = {
         ("c1", "w1"): [session_frame("turn/start", {"turn": 1}),
                        session_frame("user/message", {"source": {"kind": "user"}}, [asked]),
                        session_frame("tool/call", {"turn": 1, "name": "knowledge_search"}),
                        session_frame("tool/call", {"turn": 1, "name": "bash"}),
                        session_frame("tool/call", {"turn": 1, "name": "knowledge_search"}),
+                       answered("我先查一下"),
+                       answered("## 结论\n\n差旅**报销**上限 `500` 元[1]，见[制度](https://x/y)[IMG:1:0]\n> C# 与 a > b"),
                        session_frame("turn/end", {"turn": 1, "reason": {"kind": "aborted"}}),
                        session_frame("turn/start", {"turn": 2})],
         ("c2", "w2"): [session_frame("turn/start", {"turn": 1}),
@@ -554,6 +563,9 @@ async def test_0024_backfills_a_summary_for_every_turn_from_the_frames(owner_db,
     assert rows == [["c1", 1, "alice", "合同期限多久", "cancelled", "aborted", ["knowledge_search", "bash"], False],
                     ["c1", 2, "alice", "", "running", None, [], True],
                     ["c2", 1, "bob", "", "completed", "max-tokens", [], False]]
+    # 0085：最后一条回答回填成可搜的文字，规则同 search.searchable
+    assert await _execute(fresh_url, "SELECT json_agg(answer ORDER BY conversation_id, turn) FROM run_summary") == [
+        "结论 差旅报销上限 500 元，见制度 C# 与 a > b", "", ""]
 
 
 async def test_0020_merges_read_only_members_into_members(owner_db, fresh_url):
@@ -670,3 +682,79 @@ async def test_0074_pins_personal_assistant_conversations_under_row_level_securi
     await upgrade_to_head(owner_db.url)
     pinned = await _execute(fresh_url, "SELECT string_agg(id, ',' ORDER BY id) FROM conversation WHERE pinned_at IS NOT NULL")
     assert pinned == "c_im1,c_im2", "每个空间的个人助理对话都置顶；后台的、普通的不动"
+
+
+async def test_0080_keeps_personal_plugins_closed_where_either_switch_was_off(owner_db, fresh_url):
+    """两个开关并成一个：关过任意一个的空间升级后仍然是关着的（迁移账号受行级安全约束，漏了声明空间就会悄悄放开）。"""
+    await _alembic(owner_db.url, command.upgrade, "0079")
+    engine = create_async_engine(fresh_url)  # 超级用户，造数据不受行级安全限制
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text("INSERT INTO workspace (id, name) VALUES ('w1', 'W1'), ('w2', 'W2'), ('w3', 'W3')"))
+            await connection.execute(text(
+                "INSERT INTO plugin_workspace_setting (workspace_id, allow_personal, allow_personal_device) VALUES"
+                " ('w1', true, true), ('w2', true, false), ('w3', false, true)"))
+    finally:
+        await engine.dispose()
+
+    await upgrade_to_head(owner_db.url)
+    still_open = await _execute(
+        fresh_url, "SELECT string_agg(workspace_id, ',' ORDER BY workspace_id) FROM plugin_workspace_setting WHERE allow_personal")
+    assert still_open == "w1"
+
+
+async def test_0082_keeps_plugins_that_were_installed_for_everyone(owner_db, fresh_url):
+    """统一安装改成默认安装：统一安装期间留着的「卸过」清掉，手上有的升级后还有；市场里自己卸掉的、自己装的不动。"""
+    await _alembic(owner_db.url, command.upgrade, "0081")
+    engine = create_async_engine(fresh_url)  # 超级用户，造数据不受行级安全限制
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text("INSERT INTO workspace (id, name) VALUES ('w1', 'W1'), ('w2', 'W2')"))
+            await connection.execute(text(
+                "INSERT INTO plugin_installation (id, workspace_id, plugin, source, mode, owner_user_id, version,"
+                " description, archive_bytes, narrowed, status, status_reason) VALUES"
+                " ('i1', 'w1', 'goal', 'builtin', 'on', '', '', '', 0, false, 'ready', ''),"
+                " ('i2', 'w1', 'plan', 'builtin', 'optional', '', '', '', 0, false, 'ready', ''),"
+                " ('i3', 'w2', 'goal', 'builtin', 'on', '', '', '', 0, false, 'ready', '')"))
+            await connection.execute(text(
+                "INSERT INTO plugin_switch (workspace_id, user_id, plugin, enabled) VALUES"
+                " ('w1', 'u1', 'goal', false), ('w1', 'u2', 'goal', true), ('w1', 'u1', 'plan', false),"
+                " ('w2', 'u1', 'goal', false)"))
+    finally:
+        await engine.dispose()
+
+    await upgrade_to_head(owner_db.url)
+    left = await _execute(fresh_url, "SELECT string_agg(workspace_id || user_id || plugin || enabled, ','"
+                                     " ORDER BY user_id) FROM plugin_switch")
+    assert left == "w1u1planfalse,w1u2goaltrue"
+
+
+async def test_0088_drops_old_plugin_ui_fields_whatever_pending_holds(fresh_url):
+    """没有新版本的行，pending 可能是 JSON 的 null（装过又换上的），升级不能报错；有新版本的去掉旧字段、别的留着。"""
+    await _alembic(fresh_url, command.upgrade, "0087")
+    engine = create_async_engine(fresh_url)
+    rows = {"pi_none": None, "pi_null": "null", "pi_new": '{"ui": [], "app_only_tools": [], "official_client": true, "version": "2"}'}
+    async with engine.begin() as conn:
+        await conn.execute(text("SET session_replication_role = replica"))  # 不建空间与账号，外键先不查
+        for id_, pending in rows.items():
+            await _insert_minimal(conn, "plugin_installation", {"id": id_, "plugin": id_, "pending": pending,
+                                                               "capabilities": '["network", "ui-network"]'})
+    await upgrade_to_head(fresh_url)
+    async with engine.connect() as conn:
+        found = {row.id: (row.pending, row.capabilities) for row in await conn.execute(
+            text("SELECT id, pending::text AS pending, capabilities FROM plugin_installation"))}
+    await engine.dispose()
+    assert found == {"pi_none": (None, ["network"]), "pi_null": ("null", ["network"]),
+                     "pi_new": ('{"version": "2"}', ["network"])}
+
+
+async def _insert_minimal(conn, table: str, values: dict) -> None:
+    """只给要测的列，其余必填又没有默认值的列按类型填一个占位。"""
+    required = await conn.execute(text("""SELECT column_name, data_type FROM information_schema.columns
+        WHERE table_name = :t AND is_nullable = 'NO' AND column_default IS NULL"""), {"t": table})
+    fill = {"jsonb": "{}", "integer": 0, "bigint": 0, "boolean": False, "timestamp with time zone": datetime.now(UTC)}
+    row = {name: fill.get(kind, "x") for name, kind in required} | values
+    types = dict((await conn.execute(text(
+        "SELECT column_name, udt_name FROM information_schema.columns WHERE table_name = :t"), {"t": table})).all())
+    marks = ", ".join(f"CAST(CAST(:{name} AS text) AS jsonb)" if types[name] == "jsonb" else f":{name}" for name in row)
+    await conn.execute(text(f"INSERT INTO {table} ({', '.join(row)}) VALUES ({marks})"), row)

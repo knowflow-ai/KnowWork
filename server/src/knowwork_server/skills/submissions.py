@@ -31,6 +31,7 @@ from .service import (
     ensure_unclaimed,
     lock_scope,
     publish_current,
+    read_content,
 )
 from .views import (
     Actor,
@@ -43,7 +44,6 @@ from .views import (
 )
 
 MAX_NOTE = 500
-MAX_CONTENT_BYTES = 1024 * 1024
 MAX_PENDING_LISTED = 200
 
 
@@ -126,7 +126,7 @@ class SubmissionService:
             pending.status = "withdrawn"
 
     async def latest(self, actor: Actor) -> dict[str, SubmissionView]:
-        """本人每个个人技能最近一次提交（「我的技能」里显示审核状态用）。"""
+        """本人每个个人技能最近一次提交（技能页「已安装」里显示审核状态用）。"""
         self._member(actor)
         async with self._tx(actor.workspace_id) as session:
             rows = (await session.scalars(select(SkillSubmission).where(
@@ -165,12 +165,13 @@ class SubmissionService:
             row = await self._load(session, actor, submission_id)
             target = await _target(session, actor.workspace_id, row.skill_id)
             taken = target is None and await _name_taken(session, actor.workspace_id, row.name)
-        content = await self._content(row.manifest)
+        content = await read_content(self._blobs, row.manifest)
         if target is None:
             return SubmissionDetail(submission=submission_view(row), content=content, target=None, name_taken=taken)
         current = SubmissionTarget(skill_id=target.id, published_version=target.published_version,
                                    has_unpublished_changes=target.has_unpublished_changes,
-                                   manifest=dict(target.draft_manifest), content=await self._content(target.draft_manifest))
+                                   default_install=target.enabled and target.default_install,
+                                   manifest=dict(target.draft_manifest), content=await read_content(self._blobs, target.draft_manifest))
         return SubmissionDetail(submission=submission_view(row), content=content, target=current, name_taken=False)
 
     async def archive(self, actor: Actor, submission_id: str) -> tuple[str, bytes]:
@@ -184,7 +185,9 @@ class SubmissionService:
             raise StorageUnavailable() from error
         return f"{row.name}-{row.version}.zip", body
 
-    async def approve(self, actor: Actor, submission_id: str, *, publish: bool = False) -> SkillView:
+    async def approve(self, actor: Actor, submission_id: str, *, publish: bool = False,
+                      default_install: bool | None = None) -> SkillView:
+        """publish：通过并上架；default_install：要不要替成员装好，不给就保持原来的（第一次进空间的不默认安装）。"""
         self._reviewer(actor)
         async with self._tx(actor.workspace_id) as session:
             await lock_scope(session, actor.workspace_id)
@@ -197,8 +200,11 @@ class SubmissionService:
             # 第一次进空间同新建的空间技能，默认全体成员；以后的版本保留原来的「给谁用」
             change = await self._access.seed_users(session, actor.workspace_id, f"skill:{target.id}", (EVERYONE,)) \
                 if first else None
+            if default_install is not None:
+                target.default_install = default_install
             if publish:
                 await publish_current(session, target, actor.user_id, preferred=row.version)
+                target.enabled = True
             row.status, row.reviewed_by, row.reviewed_at = "approved", actor.user_id, datetime.now(UTC)
             row.target_skill_id = target.id
             await session.flush()
@@ -225,7 +231,7 @@ class SubmissionService:
             raise SkillConflict("too_many_skills", f"同一范围最多 {MAX_SKILLS_PER_SCOPE} 个技能")
         target = Skill(id=uuid.uuid4().hex, workspace_id=actor.workspace_id, scope="workspace",
                        scope_key="workspace", owner_id=actor.user_id, name=row.name, description=description,
-                       status="draft", enabled=True, draft_digest=row.archive_digest,
+                       status="draft", enabled=True, default_install=False, draft_digest=row.archive_digest,
                        draft_manifest=dict(row.manifest), draft_revision=1, has_unpublished_changes=True,
                        origin_skill_id=row.skill_id)
         session.add(target)
@@ -260,15 +266,6 @@ class SubmissionService:
         if row.status != "pending":
             raise SkillConflict("submission_closed", "这份提交已经处理过了")
         return row
-
-    async def _content(self, manifest: dict) -> str:
-        digest = str(manifest.get("contentDigest", ""))
-        if not digest:
-            return ""
-        try:
-            return (await self._blobs.get(digest, max_bytes=MAX_CONTENT_BYTES)).decode("utf-8")
-        except (BlobIntegrityError, UnicodeDecodeError) as error:
-            raise StorageUnavailable() from error
 
 
 async def _target(session: AsyncSession, workspace_id: str, origin_id: str) -> Skill | None:

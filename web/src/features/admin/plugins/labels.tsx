@@ -1,14 +1,13 @@
-/** 上传的插件在列表里的几种说法：适用于、用到的能力、试装结果、界面。管理页和「我的插件」共用。 */
+/** 上传的插件在列表里的几种说法：适用于、用到的能力、试装结果、页面。管理页和使用端的插件页共用。 */
 import {
   CAPABILITY_LABELS,
   OFFICIAL_CONFIG,
-  OFFICIAL_PAGE,
   PLUGIN_TARGETS,
+  type PluginPageInfo,
   type PluginTarget,
   type PluginUpdate,
   type UploadStatus,
 } from '../../../api/plugins';
-import type { PluginUi } from '../../../api/pluginUis';
 import type { DescriptionItem } from '../../../ui/DescriptionList';
 
 export function targetsText(targets: readonly PluginTarget[]): string {
@@ -70,67 +69,46 @@ export function trialFacts(plugin: Trialed, cloudAvailable: boolean): readonly D
   ];
 }
 
-export interface WithUi {
-  readonly capabilities: readonly string[];
-  readonly ui: readonly PluginUi[];
-  readonly appOnlyTools: readonly string[];
-  readonly officialClient: boolean;
-}
+const PLACE_TEXT = { page: '左栏菜单和整页', pane: '对话右侧' } as const;
 
-/**
- * 插件带的界面（方案 tech-design-user-plugins §5）：有哪些界面；只给界面用的操作；带了官方客户端界面的说清楚
- * 这里不显示（我们的页面按 MCP Apps 放插件界面，官方客户端的界面插件进不来）
- */
-export function uiFacts(plugin: WithUi, uiNetwork = true): readonly DescriptionItem[] {
-  const items: DescriptionItem[] = [];
-  if (plugin.ui.length > 0)
-    items.push({
-      key: 'ui',
-      label: '界面',
-      value: `${plugin.ui.map((ui) => ui.title).join('、')}（右侧标签里打开，能全屏）`,
-    });
-  const connect = domainsOf(plugin.ui, 'connectDomains');
-  if (connect.length > 0)
-    items.push({ key: 'connect', label: '界面能连的地址', value: domainsText(connect) });
-  const resources = domainsOf(plugin.ui, 'resourceDomains');
-  if (resources.length > 0)
-    items.push({ key: 'resources', label: '界面加载资源的地址', value: domainsText(resources) });
-  if (!uiNetwork && connect.length + resources.length > 0)
-    items.push({
-      key: 'uiNetwork',
-      label: '界面联网',
-      value: '这个部署没有开放插件界面联网（KNOWWORK_PLUGIN_UI_NETWORK），上面的地址不生效',
-    });
-  if (plugin.appOnlyTools.length > 0)
-    items.push({ key: 'appOnly', label: '只给界面用的操作', value: plugin.appOnlyTools.join('、') });
-  if (plugin.officialClient)
-    items.push({
-      key: 'officialClient',
-      label: '官方客户端界面',
-      value: officialClientText(plugin.capabilities),
-    });
-  return items;
-}
+/** 有我们显示得出来的页面 */
+export const hasPage = (plugin: { readonly page?: PluginPageInfo }) => (plugin.page?.places.length ?? 0) > 0;
 
-/** 带了官方客户端界面的插件，在我们这里能看到哪些 */
-function officialClientText(capabilities: readonly string[]): string {
-  const shown = [
-    ...(capabilities.includes(OFFICIAL_PAGE) ? ['有自己的页面，点「打开」'] : []),
-    ...(capabilities.includes(OFFICIAL_CONFIG)
-      ? ['有自己的设置，点「我的设置」，每个人在自己电脑上设，这里不能统一配']
-      : []),
+/** 上架有页面的插件前要知道的：页面直接在我们的前端里运行，没有隔离 */
+export const PAGE_WARNING =
+  '它带页面：成员打开以后，页面里的代码能以这位成员的身份操作。请确认插件来源可信再上架。';
+
+/** 详情里的页面：占哪些位置、能调后端的什么、会连哪些外部地址；有没有自己的设置页 */
+export function pageFacts({
+  page,
+  capabilities = [],
+}: {
+  readonly page?: PluginPageInfo;
+  readonly capabilities?: readonly string[];
+}): readonly DescriptionItem[] {
+  const settings: readonly DescriptionItem[] = capabilities.includes(OFFICIAL_CONFIG)
+    ? [
+        {
+          key: 'settings',
+          label: '设置',
+          value: '有自己的设置，在桌面端点「…」里的「设置」；每个人在自己电脑上设，这里不能统一配',
+        },
+      ]
+    : [];
+  if (!page) return settings;
+  const listed = (key: string, label: string, values: readonly string[]): readonly DescriptionItem[] =>
+    values.length > 0 ? [{ key, label, value: values.join('、') }] : [];
+  return [
+    {
+      key: 'page',
+      label: '页面',
+      value:
+        page.places.map((place) => PLACE_TEXT[place]).join('、') ||
+        '有页面代码，但没有放在这里显示得出的位置',
+    },
+    ...listed('pageMethods', '页面能调的操作', page.methods),
+    ...listed('pageHosts', '页面代码里的外部地址', page.hosts),
+    ...listed('pageIgnored', '这里不显示的位置', page.ignored),
+    ...settings,
   ];
-  return shown.length > 0
-    ? `在桌面端的插件页里：${shown.join('；')}。在官方客户端别处加的界面不显示`
-    : '包里带了官方客户端的界面，这里不显示；插件的工具和技能照常可用';
-}
-
-/** 各个界面声明的地址合在一起（去重） */
-function domainsOf(uis: readonly PluginUi[], field: 'connectDomains' | 'resourceDomains'): readonly string[] {
-  return [...new Set(uis.flatMap((ui) => ui[field] ?? []))];
-}
-
-/** 写了 * 的说「任意地址」：管理员审批时一眼看出来 */
-function domainsText(domains: readonly string[]): string {
-  return domains.includes('*') ? '任意地址' : domains.join('、');
 }

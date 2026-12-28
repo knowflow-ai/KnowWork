@@ -1,11 +1,12 @@
 """本会话可用技能清单的编译，以及宿主拉取技能内容。
 
-- 只有已发布、已启用的技能进入清单。三段：企业技能（发到本空间、本空间没停用、没收窄或收窄后这个人在内，layers.py）、
-  空间技能（按 RBAC 的 use 可见集合过滤）、个人技能（只给本人）；
+- 只有已发布、已启用的技能进入清单。三段：企业技能（发到本空间、本空间没下架、没收窄或收窄后这个人在内，layers.py）、
+  空间技能（按 RBAC 的 use 可见集合过滤）、个人技能（只给本人）。前两段还要这个人装着（installs.py）；这段对话的范围点了名的
+  （named，例如专家带的技能）不看装没装，权限照看；
 - 名称与认领的专业工具在清单内必须唯一：上层优先（企业 > 空间 > 个人），下层撞名或撞认领就跳过并记日志，
-  不让一个技能的问题拖垮整张清单（单个技能编译失败只跳过它）；「我的技能」与空间技能列表按同一套规则标出没生效的
+  不让一个技能的问题拖垮整张清单（单个技能编译失败只跳过它）；「已安装」里自己的技能与空间技能列表按同一套规则标出没生效的
   （inactive_personal、inactive_workspace），不另写一套判断；
-- 这个人在本空间用不了的内置技能（停用了、或收窄后不在内，bundled_off）随清单一起给宿主，宿主不注册它们；
+- 这个人在本空间用不了的内置技能（下架了、收窄后不在内、或没装，bundled_off）随清单一起给宿主，宿主不注册它们；
 - 拉内容时按此刻的授权重新编译清单，技能必须仍在清单里；请求的摘要可以是当前发布版本，
   也可以是该技能更早的发布版本（会话钉住打开时的版本），但不能是草稿或别的技能的包。
 """
@@ -15,13 +16,16 @@ import hashlib
 import io
 import logging
 import zipfile
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 
 from sqlalchemy import select
 
 from ..access.rls import set_workspace
 from ..access.workspaces import PLATFORM_WORKSPACE_ID
 from .blobstore import BlobStore
-from .errors import BlobIntegrityError, SkillFilesTooLarge, SkillNotFound
+from .errors import NOT_IN_MARKET, BlobIntegrityError, SkillFilesTooLarge, SkillNotFound
+from .installs import Switches, switches_in
 from .layers import (
     BUNDLED,
     DEFAULT,
@@ -35,7 +39,7 @@ from .layers import (
 )
 from .models import Skill, SkillRelease
 from .package import PackageLimits
-from .service import AccessChecker, StorageUnavailable, scope_key
+from .service import WORKSPACE, AccessChecker, StorageUnavailable, read_content, scope_key
 from .views import CatalogEntry, SkillContent, SkillFile, catalog_entry
 
 log = logging.getLogger(__name__)
@@ -47,6 +51,17 @@ MAX_FILES_BYTES = 50 * 1024 * 1024
 
 # 没进清单的技能：技能 id → (范围, 原因)
 Skipped = dict[str, tuple[str, str]]
+# 一段对话的范围点了名的技能（conversations/scopes.py）；没有范围、没点名是 None
+NamedOf = Callable[[str, str], Awaitable[Sequence[str] | None]]
+
+
+@dataclass(frozen=True)
+class Reached:
+    """这个人够得着的一个技能。key 是「装了、卸了什么」里的键；个人技能没有装没装，算装着。"""
+
+    key: str
+    row: Skill
+    installed: bool
 
 
 class SkillCatalog:
@@ -56,10 +71,34 @@ class SkillCatalog:
         self._access = access
         self._blobs = blobs
         self._proxied = proxied
+        self._named_of: NamedOf | None = None
 
-    async def for_session(self, workspace_id: str, user_id: str) -> tuple[CatalogEntry, ...]:
-        entries, _ = await self._compile(workspace_id, user_id)
+    def follow_scopes(self, named_of: NamedOf) -> None:
+        """接上对话范围（扩展给的，例如专家）：named_in 按它取这段对话点了名的技能。"""
+        self._named_of = named_of
+
+    async def named_in(self, workspace_id: str, session_id: str) -> tuple[str, ...]:
+        """这段对话的范围点了名的技能；没有范围、没点名是空的。取不到照样抛：宁可会话打不开，也不少给专家的技能。"""
+        return tuple(await self._named_of(workspace_id, session_id) or ()) if self._named_of is not None else ()
+
+    async def for_session(self, workspace_id: str, user_id: str, *,
+                          named: Sequence[str] = ()) -> tuple[CatalogEntry, ...]:
+        entries, _ = await self._compile(workspace_id, user_id, named)
         return entries
+
+    async def market(self, workspace_id: str, user_id: str) -> tuple[list[Reached], Skipped, dict[str, Setting], Switches]:
+        """上架给这个人的企业技能与空间技能（装没装都在）、装了却没生效的、本空间的设置、这个人的选择。"""
+        reached, settings, switches = await self._reach(workspace_id, user_id)
+        _, skipped = _deduplicate([item.row for item in reached if item.installed])
+        return [item for item in reached if item.row.scope != "personal"], skipped, settings, switches
+
+    async def market_content(self, workspace_id: str, user_id: str, key: str) -> str:
+        """上架给这个人的一个企业技能或空间技能（装没装都行）现在发布的那一版的 SKILL.md 正文。"""
+        reached, _, _ = await self._reach(workspace_id, user_id)
+        item = next((item for item in reached if item.key == key and item.row.scope != "personal"), None)
+        if item is None:
+            raise SkillNotFound(NOT_IN_MARKET)
+        return await read_content(self._blobs, {"contentDigest": catalog_entry(item.row).content_digest})
 
     async def inactive_personal(self, workspace_id: str, user_id: str) -> dict[str, str]:
         """本人已发布、已启用、却进不了会话的个人技能：技能 id → 原因（name_taken 同名的上层技能优先、
@@ -75,23 +114,46 @@ class SkillCatalog:
         _, skipped = _deduplicate([*await self._platform(workspace_id, None), *workspace])
         return {skill_id: reason for skill_id, (scope, reason) in skipped.items() if scope == "workspace"}
 
-    async def bundled_off(self, workspace_id: str, user_id: str) -> tuple[str, ...]:
-        """这个人在本空间用不了的内置技能名字（停用了，或收窄后不在内）。"""
-        settings = await settings_of(self._sessionmaker, workspace_id)
-        return tuple(sorted(key[len(BUNDLED):] for key, setting in settings.items()
-                            if key.startswith(BUNDLED) and not usable(self._access, workspace_id, user_id, key, setting)))
+    async def bundled_off(self, workspace_id: str, user_id: str, *, named: Sequence[str] = ()) -> tuple[str, ...]:
+        """这个人在本空间用不了的内置技能名字：下架了、收窄后不在内，或没装（named 里的不看装没装）。"""
+        async with self._sessionmaker() as session, session.begin():
+            settings = await settings_in(session, workspace_id)
+            switches = await switches_in(session, workspace_id, user_id)
 
-    async def _compile(self, workspace_id: str, user_id: str) -> tuple[tuple[CatalogEntry, ...], Skipped]:
+        def given(key: str) -> bool:
+            setting = settings.get(key, DEFAULT)
+            return usable(self._access, workspace_id, user_id, key, setting) and (
+                key[len(BUNDLED):] in named or switches.get(key, not setting.optional))
+
+        # 两边都没有记录的是默认：上架、默认安装
+        return tuple(sorted(key[len(BUNDLED):] for key in {*settings, *switches}
+                            if key.startswith(BUNDLED) and not given(key)))
+
+    async def _compile(self, workspace_id: str, user_id: str,
+                       named: Sequence[str] = ()) -> tuple[tuple[CatalogEntry, ...], Skipped]:
+        reached, _, _ = await self._reach(workspace_id, user_id)
+        return _deduplicate([item.row for item in reached if item.installed or item.row.name in named],
+                            proxied=self._proxied)
+
+    async def _reach(self, workspace_id: str, user_id: str) -> tuple[list[Reached], dict[str, Setting], Switches]:
+        """这个人够得着的全部技能（上层在前），各带装没装。"""
         if not self._access.check(user_id, workspace_id, "workspace", "use"):
-            return (), {}
-        # 每轮发消息都要编一次：三样在一个事务里读（原来各开一个，2026-11-09 压测里每轮 3 个事务）
+            return [], {}, {}
+        # 每轮发消息都要编一次：几样在一个事务里读（原来各开一个，2026-11-09 压测里每轮 3 个事务）
         async with self._sessionmaker() as session, session.begin():
             rows = await _published_in(session, workspace_id, user_id)
             settings = await settings_in(session, workspace_id)
+            switches = await switches_in(session, workspace_id, user_id)
             upper = await platform_rows_in(session, workspace_id)
         visible = self._access.visible_resources(user_id, workspace_id, "skill", "use")
         allowed = [row for row in rows if row.scope == "personal" or visible.allows(row.id)]
-        return _deduplicate([*self._kept(upper, settings, workspace_id, user_id), *allowed], proxied=self._proxied)
+        reached = []
+        for row in (*self._kept(upper, settings, workspace_id, user_id), *allowed):
+            key = f"{PLATFORM if row.scope == 'platform' else WORKSPACE}{row.id}"
+            preinstalled = (not settings.get(key, DEFAULT).optional) if row.scope == "platform" else row.default_install
+            reached.append(Reached(key=key, row=row,
+                                   installed=row.scope == "personal" or switches.get(key, preinstalled)))
+        return reached, settings, switches
 
     async def _platform(self, workspace_id: str, user_id: str | None) -> list[Skill]:
         """本空间没停用的企业技能；给了人时再按收窄过滤（None 是不分人的管理视角）。"""
@@ -111,8 +173,9 @@ class SkillCatalog:
         async with self._sessionmaker() as session, session.begin():
             return await _published_in(session, workspace_id, user_id)
 
-    async def load(self, workspace_id: str, user_id: str, name: str, digest: str) -> SkillContent:
-        entry = next((e for e in await self.for_session(workspace_id, user_id) if e.name == name), None)
+    async def load(self, workspace_id: str, user_id: str, name: str, digest: str, *,
+                   named: Sequence[str] = ()) -> SkillContent:
+        entry = next((e for e in await self.for_session(workspace_id, user_id, named=named) if e.name == name), None)
         if entry is None:
             raise SkillNotFound("技能不在本会话的可用范围内")
         version, content_digest = entry.version, entry.content_digest
@@ -133,10 +196,11 @@ class SkillCatalog:
             raise StorageUnavailable() from error
         return SkillContent(name=name, version=version, digest=digest, content_digest=content_digest, content=text)
 
-    async def files(self, workspace_id: str, user_id: str, name: str, digest: str) -> tuple[SkillFile, ...]:
+    async def files(self, workspace_id: str, user_id: str, name: str, digest: str, *,
+                    named: Sequence[str] = ()) -> tuple[SkillFile, ...]:
         """这段会话能用的这个技能在这个摘要上的附带文件（SKILL.md 以外，路径相对技能根目录）：宿主加载时落到执行环境
         （方案 tech-design-skill-resources §4.1）。放行同 load；逐个按发布时记下的 SHA-256 核对。"""
-        entry = next((e for e in await self.for_session(workspace_id, user_id) if e.name == name), None)
+        entry = next((e for e in await self.for_session(workspace_id, user_id, named=named) if e.name == name), None)
         if entry is None:
             raise SkillNotFound("技能不在本会话的可用范围内")
         home = PLATFORM_WORKSPACE_ID if entry.scope == "platform" else workspace_id  # 企业技能的发布记录在平台空间

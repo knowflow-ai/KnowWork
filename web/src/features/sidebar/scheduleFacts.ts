@@ -1,5 +1,5 @@
 /**
- * 会话行首的定时任务时钟与悬浮卡片里的任务，规则照官方 dsh-client-ui-schedule 0.2.3-alpha.4（session-schedule-state 的
+ * 会话行首的定时任务时钟与悬浮卡片里的任务，规则照官方 dsh-client-ui-schedule 0.4.0-rc.1（session-schedule-state 的
  * selectSessionScheduleFacts、schedule-format 的 orderScheduleRecords）：
  * - 只看「在跑」的、结果投回这段对话的（我们的任务都投回发起它的那段；那段对话删了的不算）；
  * - 悬浮卡片里逾期的在前，其余按下次运行的先后，最多列两个，多的只说还有几个。

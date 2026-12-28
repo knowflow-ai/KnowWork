@@ -68,10 +68,10 @@ export function useTodos(insights: Insights | undefined): readonly OverviewTodo[
     {
       key: 'plugins',
       count: plugins.data ?? 0,
-      label: '个成员提交的插件等你处理',
-      sub: '转成空间插件，或者退回',
+      label: '个插件等你审核',
+      sub: '通过后上架到市场，或者退回',
       to: '/admin/plugins?tab=members',
-      go: '去处理',
+      go: '去审核',
     },
     ...runTodos(insights),
     ...extra,

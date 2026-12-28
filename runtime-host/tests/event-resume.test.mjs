@@ -5,6 +5,8 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync, readdirSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { startHost, collectEvents, isTurnEnd, isTurnEndAfter } from './support/harness.mjs'
 
 const instanceOf = frames => frames.find(f => f.kind === 'host/instance')?.data?.instance
@@ -43,6 +45,79 @@ test('宿主重启后从原来的官方序号接着读：已收到的不重发�
     assert.ok(JSON.stringify(next).includes('重启后的回答'))
   } finally {
     await (second ?? first).stop()
+  }
+})
+
+for (const signal of ['SIGTERM', 'SIGKILL']) {
+  test(`一轮跑到一半宿主没了（${signal}）：不重新打开也读得到这一轮的收尾，之后接着聊不重复`, async () => {
+    const id = `lost-${signal.toLowerCase()}`
+    const first = await startHost({ sequence: ['slow_success'], chunkDelayMs: 400 })
+    let second
+    try {
+      await first.call('POST', '/v1/sessions', { sessionId: id })
+      await first.call('POST', `/v1/sessions/${id}/messages`, { text: '跑到一半的一句' })
+      const before = await collectEvents(first, id, f => f.kind === 'session/event' && f.data?.type === 'assistant/attempt'
+        || f.kind === 'llm/delta' || f.data?.type === 'request/context')
+      await new Promise(resolve => setTimeout(resolve, 600)) // 让前面的事件落盘
+      await first.stop({ keepHome: true, signal })
+
+      second = await startHost({ sequence: ['success'], successText: '重启后的回答' }, {}, { home: first.home })
+      // 只是看：照官方只读，读完就结束，不启动 Agent
+      const seen = await collectEvents(second, id, () => false, { after: before.positions })
+      const end = seen.filter(isTurnEnd)
+      assert.equal(end.length, 1, JSON.stringify(seen.map(f => f.data?.type ?? f.kind)))
+      assert.ok(['interrupted', 'aborted'].includes(end[0].data.data.reason.kind), JSON.stringify(end[0].data))
+      assert.deepEqual(seen.at(-1).data, { status: 'idle' }, '没开着的会话最后给一帧空闲')
+      const url = `${second.base}/v1/sessions/${id}`
+      const headers = { authorization: `Bearer ${second.token}` }
+      // 没有更新的了：照「会话不在」回，业务服务的事件泵据此退出，不空转
+      const after = `after=${encodeURIComponent(`host:${seen.positions.get('host')}`)}`
+      assert.equal((await fetch(`${url}/events?${after}`, { headers })).status, 404)
+      assert.equal((await second.call('POST', `/v1/sessions/${id}/messages`, { text: '没打开' })).status, 404, '只读不该把会话打开')
+
+      // 接着聊：恢复时官方写进日志的收尾就是刚才看到的那份（同样的序号），接着读不会再来一遍
+      assert.equal((await second.call('POST', '/v1/sessions', { sessionId: id, resume: true, policy: {} })).status, 201)
+      await second.call('POST', `/v1/sessions/${id}/messages`, { text: '第二句' })
+      const next = await collectEvents(second, id, isTurnEndAfter('第二句'), { after: seen.positions })
+      assert.equal(next.filter(isTurnEnd).length, 1, '上一轮的收尾重复了')
+      const all = await collectEvents(second, id, isTurnEndAfter('第二句'))
+      const stored = new Map(durable(all).map(f => [f.cursor, f.data?.type]))
+      for (const frame of durable(seen)) assert.equal(stored.get(frame.cursor), frame.data?.type, '只读看到的和写进日志的对不上')
+    } finally {
+      await (second ?? first).stop()
+    }
+  })
+}
+
+test('存着的日志坏了：照「会话不在」回，不报 500（业务服务对 500 会一直重试）', async () => {
+  const first = await startHost({ sequence: ['success'] })
+  let second
+  try {
+    await first.call('POST', '/v1/sessions', { sessionId: 'broken-log' })
+    await first.call('POST', '/v1/sessions/broken-log/messages', { text: '一句' })
+    await collectEvents(first, 'broken-log', isTurnEnd)
+    await first.stop({ keepHome: true })
+    const logs = readdirSync(first.home, { recursive: true }).map(String).filter(name => name.includes('broken-log') && name.endsWith('.jsonl'))
+    assert.ok(logs.length > 0, '没找到会话日志')
+    for (const name of logs) {
+      const lines = readFileSync(join(first.home, name), 'utf8').trimEnd().split('\n')
+      writeFileSync(join(first.home, name), [...lines.slice(0, 2), '{"坏了"', ...lines.slice(4)].join('\n') + '\n')
+    }
+    second = await startHost({ sequence: ['success'] }, {}, { home: first.home })
+    const res = await fetch(`${second.base}/v1/sessions/broken-log/events`, { headers: { authorization: `Bearer ${second.token}` } })
+    assert.equal(res.status, 404, await res.text())
+  } finally {
+    await (second ?? first).stop()
+  }
+})
+
+test('从没有过的会话：事件流照旧 404', async () => {
+  const host = await startHost({ sequence: ['success'] })
+  try {
+    const res = await fetch(`${host.base}/v1/sessions/never-was/events`, { headers: { authorization: `Bearer ${host.token}` } })
+    assert.equal(res.status, 404)
+  } finally {
+    await host.stop()
   }
 })
 

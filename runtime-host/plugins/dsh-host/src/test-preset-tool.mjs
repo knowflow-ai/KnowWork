@@ -8,7 +8,7 @@ export const inject = ['tools']
 export function apply(ctx) {
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_preset_probe',
     description: '原样返回输入的文字（预设测试用）。',
     parameters: { text: { type: 'string', required: true, description: '要返回的文字' } },

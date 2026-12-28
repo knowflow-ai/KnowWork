@@ -36,8 +36,20 @@ export function tarball(files) {
   return { archive, digest: createHash('sha256').update(archive).digest('hex') }
 }
 
-// 用这段对话的能力（造插件说明 host.md「用这段对话的能力」的写法）：带调它的智能体调业务工具 kw_kb、派子智能体按 outputSchema 交回
-const AGENT_TOOL = `  ctx.tools.register(defineTool({
+// 用这段对话的能力（造插件说明 host.md「用这段对话的能力」的写法）：带调它的智能体调业务工具 kw_kb、派子智能体、它调 ledger_submit 交回结果
+const AGENT_TOOL = `  const waiting = new Map()
+  ctx.tools.register(defineTool({
+    name: 'ledger_submit', description: 'submit the check result',
+    parameters: { ok: { type: 'boolean', required: true, description: 'ok' } },
+    output: { schema: { type: 'string' }, render: (_a, v) => [{ type: 'text', text: v }] },
+    async execute(args, exec) {
+      const child = exec.agent?.id
+      if (!waiting.has(child)) throw new Error('only for delegated agents')
+      waiting.set(child, args)
+      return 'received'
+    },
+  }))
+  ctx.tools.register(defineTool({
     name: 'ledger_check', description: 'check with the conversation',
     parameters: { text: { type: 'string', required: true, description: 'text' } },
     output: { schema: { type: 'json' }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
@@ -48,23 +60,24 @@ const AGENT_TOOL = `  ctx.tools.register(defineTool({
         signal: exec.signal, agent: exec.agent, ...exec.toolStep !== undefined ? { toolStep: exec.toolStep } : {},
       })
       const found = batch.results[0].result
-      const run = await ctx.subagents.startActivation({
-        provider: 'spawn', delivery: 'caller', label: 'check', parent: exec.agent, signal: exec.signal,
-        prompt: [{ type: 'text', text: 'CHECK ' + args.text }],
-        outputSchema: { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'], additionalProperties: false },
-      })
+      const childId = crypto.randomUUID()
+      waiting.set(childId, undefined)
+      let run
       try {
+        run = await ctx.subagents.startActivation({
+          provider: 'spawn', delivery: 'caller', label: 'check', parent: exec.agent, childId, signal: exec.signal,
+          prompt: [{ type: 'text', text: 'CHECK ' + args.text }],
+        })
         const result = await run.result
-        return { found: found.content.map(block => block.text).join(''), verdict: result.structured ?? null, stop: result.stopReason }
-      } finally { await run.dispose() }
+        return { found: found.content.map(block => block.text).join(''), verdict: waiting.get(childId) ?? null, stop: result.stopReason }
+      } finally { waiting.delete(childId); await run?.dispose() }
     },
   }))\n`
 
 /**
- * 一个最小的上传插件：登记 ledger_echo（回「版本: 文字」），extraTool 再多登记一个；appOnly 的那个写进清单的只给界面的操作；
- * agentTool 多登记 ledger_check（用这段对话的业务工具和子智能体）
+ * 一个最小的上传插件：登记 ledger_echo（回「版本: 文字」），extraTool 再多登记一个；agentTool 多登记 ledger_check（用这段对话的业务工具和子智能体）
  */
-export function ledgerPlugin(version, { extraTool, appOnly, agentTool = false, name = 'kw-demo-ledger' } = {}) {
+export function ledgerPlugin(version, { extraTool, agentTool = false, name = 'kw-demo-ledger' } = {}) {
   const tool = tool => `  ctx.tools.register(defineTool({
     name: '${tool}', description: 'echo (${version})',
     parameters: { text: { type: 'string', required: true, description: 'text' } },
@@ -76,13 +89,56 @@ export function ledgerPlugin(version, { extraTool, appOnly, agentTool = false, n
       name, version, type: 'module', main: 'index.mjs',
       peerDependencies: { '@deepseek-ai/dsh-tools': '*' },
       dsh: { bundle: { patch: './cordis.patch.yml' } },
-      ...appOnly ? { knowwork: { tools: ['ledger_echo', appOnly], appOnlyTools: [appOnly] } } : {},
     }),
     'cordis.patch.yml': `- insert:\n    - id: main\n      name: '${name}'\n`,
     'index.mjs': `import { defineTool } from '@deepseek-ai/dsh-tools'\nexport const name = '${name}'\n`
       + `export const inject = ${JSON.stringify(agentTool ? ['tools', 'subagents'] : ['tools'])}\n`
-      + `export function apply(ctx) {\n${tool('ledger_echo')}${extraTool ? tool(extraTool) : ''}${appOnly ? tool(appOnly) : ''}`
+      + `export function apply(ctx) {\n${tool('ledger_echo')}${extraTool ? tool(extraTool) : ''}`
       + `${agentTool ? AGENT_TOOL : ''}}\n`,
+  })
+}
+
+/**
+ * 带后端的上传插件（清单 knowwork.backend）：页面调 deskRemote.*，智能体的工具 desk_list 调同一个服务。后端不用装饰器语法，
+ * 直接调官方的 Remote 标记（造插件的模板也这样写）。broken 让后端起不来
+ */
+export function deskPlugin(version, { name = 'kw-demo-desk', broken = false } = {}) {
+  return tarball({
+    'package.json': JSON.stringify({
+      name, version, type: 'module',
+      exports: { './service': './service.mjs', './tools': './tools.mjs', './package.json': './package.json' },
+      peerDependencies: { '@deepseek-ai/dsh-tools': '*', '@deepseek-ai/dsh-typert-protocol': '*' },
+      dsh: { bundle: { patch: './cordis.patch.yml' } },
+      knowwork: { backend: { module: `${name}/service`, service: 'desk' }, tools: ['desk_list'] },
+    }),
+    'cordis.patch.yml': `- insert:\n    - id: '${name}:service'\n      name: '${name}/service'\n    - id: '${name}:tools'\n      name: '${name}/tools'\n`,
+    'service.mjs': `import { Remote, TypertRemoteService } from '@deepseek-ai/dsh-typert-protocol'
+export default class Desk extends TypertRemoteService {
+  static inject = ['pluginData']
+  constructor(ctx) {
+    ${broken ? "throw new Error('缺少配置')" : ''}
+    super(ctx, 'desk')
+    for (const name of ['list', 'add', 'fail', 'odd']) Remote(this[name], { kind: 'method', name, static: false, private: false,
+      addInitializer: mark => mark.call(this) })
+  }
+  async list() { return { version: '${version}', todos: (await this.ctx.pluginData.list('todo:')).map(item => item.value) } }
+  async add(id, text) { await this.ctx.pluginData.set('todo:' + id, text); return this.list() }
+  async fail() { throw new Error('这条已经处理过了') }
+  async odd() { return 10n }
+  async secret() { return 'hidden' }
+}
+`,
+    'tools.mjs': `import { defineTool } from '@deepseek-ai/dsh-tools'
+export const name = 'desk-tools'
+export const inject = ['tools', 'desk']
+export function apply(ctx) {
+  ctx.tools.register(defineTool({
+    name: 'desk_list', description: 'list todos (${version})', parameters: {},
+    output: { schema: { type: 'json' }, render: (_a, v) => [{ type: 'text', text: JSON.stringify(v) }] },
+    async execute() { return ctx.desk.list() },
+  }))
+}
+`,
   })
 }
 

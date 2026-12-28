@@ -6,16 +6,21 @@ interface Props {
   readonly title: string;
   readonly description: string;
   readonly children: ReactNode;
+  /** 页头右上角的主操作 */
+  readonly actions?: ReactNode;
   /** 页面自己的布局类名，例如要让内容撑满页头下面剩下的高度 */
   readonly className?: string;
 }
 
-export function AdminPage({ title, description, children, className }: Props) {
+export function AdminPage({ title, description, children, actions, className }: Props) {
   return (
     <div className={cx('kw-admin', className)}>
       <header className="kw-admin-head">
-        <h1>{title}</h1>
-        <p>{description}</p>
+        <div>
+          <h1>{title}</h1>
+          <p>{description}</p>
+        </div>
+        {actions}
       </header>
       {children}
     </div>

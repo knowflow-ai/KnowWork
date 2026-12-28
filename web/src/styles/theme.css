@@ -25,6 +25,14 @@
   --kw-user-bubble-fg: var(--kw-on-color);
 }
 
+/* 官方控件的主按钮、复选框、焦点框（插件页面和对话卡片里用）。写两遍 :root：官方的深色取值（official/theme.css）和上面那段
+   一样具体、又排在后面，不提一级的话深色时主题色不起作用 */
+:root:root[data-kw-theme] {
+  --dsw-alias-button-primary-fill: var(--kw-theme);
+  --dsw-alias-button-primary-hover: var(--kw-theme-deep);
+  --dsw-alias-state-business-primary: var(--kw-theme-deep);
+}
+
 /* 选中项里的图标跟着用主题色（默认黑白时图标照旧，所以没有做成角色） */
 :root[data-kw-theme] .kw-sidebar-link.is-active > svg,
 :root[data-kw-theme] .kw-tree-row.is-selected svg {

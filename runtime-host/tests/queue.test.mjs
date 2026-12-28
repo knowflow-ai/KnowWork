@@ -61,3 +61,51 @@ test('排队：列出原话、编辑只换原话、插话交给这一轮、删�
     await gateway.close()
   }
 })
+
+test('页面点停止：排着的留着不发，接着发才按顺序发，等着的时候不做空闲释放；内部停止连排着的一起取消', async () => {
+  let calls = 0
+  const never = new Promise(() => {})
+  const gateway = await startOpenAiStub({
+    pick: () => (++calls === 1 ? { text: '没说完', wait: never } : { text: `第 ${calls} 次回答` }), token: () => MODEL_TOKEN,
+  })
+  const host = await startHost({ sequence: ['success'] }, {
+    KNOWWORK_MODEL_PROVIDER: 'knowwork-gateway', KNOWWORK_MODEL: 'kw-chat',
+    KNOWWORK_MODEL_BASE_URL: gateway.baseURL, KNOWWORK_MODEL_TOKEN: MODEL_TOKEN,
+    KNOWWORK_HOST_SESSION_IDLE_MINUTES: String(300 / 60_000),
+  })
+  const queued = async () => (await host.call('GET', '/v1/sessions/qu-2/queue')).body.map(item => item.text)
+  const until = async (check, what) => {
+    for (let i = 0; i < 200; i += 1) {
+      if (await check()) return
+      await new Promise(resolve => setTimeout(resolve, 50))
+    }
+    assert.fail(what)
+  }
+  const say = (text, mode) => host.call('POST', '/v1/sessions/qu-2/messages', { text, ...mode ? { mode } : {} })
+  try {
+    await host.call('POST', '/v1/sessions', { sessionId: 'qu-2' })
+    await say('第一句')
+    await until(() => calls === 1, '第一轮没开始')
+    await say('第二句', 'followup')
+    await say('第三句', 'followup')
+    assert.equal((await host.call('POST', '/v1/sessions/qu-2/cancel', { keepQueue: true })).body.settled, true)
+    assert.deepEqual(await queued(), ['第二句', '第三句'])
+    assert.equal(calls, 1, '停下以后不自己接着发')
+
+    await new Promise(resolve => setTimeout(resolve, 900))
+    assert.deepEqual(await queued(), ['第二句', '第三句'], '过了空闲时长也不释放（释放会把排着的取消掉）')
+    assert.deepEqual((await host.call('POST', '/v1/sessions/qu-2/queue', {})).body, { accepted: true })
+    await until(() => calls === 3, '没有按顺序发完')
+    await until(async () => (await queued()).length === 0, '排着的还在')
+    const none = await host.call('POST', '/v1/sessions/qu-2/queue', {})
+    assert.deepEqual([none.status, none.body.error.code], [404, 'queue_item_not_found'])
+
+    await say('第四句')
+    await say('第五句', 'followup')
+    await host.call('POST', '/v1/sessions/qu-2/cancel')
+    assert.deepEqual(await queued(), [], '内部停止不留')
+  } finally {
+    await host.stop()
+    await gateway.close()
+  }
+})

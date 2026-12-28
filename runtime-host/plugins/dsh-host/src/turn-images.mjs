@@ -1,6 +1,6 @@
 /**
  * 这一轮直接给模型看的图（服务端宿主）：业务服务在模型能看图时给附件标上 imageMediaType（attachment-handles.mjs），
- * 这里照官方 dsh-tool-fs 0.2.3-alpha.4 的 read_image 的路子把图存进官方附件存储：经宿主的 ctx.fs（remote-fs.mjs，
+ * 这里照官方 dsh-tool-fs 0.4.0-rc.1 的 read_image 的路子把图存进官方附件存储：经宿主的 ctx.fs（remote-fs.mjs，
  * 就是这段对话的会话容器）读出 input/ 里的原图，交给 ctx.attachments.saveImage（校验、规范化、持久保存），
  * 换来的图片引用作为官方图片块放进这条用户消息，之后几轮的请求官方照样带上它。
  *

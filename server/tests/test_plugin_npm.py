@@ -1,4 +1,4 @@
-"""从 npm 添加空间插件：清单怎么改、哪些不收；占位、取好登记、升级时原来那一版照常、取不了写明原因；真沙箱取一个真包（要 Docker 和外网，默认不跑）。"""
+"""从 npm 添加插件（空间的、个人的）：清单怎么改、哪些不收；占位、取好登记、升级时原来那一版照常、取不了写明原因；真沙箱取一个真包（要 Docker 和外网，默认不跑）。"""
 
 import io
 import json
@@ -14,10 +14,12 @@ from fastapi import FastAPI, Header
 from knowwork_server.access.service import AccessService
 from knowwork_server.auth.principal import Principal
 from knowwork_server.jobs import Claim, JobFailure, JobRunner
-from knowwork_server.plugins import archive, build_plugins, build_uploads_router, npm_fetch
+from knowwork_server.plugins import archive, build_my_uploads_router, build_plugins, build_uploads_router, npm_fetch
 from knowwork_server.plugins.archive import ArchiveInvalid, inspect_archive
 from knowwork_server.plugins.npm_fetch import NpmFetcher, Refused, Unavailable, check_result, plan
 from knowwork_server.plugins.npm_job import NpmJob
+from knowwork_server.plugins.service import Invalid
+from knowwork_server.plugins.uploads import PluginSettings
 from knowwork_server.sandbox.contract import ExecResult, SandboxError, SandboxTooLarge
 from knowwork_server.skills.blobstore import LocalBlobStore
 
@@ -52,6 +54,7 @@ def test_official_packages_come_from_the_host_and_the_rest_is_bundled():
                                                   "@deepseek-ai/dsh-tools": "*"}, "挪过去的、本来有的、代码用了没声明的"
     assert found.install == {"zod": "^4.0.0", "extra": "^2.0.0"}, "包里已经带着的不再取"
     assert "devDependencies" not in found.manifest and "ready" in found.manifest["dependencies"]
+    assert found.manifest["bundledDependencies"] == ["extra", "ready", "zod"], "桌面端断网装这份包时不再去取依赖"
 
 
 @pytest.mark.parametrize(("path", "message"), [
@@ -174,9 +177,12 @@ async def env(sessionmaker, tmp_path):
     assert await access.reload()
     await access.create_workspace(workspace_id=ws, name="插件", owner_user_id="boss")
     await access.add_member("boss", ws, "alice", "editor")
-    uploads = build_plugins(sessionmaker, access, LocalBlobStore(tmp_path), npm=True).uploads
+    blobs = LocalBlobStore(tmp_path)
+    uploads = build_plugins(sessionmaker, access, blobs, npm=True).uploads
     fetcher = Fetcher()
-    job = NpmJob(sessionmaker, uploads, fetcher)
+    # 取包任务跑在 worker 里：同 ops/worker.py，那边的权限服务只写库、不判权限（一律答否）
+    worker = build_plugins(sessionmaker, AccessService(sessionmaker, mirror=False), blobs, npm=True).uploads
+    job = NpmJob(sessionmaker, worker, fetcher)
     runner = JobRunner(sessionmaker, pools={"core": 1})
     job.register(runner)
 
@@ -185,6 +191,7 @@ async def env(sessionmaker, tmp_path):
 
     app = FastAPI()
     app.include_router(build_uploads_router(uploads, principal))
+    app.include_router(build_my_uploads_router(uploads, principal))
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://kw",
                                  headers={"x-user": "boss"}) as http:
         yield Env(ws, http, uploads, fetcher, job, runner, sessionmaker)
@@ -295,6 +302,84 @@ async def test_only_admins_add_and_only_exact_versions(env):
     env.uploads.npm = False
     off = await env.add()
     assert off.status_code == 422 and "会话沙箱" in off.json()["detail"]
+
+
+class Mine:
+    """alice 给自己装"""
+
+    def __init__(self, env) -> None:
+        self.env, self.base, self.headers = env, f"/api/workspaces/{env.ws}/me/plugins/uploads", {"x-user": "alice"}
+
+    async def add(self, version: str = "1.0.0", name: str = "dsh-demo") -> httpx.Response:
+        return await self.env.http.post(f"{self.base}/npm", json={"name": name, "version": version}, headers=self.headers)
+
+    async def rows(self) -> list[dict]:
+        listed = (await self.env.http.get(self.base, headers=self.headers)).json()
+        assert listed["npm_available"] is True
+        return listed["plugins"]
+
+    async def versions(self) -> list[str]:
+        return [item.version for item in await self.env.uploads.effective(self.env.ws, "alice", "device")]
+
+
+async def test_a_member_adds_a_personal_plugin_and_upgrades_it(env):
+    mine = Mine(env)
+    env.fetcher.answers |= {"dsh-demo@1.0.0": plugin(), "dsh-demo@1.1.0": Refused("带了原生组件：x"),
+                            "dsh-demo@1.2.0": plugin(version="1.2.0")}
+    added = await mine.add()
+    assert added.status_code == 202, added.text
+    assert (added.json()["scope"], added.json()["status"]) == ("personal", "checking")
+    assert await mine.versions() == [], "还没取好，不生效"
+    assert (await env.runner.run_once(env.ws)).status == "succeeded"
+    [row] = await mine.rows()
+    assert (row["scope"], row["status"], row["enabled"], row["targets"]) == ("personal", "ready", True, ["device"])
+    assert await mine.versions() == ["1.0.0"]
+    assert await env.uploads.effective(env.ws, "boss", "device") == (), "只有本人用"
+    assert (await mine.add()).status_code == 422, "已经是这一版"
+
+    await mine.add("1.1.0")
+    await env.runner.run_once(env.ws)
+    [row] = await mine.rows()
+    assert "原生组件" in row["update"]["reason"] and await mine.versions() == ["1.0.0"], "没取成，原来那一版照常"
+    await mine.add("1.2.0")
+    await env.runner.run_once(env.ws)
+    [row] = await mine.rows()
+    assert row["update"] is None and await mine.versions() == ["1.2.0"]
+
+
+async def test_personal_npm_plugins_follow_the_same_controls(env):
+    mine = Mine(env)
+
+    async def refused(expected: str) -> None:
+        answer = await mine.add()
+        assert answer.status_code == 422 and expected in answer.json()["detail"], answer.text
+
+    await env.uploads.set_settings("boss", env.ws, PluginSettings(allow_personal=False))
+    await refused("没有开放")
+    await env.uploads.set_settings("boss", env.ws, PluginSettings(blocked=("dsh-demo",)))
+    await refused("禁用了")
+    await env.uploads.set_settings("boss", env.ws, PluginSettings())
+    stranger = await env.http.post(f"{mine.base}/npm", json={"name": "dsh-demo", "version": "1.0.0"}, headers={"x-user": "eve"})
+    assert stranger.status_code == 403
+    assert (await mine.add("latest")).status_code == 422
+
+    # 取的这段时间里管理员禁用了：取好也不收
+    env.fetcher.answers["dsh-demo@1.0.0"] = plugin()
+    assert (await mine.add()).status_code == 202
+    await env.uploads.set_settings("boss", env.ws, PluginSettings(blocked=("dsh-demo",)))
+    await env.runner.run_once(env.ws)
+    [row] = await mine.rows()
+    assert row["status"] == "failed" and "禁用了" in row["reason"]
+
+    await env.uploads.set_settings("boss", env.ws, PluginSettings())
+    for name in ("dsh-a", "dsh-b", "dsh-c"):
+        assert (await mine.add(name=name)).status_code == 202
+    await refused("还有几个插件正在从 npm 取")
+    waiting = next(item for item in await mine.rows() if item["name"] == "dsh-a")
+    with pytest.raises(Invalid, match="还没"):
+        await env.uploads.submit("alice", env.ws, waiting["id"])
+    await env.uploads.install("boss", env.ws, "workspace", plugin("dsh-shared"))
+    assert "空间里已经有" in (await mine.add(name="dsh-shared")).json()["detail"]
 
 
 @pytest.mark.skipif(not os.environ.get("KNOWWORK_TEST_NPM_REGISTRY"), reason="要 Docker、沙箱镜像和能访问的 npm 软件源")

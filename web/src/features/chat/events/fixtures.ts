@@ -168,14 +168,23 @@ export const ev = {
       kind: 'approval',
       data: { outcome, ...(auto ? { auto } : {}) },
     }),
-  subagent: (id: number | string, childId: string, done = false, status = 'completed', run = 1) =>
+  /** 子智能体、后台任务的一条：type 是 started、updated、completed */
+  work: (
+    id: number | string,
+    kind: 'subagent' | 'background_job',
+    item: string,
+    type: 'started' | 'updated' | 'completed',
+    data: Record<string, unknown> = {},
+    time?: number,
+  ) =>
     wire({
       id: s(id),
-      type: done ? 'item.completed' : 'item.started',
-      run,
-      item: childId,
-      kind: 'subagent',
-      data: done ? { status } : {},
+      type: `item.${type}`,
+      run: 1,
+      item,
+      kind,
+      data,
+      ...(time === undefined ? {} : { time }),
     }),
   problem: (id: number | string, code: string, run = 1) =>
     wire({ id: s(id), type: 'item.failed', run, item: `err-${id}`, kind: 'error', data: { code } }),

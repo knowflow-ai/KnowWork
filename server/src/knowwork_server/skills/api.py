@@ -5,7 +5,7 @@
   `skill:{skill_id}` 的 use / edit / owner；安装与列表要求空间成员，安装另要求对全部技能有 owner；
 - 个人技能 `/api/workspaces/{workspace_id}/me/skills`：要求空间成员，服务层只认本人的技能。上传即发布，没有发布接口；
   列表里每个技能带最近一次提交（submission）与没生效的原因（inactive）；`/me/skills/available` 是我在对话里
-  能用的全部技能（企业、空间、个人、内置）；提交到空间与审核的路由在 submissions_api。
+  能用的全部技能（企业、空间、个人、内置）；`/me/skills/market` 是上架给我的，装、卸也在这里（installs.py）；提交到空间与审核的路由在 submissions_api。
 扩展登记的、带类型名的技能（kinds.py）在列表和详情里另带 kindLabel 与 title，界面据此标出是哪一种、显示它的名字。
 
 安装与更新草稿的请求体是 ZIP 原始字节（Content-Type: application/zip），边读边计数，超过上限立即 413。
@@ -15,8 +15,9 @@ API Key 需要范围 skills:read（读）或 skills:write（写）。
 
 from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Annotated
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Request, Response
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..access.deps import require_permission
@@ -40,6 +41,26 @@ class PublishBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     version: str | None = Field(default=None, max_length=64)
+    default_install: bool | None = None  # 给了就是一并上架：替成员装好，或只放进市场
+
+
+class EnableBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_install: bool | None = None  # 上架后替成员装好；不给就保持原来的
+
+
+class CategoryBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    category: str = Field(max_length=80)  # 空串是不分类；字数由服务层判
+
+
+class InstallBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=80)
+    installed: bool
 
 
 class EnvBody(BaseModel):
@@ -129,6 +150,12 @@ def _shown(skills: "Skills", view: SkillView) -> dict:
     return {**view.to_json(), **(display.to_json() if display else {})}
 
 
+def zip_response(name: str, body: bytes) -> Response:
+    """技能包下载"""
+    return Response(content=body, media_type="application/zip",
+                    headers={"content-disposition": f"attachment; filename*=UTF-8''{quote(name)}"})
+
+
 def _workspace_collection(router: APIRouter, skills: "Skills", member) -> None:
     Who = Annotated[Principal, Depends(member)]
     _install_route(router, skills.service, "/skills", "workspace", Who)
@@ -170,6 +197,35 @@ def _personal_collection(router: APIRouter, skills: "Skills", member) -> None:
 
         return {"skills": [shown(skill) for skill in found]}
 
+    @router.get("/me/skills/market")
+    async def market(workspace_id: IdPath, who: Who):
+        """技能市场
+        管理员上架给我的全部技能（企业、空间、内置），各带我装没装（installed）、装了却没生效的原因（inactive）。"""
+        actor = actor_of(who, workspace_id, write=False)
+        found = await skills.available.market(workspace_id, actor.user_id)
+
+        def shown(skill) -> dict:
+            display = skills.kinds.describe(skill.kind, skill.kind_definition, skill.name)
+            return {**skill.to_json(), **(display.to_json() if display else {})}
+
+        return {"skills": [shown(skill) for skill in found]}
+
+    @router.get("/me/skills/market/content")
+    async def market_content(workspace_id: IdPath, who: Who, key: Annotated[str, Query(min_length=1, max_length=200)]):
+        """市场里一个技能的正文
+        上架给我的技能（装没装都行）现在这一版的 SKILL.md 正文；不在我市场里的是 404。"""
+        actor = actor_of(who, workspace_id, write=False)
+        return {"content": await call_service(skills.available.content(workspace_id, actor.user_id, key))}
+
+    @router.put("/me/skills/market", status_code=204)
+    async def set_installed(workspace_id: IdPath, body: InstallBody, who: Who):
+        """安装或卸载市场里的技能
+        只影响我自己，新开的对话生效。"""
+        actor = actor_of(who, workspace_id, write=True)
+        annotate(resource_id=body.key.split(":", 1)[-1])
+        await call_service(skills.available.set_installed(workspace_id, actor.user_id, body.key, body.installed))
+        return Response(status_code=204)
+
 
 def _items(router: APIRouter, service: SkillService, base: str, scope: str, permission) -> None:
     item = f"{base}/{{skill_id}}"
@@ -185,6 +241,20 @@ def _items(router: APIRouter, service: SkillService, base: str, scope: str, perm
         return {**view.to_json(), **(display.to_json() if display else {}),
                 "releases": [release.to_json() for release in releases]}
 
+    @router.get(f"{item}/content")
+    async def content(workspace_id: IdPath, skill_id: IdPath, who: Editor):
+        """技能的正文
+        现在这一版的 SKILL.md 正文，只给能改这个技能的人。"""
+        return {"content": await call_service(service.content(actor_of(who, workspace_id, write=False), skill_id,
+                                                              scope=scope))}
+
+    @router.get(f"{item}/archive")
+    async def archive(workspace_id: IdPath, skill_id: IdPath, who: Editor):
+        """下载技能包
+        现在这一版，只给能改这个技能的人。"""
+        return zip_response(*await call_service(service.archive(actor_of(who, workspace_id, write=False), skill_id,
+                                                                scope=scope)))
+
     @router.put(f"{item}/draft")
     async def replace_draft(workspace_id: IdPath, skill_id: IdPath, request: Request, who: Editor,
                             if_match: str | None = Header(default=None)):
@@ -194,11 +264,17 @@ def _items(router: APIRouter, service: SkillService, base: str, scope: str, perm
         return (await call_service(service.replace_draft(actor, skill_id, archive, scope=scope,
                                                   expected_revision=revision_of(if_match)))).to_json()
 
-    for verb, enabled in (("enable", True), ("disable", False)):
-        _toggle(router, service, f"{item}/{verb}", scope, enabled, Editor)
+    _toggle_routes(router, service, item, scope, Editor)
 
     if scope == "workspace":  # 个人技能上传即发布
         _publish_route(router, service, item, Owner)
+
+        @router.put(f"{item}/category")
+        async def set_category(workspace_id: IdPath, skill_id: IdPath, body: CategoryBody, who: Editor):
+            """改技能在市场里的分类"""
+            view = await call_service(service.set_category(actor_of(who, workspace_id, write=True), skill_id,
+                                                           body.category, scope=scope))
+            return view.to_json()
 
     @router.put(f"{item}/env")
     async def set_env(workspace_id: IdPath, skill_id: IdPath, body: EnvBody, who: Owner):
@@ -221,17 +297,28 @@ def _publish_route(router: APIRouter, service: SkillService, item: str, Owner) -
     @router.post(f"{item}/publish", status_code=201)
     async def publish(workspace_id: IdPath, skill_id: IdPath, who: Owner, body: PublishBody | None = None,
                       if_match: str | None = Header(default=None)):
-        """发布技能"""
+        """发布技能
+        带 default_install 就是一并上架：true 替成员装好，false 只放进市场由成员自己装。"""
         actor = actor_of(who, workspace_id, write=True)
         release = await call_service(service.publish(actor, skill_id, scope="workspace",
                                               version=body.version if body else None,
-                                              expected_revision=revision_of(if_match)))
+                                              expected_revision=revision_of(if_match),
+                                              default_install=body.default_install if body else None))
         return release.to_json()
 
 
-def _toggle(router: APIRouter, service: SkillService, path: str, scope: str, enabled: bool, Editor) -> None:
-    @router.post(path)
-    async def toggle(workspace_id: IdPath, skill_id: IdPath, who: Editor):
-        """启用或停用技能"""
+def _toggle_routes(router: APIRouter, service: SkillService, item: str, scope: str, Editor) -> None:
+    @router.post(f"{item}/enable")
+    async def enable(workspace_id: IdPath, skill_id: IdPath, who: Editor, body: EnableBody | None = None):
+        """启用技能
+        空间技能就是上架；也用来改要不要默认安装（default_install）。"""
         actor = actor_of(who, workspace_id, write=True)
-        return (await call_service(service.set_enabled(actor, skill_id, enabled, scope=scope))).to_json()
+        return (await call_service(service.set_enabled(
+            actor, skill_id, True, scope=scope, default_install=body.default_install if body else None))).to_json()
+
+    @router.post(f"{item}/disable")
+    async def disable(workspace_id: IdPath, skill_id: IdPath, who: Editor):
+        """停用技能
+        空间技能就是下架。"""
+        actor = actor_of(who, workspace_id, write=True)
+        return (await call_service(service.set_enabled(actor, skill_id, False, scope=scope))).to_json()

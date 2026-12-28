@@ -168,7 +168,6 @@ async def test_no_service_operation_reaches_the_host_for_a_device_conversation(w
                     lambda: service.answer(conversation, "q1", QuestionAnswer(answers=(QuestionAnswerItem(id="x", selected=("好",)),))),
                     lambda: service.activate(conversation),
                     lambda: service.goal_armed(conversation),
-                    lambda: service.call_plugin_tool(conversation, "@kw-demo/desk", "desk_status", {}),
                     lambda: service.list_workspace(conversation, ""),
                     lambda: service.search_workspace(conversation, WorkspaceSearch(query="报告"))):
         with pytest.raises(RunsOnDevice):
@@ -229,7 +228,7 @@ async def test_sub_agent_sessions_are_pushed_alongside_with_their_own_numbering(
     assert [(r.kind, r.host_cursor) for r in rows] == [("session/event", 0), ("session/event", 1),
                                                         ("subagent/event", 0), ("subagent/event", 1)]
     assert rows[2].data == {"sessionId": "kid-1", "event": raw(0, "turn/start", {"turn": 1})}
-    assert rows[2].ui == [], "子 Agent 自己的一轮不算主对话的一轮"
+    assert [(e["type"], e["kind"]) for e in rows[2].ui] == [("item.started", "subagent")], "子 Agent 自己的一轮不算主对话的一轮"
 
 
 @pytest.mark.parametrize("bad", ["", "a b", "x" * 57, "有中文"])
@@ -403,6 +402,28 @@ async def test_a_device_contract_follows_the_preset_plugins_of_its_workspace(pro
     assert prepared.session["policy"] == {"deny": ["create_goal", "get_goal", "knowwork__web_search"],
                                           "denyCommands": ["cmd-goal"]}
     assert prepared.session["pluginSettings"] == {"plan": {"depth": 2}}
+
+
+async def test_a_device_contract_names_the_uploads_of_its_workspace(sessionmaker):
+    """本机宿主装着这个人各空间上传插件的并集：合同里写明这段对话所在空间放行哪几个，一个都没有也要写（宿主据此全收掉）；
+    每一轮现算，管理员刚禁用的下一句就不放行。没接上传插件的部署不带这一项。"""
+    kernel = FakeKernel()
+    writer, broadcaster = BatchWriter(sessionmaker), Broadcaster()
+    pump = EventPump(kernel, sessionmaker, writer, broadcaster)
+    allowed = {("default", OWNER): ("dsh-context",)}
+
+    async def uploads(workspace_id, user_id):
+        return allowed.get((workspace_id, user_id), ())
+
+    feed = EventFeed(sessionmaker, writer, broadcaster, pump.produced_upto)
+    device = DeviceConversations(ConversationService(kernel, sessionmaker, pump, feed, device_uploads=uploads), pump)
+    conversation = await device.create(workspace_id="default", user_id=OWNER)
+    assert (await device.session(conversation))["policy"] == {"allowPlugins": ["dsh-context"]}
+    allowed.clear()
+    prepared = await device.prepare_turn(conversation, sent(text="接着做").turn(), sent(text="接着做").selection())
+    assert prepared.session["policy"] == {"allowPlugins": []}
+    plain = DeviceConversations(ConversationService(kernel, sessionmaker, pump, feed), pump)
+    assert (await plain.session(conversation))["policy"] == {}
 
 
 async def test_the_device_takes_the_model_list_from_the_same_source(sessionmaker):

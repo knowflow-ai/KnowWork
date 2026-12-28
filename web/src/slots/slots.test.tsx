@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
+import { fireEvent, screen, within } from '@testing-library/react';
 import { BookOpen } from '@openai/apps-sdk-ui/components/Icon';
 import { buildRoutes } from '../app/router';
 import { Composer } from '../features/chat/components/Composer';
@@ -151,6 +151,7 @@ describe('前端插槽', () => {
     register('app.nav', { to: '/library', label: '知识库', icon: <BookOpen /> });
     renderWithApp(<Sidebar />);
     const nav = await screen.findByRole('navigation', { name: '主导航' });
+    await within(nav).findByRole('link', { name: '技能' }); // 菜单要等空间设置取回来
     // 只取入口名字（新对话后面还有快捷键）
     const links = Array.from(nav.querySelectorAll('a')).map(
       (link) => link.querySelector('.kw-sidebar-link-label')?.textContent ?? link.textContent,
@@ -178,6 +179,7 @@ describe('前端插槽', () => {
     });
     renderWithApp(<Sidebar />, { route: '/experts/ex_1' });
     const nav = await screen.findByRole('navigation', { name: '主导航' });
+    await within(nav).findByRole('link', { name: '技能' }); // 菜单要等空间设置取回来
     // 只取入口名字（新对话后面还有快捷键）
     const links = Array.from(nav.querySelectorAll('a')).map(
       (link) => link.querySelector('.kw-sidebar-link-label')?.textContent ?? link.textContent,

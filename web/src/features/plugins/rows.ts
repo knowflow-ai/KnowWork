@@ -1,13 +1,14 @@
 /**
- * 插件页（主菜单「插件」；原来在个人设置的「我的插件」）的数据：管理员给的（预置、空间插件）和自己装的个人插件，
- * 归成同一种卡片。哪些能开关、为什么不能，试装结果，有没有右侧界面、能不能从这里打开，都在这里算好。
+ * 插件页（主菜单「插件」）的数据：预置的、空间插件、自己装的个人插件归成同一种卡片。在不在市场里、装了没有、状态怎么写、
+ * 从卡片能怎么用（打开它的界面、进新对话带上它、设置），都在这里算好；这里用不了的不给。
  */
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   listMyPlugins,
   listMyUploads,
+  pinMyPlugin,
+  pinMyUpload,
   OFFICIAL_CONFIG,
-  OFFICIAL_PAGE,
   switchMyPlugin,
   switchMyUpload,
   type MyPlugin,
@@ -20,27 +21,35 @@ import {
   anyChecking,
   capabilitiesText,
   CHECKING_REFRESH_MS,
+  pageFacts,
   targetsText,
   trialFacts,
-  uiFacts,
+  type Trialed,
 } from '../admin/plugins/labels';
 import { builtinDetailView, uploadDetailView, type PluginDetailView } from '../admin/plugins/detailView';
 import { myBuiltinKey, myUploadsKey } from '../admin/plugins/queries';
 import type { NewChatState } from '../chat/ChatPage';
 import { MENTION_OPTIONS_KEY, useMentionOptions } from '../chat/mentions/useMentionMenu';
-import { PLUGIN_RUNTIME_BUILT } from '../plugin-ui/runtime';
-import { pluginTitle } from '../plugin-ui/surface';
+import { pluginPagesKey } from '../plugin-pages/usePluginPagesSync';
+import { pluginPath, usePluginPages, loadedViews, type PluginViews } from '../plugin-pages/store';
+import { pluginTitle } from './title';
 
 export type PluginSource = 'builtin' | 'workspace' | 'personal';
 
-const SOURCE_TEXT: Record<PluginSource, string> = { builtin: '预置', workspace: '空间', personal: '我的' };
+const SOURCE_TEXT: Record<PluginSource, string> = {
+  // 员工只要分清「空间给的」和「自己装的」；预置是来源，只在管理后台写
+  builtin: '空间提供',
+  workspace: '空间提供',
+  personal: '自己装的',
+};
 
-/** 卡片上直接用起来的按钮：进新对话，带着点名、命令，或要打开的界面 */
+/** 卡片上直接用起来的按钮：去它的整页，或进新对话，带着点名、命令、要在右边打开的插件 */
 export interface PluginUse {
-  /** 有界面的是「打开」；没界面的没有东西可打开，和技能页一样叫「在对话里用」 */
-  readonly label: '打开' | '在对话里用';
   readonly to: string;
-  readonly state: NewChatState;
+  /** 进新对话的才有 */
+  readonly state?: NewChatState;
+  /** 它有界面、页面代码还没加载完：点的时候等加载好，再按登记了什么决定去哪 */
+  readonly settle?: () => Promise<PluginUse>;
 }
 
 export interface PluginRow {
@@ -49,185 +58,202 @@ export interface PluginRow {
   readonly name: string;
   readonly title: string;
   readonly source: PluginSource;
-  /** 卡片名字下面那行：来源 · 界面 · 版本 */
+  /** 卡片名字下面那行：来源 · 版本 */
   readonly meta: string;
   readonly description: string;
+  /** 市场里按它筛；没填为空 */
+  readonly category: string;
+  /** 在市场里：管理员上架了、能装的（自己装的不在） */
+  readonly market: boolean;
+  /** 在「已安装」里：默认安装的、从市场装了的、自己装的（停用、装不上的也在，要能卸） */
+  readonly installed: boolean;
+  /** 开着、管理员没禁用 */
   readonly enabled: boolean;
-  /** 开关不能动的原因；有就不放开关（2026-12-12 设计稿：灰掉的开关看着像关了），原因写在状态上、悬停看全 */
-  readonly fixed?: string;
-  /** 管理员定的（全员启用、禁用）：状态前面带一把锁 */
+  /** 管理员禁用了：状态前面带一把锁 */
   readonly locked?: boolean;
-  /** 卡片左下角的状态 */
+  /** 自己装的、自己停用了：卡片上放「启用」 */
+  readonly stopped?: boolean;
+  /** 「已安装」卡片左下角的状态；没有要说的为空 */
   readonly status: string;
-  /** 开着，但要到桌面端才能用（状态写的就是这个） */
+  /** 只能在桌面端的本机对话里用，而这里是网页端 */
   readonly desktopOnly?: boolean;
   /** 上传的插件，试装中或没通过时（卡片里单独一块写原因） */
-  readonly trial?: MyUpload;
+  readonly trial?: Trialed;
+  /** 自己装的，正在从 npm 下载（新装或升级） */
+  readonly fetching?: boolean;
   /** 改过的新版本没通过试装的原因（原来那一版照常在用） */
   readonly updateFailed?: string;
-  /** 能从插件页打开的右侧界面（开着、试装通过、云端能用） */
-  readonly panel?: { readonly plugin: string; readonly ui: string; readonly title: string };
-  /** 插件自带的页面、配置页，这会儿能用（开着、装得上、适用于本机）：桌面端给「打开」「我的设置」 */
-  readonly own?: { readonly page: boolean; readonly config: boolean };
-  /** 从卡片直接用（云端的界面走 panel）；这会儿在这里用不了的没有 */
+  /** 有自己的设置页，这会儿能用（开着、装得上、适用于本机）：桌面端给「…」里的「设置」 */
+  readonly hasSettings?: boolean;
+  /** 从卡片直接用；这会儿在这里用不了的没有 */
   readonly use?: PluginUse;
   /** 自己装的：已经提交给管理员 */
   readonly submitted: boolean;
+  /** 在我的侧栏里（管理员给所有人固定的，或自己固定的） */
+  readonly pinned: boolean;
+  /** 管理员给所有人固定的：排在侧栏前面，自己也能取消 */
+  readonly pinnedForAll: boolean;
   /** 自己装的：管理员退回了最近一次提交（卡片里写原因） */
   readonly rejected?: string;
   readonly toggle: (enabled: boolean) => Promise<unknown>;
+  readonly pin: (pinned: boolean) => Promise<unknown>;
   readonly view: PluginDetailView;
 }
 
 const join = (...parts: readonly (string | undefined)[]) => parts.filter(Boolean).join(' · ');
 
-function uiKind(upload: MyUpload): string {
-  if (upload.ui.length > 0) return '有界面';
-  return upload.capabilities.includes(OFFICIAL_PAGE) ? '有自己的页面' : '只有工具';
-}
-
 const isOn = (upload: MyUpload) => upload.enabled && !upload.blocked && upload.status === 'ready';
 
-/** 开着，但只能在本机对话里用，而这里（网页端）没有本机：状态写明去哪用，不放用不了的按钮 */
-function onlyOnDesktop(upload: MyUpload, cloudAvailable: boolean, device: string | undefined): boolean {
-  const inCloud = cloudAvailable && upload.targets.includes('cloud');
-  return isOn(upload) && upload.targets.includes('device') && !inCloud && device === undefined;
+/** 只能在本机对话里用，而这里（网页端）没有本机：写明去哪用，不放用不了的按钮 */
+const onlyOnDesktop = (inCloud: boolean, device: string | undefined) => !inCloud && device === undefined;
+
+/** 「已安装」里自己要知道的：改过的新版本还在试装或没通过（原来那一版照常在用）、提交到哪一步 */
+function progressOf(upload: MyUpload): string | undefined {
+  if (upload.update?.status === 'checking')
+    return upload.scope === 'personal' ? '正在下载新版本…' : '新版本试装中…';
+  if (upload.update?.status === 'failed') return '新版本没通过';
+  if (upload.submitted) return '已提交，等管理员审核';
+  return upload.rejection ? '提交被退回' : undefined;
 }
 
 function uploadStatus(upload: MyUpload, desktopOnly: boolean): string {
   if (upload.blocked) return '管理员已禁用';
-  if (upload.status === 'checking') return '试装中…';
+  if (upload.status === 'checking') return upload.scope === 'personal' ? '正在下载…' : '试装中…';
   if (upload.status === 'failed') return '没通过';
-  // 改过的新版本还在试装或没通过：原来那一版照常在用
-  const update =
-    upload.update?.status === 'checking'
-      ? '新版本试装中…'
-      : upload.update?.status === 'failed'
-        ? '新版本没通过'
-        : undefined;
-  if (upload.locked) return join(desktopOnly ? '在桌面端用' : '管理员已开启', update);
-  const submission = upload.submitted ? '已提交到空间' : upload.rejection ? '提交被退回' : undefined;
-  return join(desktopOnly ? '在桌面端用' : upload.enabled ? '已开启' : '没开', update, submission);
-}
-
-/** 能在云端对话里用（输入框 @ 里列）：同 openableInCloud，但不要求有界面（没界面的 @ 了这一问优先用它的工具） */
-export function usableInCloud(upload: MyUpload, cloudAvailable: boolean): boolean {
-  return PLUGIN_RUNTIME_BUILT && isOn(upload) && cloudAvailable && upload.targets.includes('cloud');
+  return join(
+    upload.scope === 'personal' && !upload.enabled ? '已停用' : undefined,
+    desktopOnly ? '在桌面端用' : undefined,
+    progressOf(upload),
+  );
 }
 
 /**
- * 能在云端对话里打开它的界面：这次构建带了插件界面运行时（扩展提供，plugin-ui/runtime.ts）、开着、没被禁用、试装通过、
- * 适用于云端、部署开了试装（空间插件试装通过才进共享宿主；个人插件只给本机，不会适用于云端）。插件页的「打开」按这个算
+ * 能在云端对话里用：开着、没被禁用、试装通过、适用于云端、部署开了试装（空间插件试装通过才进共享宿主；个人插件只给本机，
+ * 不会适用于云端）
  */
-export function openableInCloud(upload: MyUpload, cloudAvailable: boolean): boolean {
-  return usableInCloud(upload, cloudAvailable) && upload.ui.length > 0;
+export function usableInCloud(upload: MyUpload, cloudAvailable: boolean): boolean {
+  return isOn(upload) && cloudAvailable && upload.targets.includes('cloud');
 }
 
-/** 插件自带的页面、配置页，这会儿能在桌面端打开的；都没有是 undefined */
-function ownViews(upload: MyUpload): PluginRow['own'] {
-  if (!isOn(upload) || !upload.targets.includes('device')) return undefined;
-  const page = upload.capabilities.includes(OFFICIAL_PAGE);
-  const config = upload.capabilities.includes(OFFICIAL_CONFIG);
-  return page || config ? { page, config } : undefined;
-}
+/** 有没有设置页，这会儿能在桌面端打开的。自己装的都有：更新在那里 */
+const hasSettings = (upload: MyUpload) =>
+  isOn(upload) &&
+  upload.targets.includes('device') &&
+  (upload.scope === 'personal' || upload.capabilities.includes(OFFICIAL_CONFIG));
 
 /**
- * 上传的插件从卡片怎么用起来：能在云端用的进云端新对话点名（云端的界面走 panel，不在这里）；只能在本机用的进本机新对话，
- * 有界面的打开界面，没有的点名。device 是「本机」来源的编号，网页端没有
+ * 上传的插件从卡片怎么用起来：有整页的去那一页；只有右侧标签的进新对话、在右边打开；没有界面的进新对话点名。
+ * 只能在本机用的进本机新对话，device 是「本机」来源的编号，网页端没有
  */
 function uploadUse(
   upload: MyUpload,
   cloudAvailable: boolean,
   device: string | undefined,
+  view: PluginViews | undefined,
 ): PluginUse | undefined {
-  const mention: NewChatState = { mentions: [{ type: 'plugin', id: upload.id, name: pluginTitle(upload) }] };
-  const panel = upload.ui[0];
-  if (usableInCloud(upload, cloudAvailable))
-    return panel ? undefined : { label: '在对话里用', to: '/chat', state: mention };
-  if (device === undefined || !isOn(upload) || !upload.targets.includes('device')) return undefined;
-  const to = `/chat?place=${encodeURIComponent(device)}`;
-  return panel && PLUGIN_RUNTIME_BUILT
-    ? { label: '打开', to, state: { openPlugin: { plugin: upload.id, ui: panel.id } } }
-    : { label: '在对话里用', to, state: mention };
+  const cloud = usableInCloud(upload, cloudAvailable);
+  if (!cloud && (device === undefined || !isOn(upload) || !upload.targets.includes('device')))
+    return undefined;
+  if (view?.page) return { to: pluginPath(view.page) };
+  const to = cloud || device === undefined ? '/chat' : `/chat?place=${encodeURIComponent(device)}`;
+  if (view?.pane) return { to, state: { openPlugin: { plugin: upload.id } } };
+  const named: PluginUse = {
+    to,
+    state: { mentions: [{ type: 'plugin', id: upload.id, name: pluginTitle(upload) }] },
+  };
+  if (view !== undefined || !upload.page?.places.length) return named;
+  const settle = async () => {
+    const loaded = await loadedViews(upload.id);
+    return (loaded && uploadUse(upload, cloudAvailable, device, loaded)) ?? named;
+  };
+  return { ...named, settle };
 }
 
 /** 预置的：有命令的先填好命令（它靠命令启动，不能 @），其余能 @ 的点名；没开、一个工具都用不了的没有 */
-function builtinUse(plugin: MyPlugin, mentionable: readonly MentionPreset[]): PluginUse | undefined {
-  if (!plugin.enabled) return undefined;
+function builtinUse(
+  plugin: MyPlugin,
+  mentionable: readonly MentionPreset[],
+  device: string | undefined,
+): PluginUse | undefined {
+  const local = !plugin.targets.includes('cloud');
+  if (!plugin.enabled || (local && device === undefined)) return undefined;
   const command = plugin.commands[0];
-  if (command) return { label: '在对话里用', to: '/chat', state: { text: `/${command.name} ` } };
+  if (command) return { to: '/chat', state: { text: `/${command.name} ` } };
   if (!mentionable.some((item) => item.id === plugin.key)) return undefined;
   const mentions: NewChatState['mentions'] = [{ type: 'plugin', id: plugin.key, name: plugin.name }];
-  return { label: '在对话里用', to: '/chat', state: { mentions } };
+  // 只适用于本机的进本机新对话
+  const to = local && device !== undefined ? `/chat?place=${encodeURIComponent(device)}` : '/chat';
+  return { to, state: { mentions } };
 }
 
 function uploadRow(
   upload: MyUpload,
   cloudAvailable: boolean,
-  uiNetwork: boolean,
   device: string | undefined,
+  view: PluginViews | undefined,
 ): PluginRow {
-  const panel = upload.ui[0];
   const title = pluginTitle(upload);
-  const own = ownViews(upload);
-  const use = uploadUse(upload, cloudAvailable, device);
-  const desktopOnly = onlyOnDesktop(upload, cloudAvailable, device);
+  const use = uploadUse(upload, cloudAvailable, device, view);
+  const desktopOnly = onlyOnDesktop(cloudAvailable && upload.targets.includes('cloud'), device);
+  const personal = upload.scope === 'personal';
   return {
     id: upload.id,
     name: upload.name,
     title,
     source: upload.scope,
-    meta: join(SOURCE_TEXT[upload.scope], uiKind(upload), upload.version ? `v${upload.version}` : undefined),
+    meta: join(SOURCE_TEXT[upload.scope], upload.version),
     description: upload.description,
+    category: upload.category,
+    // 试装没通过的装上也用不了，不列进市场
+    market: !personal && upload.status === 'ready',
+    installed: personal || upload.enabled,
     enabled: upload.enabled && !upload.blocked,
-    // 试装中、没通过的不生效，开关先不让动
-    fixed: upload.blocked
-      ? '管理员已禁用'
-      : upload.locked
-        ? '管理员已设为默认启用'
-        : upload.status !== 'ready'
-          ? '试装通过以后才能开关'
-          : undefined,
-    ...(upload.blocked || upload.locked ? { locked: true } : {}),
+    ...(upload.blocked ? { locked: true } : {}),
+    ...(personal && (upload.status === 'checking' || upload.update?.status === 'checking')
+      ? { fetching: true }
+      : {}),
+    ...(personal && upload.status === 'ready' && !upload.enabled && !upload.blocked ? { stopped: true } : {}),
     status: uploadStatus(upload, desktopOnly),
     ...(desktopOnly ? { desktopOnly } : {}),
-    ...(upload.status !== 'ready' ? { trial: upload } : {}),
+    // 自己装的不试装：还没好就是在从 npm 下载
+    ...(upload.status !== 'ready'
+      ? { trial: { ...upload, fetching: personal && upload.status === 'checking' } }
+      : {}),
     ...(upload.update?.status === 'failed'
       ? {
-          updateFailed: `新版本${upload.update.version ? ` v${upload.update.version}` : ''}没通过试装，还在用原来那一版：${upload.update.reason || '没有给出原因'}`,
+          updateFailed: `新版本${upload.update.version ? ` ${upload.update.version} ` : ''}没通过检查，还在用原来那一版：${upload.update.reason || '没有给出原因'}`,
         }
       : {}),
-    ...(panel && openableInCloud(upload, cloudAvailable)
-      ? { panel: { plugin: upload.id, ui: panel.id, title: panel.title || title } }
-      : {}),
-    ...(own ? { own } : {}),
+    ...(hasSettings(upload) ? { hasSettings: true } : {}),
     ...(use ? { use } : {}),
     submitted: upload.submitted,
+    pinned: upload.pinned,
+    pinnedForAll: upload.pinnedForAll,
     ...(upload.rejection && !upload.submitted
       ? { rejected: `管理员退回了提交：${upload.rejection}。改好以后可以再提交` }
       : {}),
     toggle: (enabled) => switchMyUpload(upload.id, enabled),
+    pin: (pinned) => pinMyUpload(upload.id, pinned),
     view: uploadDetailView(
       upload,
       [
         {
           key: 'source',
           label: '来源',
-          value:
-            upload.scope === 'personal' ? '个人插件（你自己装的，只有你能用）' : '空间插件（管理员给你的）',
+          value: upload.scope === 'personal' ? '你自己装的，只有你能用' : '空间提供（管理员上架的）',
         },
         { key: 'targets', label: '适用于', value: targetsText(upload.targets) },
         { key: 'capabilities', label: '用到的能力', value: capabilitiesText(upload.capabilities) },
         // 个人插件只给本机对话用，不在服务端试装
         ...(upload.scope === 'personal' ? [] : trialFacts(upload, cloudAvailable)),
-        ...uiFacts(upload, uiNetwork),
+        ...pageFacts(upload),
       ],
       false,
     ),
   };
 }
 
-/** 插件页两个页签共用：管理员给的和自己装的，自己刚传的还在试装时隔一会儿刷新 */
+/** 插件页两个页签共用；还有在下载、试装的，隔一会儿刷新 */
 export function usePluginRows() {
   const client = useQueryClient();
   const workspaceId = currentWorkspaceId();
@@ -240,18 +266,22 @@ export function usePluginRows() {
   // 能 @ 的预置插件（工具此刻用得了的）和输入框 @ 菜单是同一份
   const { options } = useMentionOptions();
   const device = slotItems('chat.sources').find((source) => !source.server)?.id;
+  const views = usePluginPages((pages) => pages.views);
   const refresh = () =>
     Promise.all([
       client.invalidateQueries({ queryKey: myBuiltinKey(workspaceId) }),
       client.invalidateQueries({ queryKey: myUploadsKey(workspaceId) }),
       // 开关了预置的，能 @ 的清单跟着变
       client.invalidateQueries({ queryKey: MENTION_OPTIONS_KEY }),
+      // 左栏里插件的页面
+      client.invalidateQueries({ queryKey: pluginPagesKey() }),
     ]);
   const rows: readonly PluginRow[] =
     builtin.data && uploads.data
       ? [
           ...builtin.data.map((p): PluginRow => {
-            const use = builtinUse(p, options.plugins);
+            const use = builtinUse(p, options.plugins, device);
+            const desktopOnly = onlyOnDesktop(p.targets.includes('cloud'), device);
             return {
               id: p.key,
               name: p.key,
@@ -259,24 +289,25 @@ export function usePluginRows() {
               source: 'builtin',
               meta: SOURCE_TEXT.builtin,
               description: p.description,
+              category: p.category,
+              market: true,
+              installed: p.enabled,
               enabled: p.enabled,
-              ...(p.locked ? { fixed: '管理员已为全员启用', locked: true } : {}),
-              status: p.locked ? '管理员已开启' : p.enabled ? '已开启' : '没开',
+              status: desktopOnly ? '在桌面端用' : '',
+              ...(desktopOnly ? { desktopOnly } : {}),
+              ...(p.enabled && p.ownSettings ? { hasSettings: true } : {}),
               submitted: false,
+              pinned: p.pinned,
+              pinnedForAll: p.pinnedForAll,
               toggle: (enabled) => switchMyPlugin(p.key, enabled),
+              pin: (pinned) => pinMyPlugin(p.key, pinned),
               view: builtinDetailView(p, [
-                {
-                  key: 'state',
-                  label: '启用',
-                  value: p.locked ? '管理员已为全员启用' : '可选，自己决定开不开',
-                },
+                { key: 'targets', label: '适用于', value: targetsText(p.targets) },
               ]),
               ...(use ? { use } : {}),
             };
           }),
-          ...uploads.data.plugins.map((p) =>
-            uploadRow(p, uploads.data.cloudAvailable, uploads.data.uiNetwork, device),
-          ),
+          ...uploads.data.plugins.map((p) => uploadRow(p, uploads.data.cloudAvailable, device, views[p.id])),
         ]
       : [];
   return {

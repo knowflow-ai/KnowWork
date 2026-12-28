@@ -14,6 +14,7 @@
 import base64
 import ipaddress
 import json
+from collections.abc import Awaitable, Callable
 from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -43,7 +44,8 @@ from pydantic import AnyUrl, ValidationError
 
 TIMEOUT_SECONDS = 15.0
 MAX_ERROR_TEXT = 300
-CLIENT_NAME = "KnowWork"
+# 探测地址时报的客户端名：只为看对方要不要登录，不给人看，用中性的写法；给人看的名字是动态注册时的平台名称
+PROBE_CLIENT = "agent-platform"
 GRANT_TYPES = ["authorization_code", "refresh_token"]
 LOOPBACK_NAMES = frozenset({"localhost"})
 # 能用 http 的内网网段（RFC 1918 与 IPv6 的 RFC 4193）。不用 is_private：它还含链路本地（云主机的元数据地址）等网段
@@ -51,7 +53,7 @@ PRIVATE_NETWORKS = tuple(ipaddress.ip_network(net) for net in ("10.0.0.0/8", "17
 # 探测 MCP 地址时发的 initialize：对方要登录时会回 401 并在 WWW-Authenticate 里指向资源元数据
 PROBE_BODY = {"jsonrpc": "2.0", "id": 0, "method": "initialize",
               "params": {"protocolVersion": "2025-06-18", "capabilities": {},
-                         "clientInfo": {"name": CLIENT_NAME, "version": "1"}}}
+                         "clientInfo": {"name": PROBE_CLIENT, "version": "1"}}}
 
 
 class OAuthFailure(Exception):
@@ -200,9 +202,18 @@ def _token_error(response: httpx2.Response) -> OAuthFailure:
                         or response.status_code == 401)
 
 
+ClientName = Callable[[], Awaitable[str]]
+
+
+async def _probe_name() -> str:
+    return PROBE_CLIENT
+
+
 class OAuthProtocol:
-    def __init__(self, transport: httpx2.AsyncBaseTransport | None = None) -> None:
+    def __init__(self, transport: httpx2.AsyncBaseTransport | None = None, client_name: ClientName = _probe_name) -> None:
+        """client_name：动态注册时报的应用名，对方的授权页会显示给成员看，用平台名称。"""
         self._transport = transport
+        self._client_name = client_name
 
     def _http(self) -> httpx2.AsyncClient:
         return httpx2.AsyncClient(timeout=TIMEOUT_SECONDS, follow_redirects=False, transport=self._transport)
@@ -285,7 +296,7 @@ class OAuthProtocol:
     async def register(self, server: AuthServer, redirect_uri: str) -> OAuthClient:
         if server.registration_endpoint is None:
             raise OAuthFailure("对方不支持自动注册")
-        metadata = OAuthClientMetadata(redirect_uris=[AnyUrl(redirect_uri)], client_name=CLIENT_NAME,
+        metadata = OAuthClientMetadata(redirect_uris=[AnyUrl(redirect_uri)], client_name=await self._client_name(),
                                        grant_types=GRANT_TYPES, response_types=["code"], scope=server.scope,
                                        token_endpoint_auth_method=self._registration_method(server),
                                        application_type="web")

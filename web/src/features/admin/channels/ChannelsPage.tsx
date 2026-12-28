@@ -315,7 +315,7 @@ export default function ChannelsPage() {
   return (
     <AdminPage
       title="渠道"
-      description="让员工在企业微信、飞书、钉钉里，或在你们自己的网站上直接向智能体提问，不用登录 KnowWork。它只查给它选的资料；谁能找到机器人由 IM 平台的可见范围决定，网页嵌入只能嵌在允许的网站里。员工也能把自己的个人助理接进飞书。"
+      description="让员工在企业微信、飞书、钉钉里，或在你们自己的网站上直接向智能体提问，不用登录平台。它只查给它选的资料；谁能找到机器人由 IM 平台的可见范围决定，网页嵌入只能嵌在允许的网站里。员工也能把自己的个人助理接进飞书。"
     >
       <Tabs items={items} value={value} onChange={(tab) => setParams({ tab }, { replace: true })} />
       {editing ? <ChannelDialog channel={editing.item} onClose={() => setEditing(null)} /> : null}

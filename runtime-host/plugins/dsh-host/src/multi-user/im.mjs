@@ -1,7 +1,7 @@
 /**
  * 多用户适配层（六）：个人助理（官方 IM）。
  *
- * 官方 IM（dsh-im、dsh-im-connector、dsh-im-connector-lark 0.2.3-alpha.4）原样挂在服务端的共享宿主里（host-bundle 的补丁），
+ * 官方 IM（dsh-im、dsh-im-connector、dsh-im-connector-lark 0.4.0-rc.1）原样挂在服务端的共享宿主里（host-bundle 的补丁），
  * 这里补官方「一个宿主一个主人」下没有的：
  * 1. 会话预设 IM_ASSISTANT_PRESET：业务服务新建个人助理对话时带上，并按它判断给不给官方 im_* 工具（别的对话一律 deny）。
  *    宿主只要认得这个键，带它的会话才开得起来。不带插件，同问数的两个预设。
@@ -12,8 +12,8 @@
  *    多用户适配（activation.mjs，激活请求也用它的），只是钩子换成了 im/message。
  *    - 顺序：官方第一次给这个键建记录时会「预留」会话 ID（sessions.ts 的 reserve：ID 已被 IM 之外的会话占着就拒绝，防止接管
  *      别人的会话），所以不能先激活。先用和分派会话一模一样的组合调官方 ensure 把记录建出来（dispatcher.ts 的 ensure：所有者
- *      dispatcher、组合取自来源的 dispatch；绑定先空着，分派会话自己 ensure 时补上这个聊天），再按记录里的会话 ID 激活，最后
- *      next()。先激活的话官方报「already exists outside the IM store」（12-09 实验踩过）。官方 ensure 整条替换记录（连绑定），
+ *      dispatcher、组合取自来源的 dispatch；默认聊天先不填，分派会话自己 ensure 时补上这个聊天），再按记录里的会话 ID 激活，最后
+ *      next()。先激活的话官方报「already exists outside the IM store」（12-09 实验踩过）。官方 ensure 整条替换记录（连默认聊天），
  *      所以记录已经在时只读不写；
  *    - 激活不成（没登记主人、业务服务拒绝、连不上）：回一句原因，不交给官方。分派会话的预设是一个没登记的名字（业务服务建机器人
  *      时填），官方自己去开也会失败，不会冒出一个不受管控的智能体；
@@ -42,7 +42,7 @@ export const IM_BOT = 'im-bot'
 const SOURCE_PREFIX = 'im-connector:'
 const DISPATCHER_PREFIX = 'im:dispatcher:'
 
-/** 分派会话的记录参数（照 dsh-im 0.2.3-alpha.4 src/dispatcher.ts 的 ensure；所有者是它的 DISPATCHER_OWNER，没导出） */
+/** 分派会话的记录参数（照 dsh-im 0.4.0-rc.1 src/dispatcher.ts 的 ensure；所有者是它的 DISPATCHER_OWNER，没导出） */
 export function dispatcherSpec(key, dispatch) {
   return {
     key,
@@ -51,7 +51,6 @@ export function dispatcherSpec(key, dispatch) {
       agentPreset: dispatch.agentPreset, cwd: dispatch.cwd, provider: dispatch.provider, model: dispatch.model,
       ...dispatch.restrict === undefined ? {} : { restrict: dispatch.restrict },
     },
-    bindings: [],
     output: dispatch.output,
   }
 }

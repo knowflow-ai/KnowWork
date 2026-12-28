@@ -1,4 +1,4 @@
-"""会话沙箱的字节管道：宿主的 DSH 官方执行环境（dsh-environment）经这里连进会话容器里的官方守护进程
+"""会话沙箱的字节管道：宿主的 DSH 官方执行环境（dsh-exec-host）经这里连进会话容器里的官方守护进程
 （`node /opt/dsh-environment/daemon.js serve --stdio`，沙箱镜像按 deploy/docker/sandbox/dsh 的锁文件装、和宿主同一版）。宿主那一侧见 runtime-host 的
 session-environment.mjs：宿主的 ctx.fs、ctx.subprocess（收集模式）都经它，是宿主读写文件、跑命令的唯一的路。
 

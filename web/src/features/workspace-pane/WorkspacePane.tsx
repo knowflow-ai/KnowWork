@@ -1,14 +1,15 @@
 /**
  * 右侧工作区：直接用官方 dsh-client-ui-sidebar-right 的 RightbarSeat（标签条、分栏、浮窗、全屏、收起、开始页入口，
  * 停靠规则全在官方），我们给它右栏的宽度、把展开状态报回对话页的布局，按标签类型分派正文：
- * 开始页（官方 GuideBody）、文件页（官方文件页，FilesPage.tsx）、文件（预览或编辑）、插件界面、扩展登记的视图。
- * 正文要的对话数据（文件怎么读、插件界面长什么样）由对话页经 PaneContentProvider 给。
+ * 开始页（官方 GuideBody）、文件页（官方文件页，FilesPage.tsx）、文件（预览或编辑）、扩展登记的视图、插件登记的标签。
+ * 正文要的对话数据（文件怎么读、扩展的视图长什么样）由对话页经 PaneContentProvider 给。
  */
 import {
   createContext,
   useCallback,
   useContext,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -27,15 +28,19 @@ import {
 } from '@deepseek-ai/dsh-client-ui-sidebar-right/src/client/tab-info.ts';
 import { useContextMenu, useContextMenuTarget } from '../../official/contextMenu';
 import { valueHook } from '../../official/store';
+import { PluginGone } from '../plugin-pages/PluginGone';
+import { PluginPlace } from '../plugin-pages/PluginPlace';
+import { usePluginPages } from '../plugin-pages/store';
 import { FilesPage } from './FilesPage';
 import {
+  ADDRESSED_TABS,
+  arrivingPresentation,
   controller,
   FILES_ID,
   measure,
   openFilesPageIn,
   paneT,
   pathOfAddress,
-  pluginOfAddress,
   reportAutoFullscreen,
   show,
   surfaceOf,
@@ -47,14 +52,11 @@ import { PANE_SHORTCUTS, paneShortcutOf, runPaneShortcut } from './shortcuts';
 import { sourcePathOf } from './workspaceFiles';
 import './workspacePane.css';
 
-/** 右栏正文要的对话数据：按地址给出正文（文件、插件界面、扩展视图）；文件页的数据经 workspaceFiles.ts 登记 */
+/** 右栏正文要的对话数据：按地址给出正文（文件、扩展视图）；文件页的数据经 workspaceFiles.ts 登记 */
 export interface PaneContent {
   /** 文件标签的正文；useTabInfo 是官方给这个标签的（标签、所在的格、标签操作），文件标签的目录树与重新载入要用 */
   readonly fileBody: (path: string, useTabInfo: UseSidebarRightTabInfo) => ReactNode;
-  readonly pluginBody: (plugin: string, ui: string) => ReactNode;
   readonly viewBody: (pane: string, id: string, title: string) => ReactNode;
-  /** 插件界面标签上的字：按这段对话现在能用的插件界面现取（打开时名字可能还没取到） */
-  readonly pluginTitle: (plugin: string, ui: string) => string | undefined;
 }
 
 const PaneContentContext = createContext<PaneContent | null>(null);
@@ -120,6 +122,8 @@ function TabBody({
   readonly hookContext: TabHookContext;
 }) {
   const content = useContext(PaneContentContext);
+  // 插件登记的标签类型（features/plugin-pages）：正文由插件画
+  const panes = usePluginPages((s) => s.panes);
   const useTabInfo = useMemo(
     () => tabInfoFactory({ sessionId: conversationId } as never, hookContext),
     [conversationId, hookContext],
@@ -138,7 +142,20 @@ function TabBody({
     };
     return <GuideBody {...(props as unknown as GuideProps)} />;
   }
+  if (panes.includes(entryKey)) {
+    return (
+      <PluginPlace
+        fill
+        slot="sidebar.right.pane.tab"
+        entryKey={entryKey}
+        given={{ sessionId: conversationId }}
+        hookContext={useTabInfo}
+      />
+    );
+  }
   if (entryKey === FILES_ID) return <FilesPage conversationId={conversationId} useTabInfo={useTabInfo} />;
+  // 都不是：标签还在、登记它的插件停用了或还没加载好
+  if (!ADDRESSED_TABS.includes(entryKey)) return <PluginGone />;
   return <AddressedBody conversationId={conversationId} useTabInfo={useTabInfo} content={content} />;
 }
 
@@ -157,34 +174,9 @@ function AddressedBody({
   if (address === undefined) return null;
   const path = pathOfAddress(address);
   if (path !== undefined) return content.fileBody(sourcePathOf(conversationId, path), useTabInfo as never);
-  const plugin = pluginOfAddress(address);
-  if (plugin !== undefined) return content.pluginBody(plugin.plugin, plugin.ui);
   const view = viewOfAddress(address);
   if (view !== undefined) return content.viewBody(view.pane, view.id, view.title);
   return null;
-}
-
-/** 插件界面标签的标题：按地址找这段对话现在的插件界面名字，找不到用登记时的标题 */
-function PluginTitle({
-  conversationId,
-  hookContext,
-  fallback,
-}: {
-  readonly conversationId: string;
-  readonly hookContext: TabHookContext;
-  readonly fallback?: ReactNode;
-}) {
-  const content = useContext(PaneContentContext);
-  const useTabInfo = useMemo(
-    () => tabInfoFactory({ sessionId: conversationId } as never, hookContext),
-    [conversationId, hookContext],
-  );
-  const { address } = (
-    useTabInfo() as { readonly tab: { readonly navigation: { readonly address?: string } } }
-  ).tab.navigation;
-  const plugin = address === undefined ? undefined : pluginOfAddress(address);
-  const title = plugin === undefined ? undefined : content?.pluginTitle(plugin.plugin, plugin.ui);
-  return <>{title ?? fallback ?? null}</>;
 }
 
 /** 右栏展开时对话页要让出的宽度；收起、全屏（盖住整个窗口）时为 0 */
@@ -225,7 +217,9 @@ export function WorkspacePane({
     show(sessionId);
     // 旧版右栏存在浏览器里的标签第一次打开时搬过来
     migrateOldTabs(conversationId);
-    return () => show(undefined);
+    return () => {
+      show(undefined);
+    };
   }, [sessionId, conversationId]);
   // 快捷键（照官方网页端默认）：右侧栏、分栏、全屏、关闭标签、文件页
   useEffect(() => {
@@ -244,9 +238,10 @@ export function WorkspacePane({
     return () => window.removeEventListener('keydown', onKey);
   }, [conversationId, hasFiles]);
   // 官方报回来的展开状态：展开且推挤（不是全屏）时这一栏占宽度，对话页让出来
-  const [state, setState] = useState({ shown: false, track: false, fullscreen: false });
+  const [state, setState] = useState(() => arrivingPresentation(conversationId));
   const shown = state.shown && state.track;
-  useEffect(() => {
+  // 画之前就报：切换对话时对话栏直接是目标宽度
+  useLayoutEffect(() => {
     onPresentation({ track: shown ? paneWidth : 0, fullscreen: state.shown && state.fullscreen });
   }, [onPresentation, shown, state, paneWidth]);
   const renderSlot = useCallback(
@@ -268,14 +263,6 @@ export function WorkspacePane({
             hookContext={options.hookContext}
           />
         );
-      if (name === 'sidebar.right.pane.tab.title' && options.entryKey === 'kw/plugin')
-        return (
-          <PluginTitle
-            conversationId={conversationId}
-            hookContext={options.hookContext}
-            fallback={options.fallback}
-          />
-        );
       return options.fallback ?? null;
     },
     [conversationId],
@@ -283,7 +270,11 @@ export function WorkspacePane({
   // 传给官方组件的回调按对话固定下来：官方在 effect 依赖里用它们（例如卸载时报「收起」），每次渲染换一个就会来回触发
   const stable = useMemo(
     () => ({
-      syncPresentation: (next: { shown: boolean; track: boolean; fullscreen: boolean }) =>
+      // 官方第一个参数是报上来的那段会话；每段对话各有一份右栏，只会是自己
+      syncPresentation: (
+        _sessionId: SessionId,
+        next: { shown: boolean; track: boolean; fullscreen: boolean },
+      ) =>
         setState((current) =>
           current.shown === next.shown &&
           current.track === next.track &&

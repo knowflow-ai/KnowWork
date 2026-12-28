@@ -95,6 +95,26 @@ async def test_personal_routes_only_touch_own_personal_skills(client):
     assert (await client.get("/api/workspaces/ws1/me/skills", headers=who("mallory"))).status_code == 403
 
 
+async def test_read_content_and_download_package(client):
+    """能改它的人看得到正文、能下载技能包：自己的技能只有本人，空间技能只有管理员。"""
+    import io
+    import zipfile
+
+    me, space = "/api/workspaces/ws1/me/skills", "/api/workspaces/ws1/skills"
+    mine = (await install(client, "dave", skill_zip("my-notes", version="1.0.0"), base=me)).json()["id"]
+    shared = (await install(client, "bob", skill_zip("contract-review", version="1.0.0"), base=space)).json()["id"]
+    for user, base, skill_id, name in (("dave", me, mine, "my-notes"), ("bob", space, shared, "contract-review")):
+        content = await client.get(f"{base}/{skill_id}/content", headers=who(user))
+        assert (content.status_code, content.json()) == (200, {"content": "按步骤抽取合同字段。"})
+        archive = await client.get(f"{base}/{skill_id}/archive", headers=who(user))
+        assert archive.headers["content-type"] == "application/zip"
+        assert f"{name}-1.0.0.zip" in archive.headers["content-disposition"]
+        assert "SKILL.md" in zipfile.ZipFile(io.BytesIO(archive.content)).namelist()
+    for path in ("content", "archive"):
+        assert (await client.get(f"{me}/{mine}/{path}", headers=who("carol"))).status_code == 404
+        assert (await client.get(f"{space}/{shared}/{path}", headers=who("dave"))).status_code in (403, 404)
+
+
 async def test_submit_and_review_over_http(client):
     me = "/api/workspaces/ws1/me/skills"
     skill_id = (await install(client, "dave", skill_zip("my-notes", version="1.0.0"), base=me)).json()["id"]

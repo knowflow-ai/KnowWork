@@ -104,7 +104,7 @@ async def test_approval_follows_the_transitions(records):
     status, message = await refused(records.update(WS, "alice", PLUGIN, "expenses", rid, {"status": "通过"}))
     assert status == 403 and "不能把 status 从 待审 改成 通过" in message, "自己批不了"
     status, message = await refused(records.update(WS, "carol", PLUGIN, "expenses", rid, {"status": "通过"}))
-    assert status == 403 and "插件界面" in message, "主管也得在界面上点（挡被注入的模型）"
+    assert status == 403 and "插件页面" in message, "主管也得在界面上点（挡被注入的模型）"
     approved = await records.update(WS, "carol", PLUGIN, "expenses", rid, {"status": "通过"}, ui=True)
     assert approved["status"] == "通过"
     assert (await refused(records.update(WS, "alice", PLUGIN, "expenses", rid, {"status": "已撤回"})))[0] == 403, \
@@ -217,7 +217,7 @@ async def test_record_routes_share_the_plugin_data_tokens_and_honour_the_ui_mark
         assert (await post("/records/query", {"table": "expenses"}, "alice")).json()["records"][0]["_id"] == rid
         approve = {"table": "expenses", "id": rid, "values": {"status": "通过"}}
         refused_by_model = await post("/records/update", approve, "carol")
-        assert refused_by_model.status_code == 403 and "插件界面" in refused_by_model.json()["detail"]
+        assert refused_by_model.status_code == 403 and "插件页面" in refused_by_model.json()["detail"]
         approved = await post("/records/update", approve, "carol", **{"x-knowwork-ui": "1"})
         assert approved.status_code == 200 and approved.json()["status"] == "通过"
         history = (await post("/records/history", {"table": "expenses", "id": rid}, "alice")).json()["history"]

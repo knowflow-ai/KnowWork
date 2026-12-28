@@ -1,5 +1,6 @@
 /**
- * 一轮还在跑时发的消息排在收件箱里，用户点停止时官方连它一起取消了（没进对话，events.v1 的 item.failed，见 reducer
+ * 一轮还在跑时发的消息排在收件箱里。用户点停止时照官方留着不发（排队栏里还在，「继续发送队列」接着发）；会话被重开、
+ * 内部停止（归档、收回凭据）时官方连它一起取消了（没进对话，events.v1 的 item.failed，见 reducer
  * 的 onDiscarded）：原文放回输入框（同编辑器「AI 修改」交话的那条路，editRequest.ts），提示一句，改了再发或直接重发。
  * 每条只放一次；页面重开后本页没有这条（它从没进对话），也就不放。
  *
@@ -32,6 +33,7 @@ export function useQueueActionsByUser(queue: QueueActions | undefined): QueueAct
     };
     return {
       edit: queue.edit,
+      resume: queue.resume,
       remove: (conversationId, itemId) => {
         mark(itemId);
         return queue.remove(conversationId, itemId);
@@ -63,7 +65,7 @@ export function useDiscardedBack(
     if (back.length === 0) return;
     offer(conversationId, back.map((m) => m.text).join('\n\n'), false);
     const files = back.some((m) => (m.attachments?.length ?? 0) > 0) ? '；附件要重新添加' : '';
-    toast.info(`停止时这条消息还在排队，没有发出去，已放回输入框${files}`);
+    toast.info(`这条排队的消息没有发出去，已放回输入框${files}`);
     // 只在被取消的那几条变了时处理；discarded 每次渲染都是新数组
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key, conversationId, offer, handledByUser]);

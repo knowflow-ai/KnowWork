@@ -95,6 +95,9 @@ export interface Skill {
   /** 只有「我的技能」列表带：最近一次提交与没生效的原因 */
   readonly submission?: SkillSubmission | null;
   readonly inactive?: InactiveReason | null;
+  /** 空间技能：上架后替成员装好；市场里的分类，没填为空 */
+  readonly defaultInstall: boolean;
+  readonly category: string;
   /** 扩展登记的、带类型名的技能：类型名（列表里标出来）和给人看的名字；普通技能没有 */
   readonly kindLabel?: string;
   readonly title?: string;
@@ -192,6 +195,8 @@ export function parseSkill(value: unknown): Skill | undefined {
     envHosts: hostsMap(value.envHosts),
     submission: parseSubmission(value.submission) ?? null,
     inactive: INACTIVE.find((r) => r === value.inactive) ?? null,
+    defaultInstall: value.defaultInstall !== false,
+    category: str(value.category) ?? '',
     ...(text(value.kindLabel) ? { kindLabel: text(value.kindLabel) } : {}),
     ...(text(value.title) ? { title: text(value.title) } : {}),
   };
@@ -224,6 +229,15 @@ export async function getSkill(id: string, scope: SkillScope = 'workspace') {
   };
 }
 
+/** 现在这一版的 SKILL.md 正文，只有能改它的人取得到 */
+export async function getSkillContent(id: string, scope: SkillScope): Promise<string> {
+  const body = await request<unknown>(base(scope, `/${seg(id)}/content`));
+  return isRecord(body) ? (str(body.content) ?? '') : '';
+}
+
+/** 技能包下载地址（同源 Cookie 会话，直接用链接下载） */
+export const skillArchiveUrl = (id: string, scope: SkillScope): string => base(scope, `/${seg(id)}/archive`);
+
 export async function installSkill(archive: Blob, scope: SkillScope = 'workspace'): Promise<Skill> {
   return required(
     await request<unknown>(base(scope), { method: 'POST', raw: archive, contentType: 'application/zip' }),
@@ -241,19 +255,46 @@ export async function replaceDraft(skill: Skill, archive: Blob): Promise<Skill> 
   );
 }
 
-export async function publishSkill(skill: Skill, version?: string): Promise<SkillRelease | undefined> {
+export interface PublishInput {
+  readonly version?: string;
+  /** 给了就是一并上架：替成员装好，或只放进市场 */
+  readonly defaultInstall?: boolean;
+}
+
+export async function publishSkill(
+  skill: Skill,
+  { version, defaultInstall }: PublishInput = {},
+): Promise<SkillRelease | undefined> {
   const body = await request<unknown>(base(skill.scope, `/${seg(skill.id)}/publish`), {
     method: 'POST',
-    body: version ? { version } : {},
+    body: {
+      ...(version ? { version } : {}),
+      ...(defaultInstall === undefined ? {} : { default_install: defaultInstall }),
+    },
     headers: { 'If-Match': String(skill.draftRevision) },
   });
   return parseRelease(body);
 }
 
-export async function setSkillEnabled(skill: Skill, enabled: boolean): Promise<Skill> {
+/** 启停；空间技能就是上架、下架，上架时可以一起定要不要默认安装 */
+export async function setSkillEnabled(
+  skill: Skill,
+  enabled: boolean,
+  defaultInstall?: boolean,
+): Promise<Skill> {
   return required(
     await request<unknown>(base(skill.scope, `/${seg(skill.id)}/${enabled ? 'enable' : 'disable'}`), {
       method: 'POST',
+      ...(defaultInstall === undefined ? {} : { body: { default_install: defaultInstall } }),
+    }),
+  );
+}
+
+export async function setSkillCategory(skill: Skill, category: string): Promise<Skill> {
+  return required(
+    await request<unknown>(base(skill.scope, `/${seg(skill.id)}/category`), {
+      method: 'PUT',
+      body: { category },
     }),
   );
 }
@@ -285,38 +326,62 @@ export async function deleteSkill(skill: Skill): Promise<void> {
   await request<unknown>(base(skill.scope, `/${seg(skill.id)}`), { method: 'DELETE' });
 }
 
-// ---- 我能用的技能 ----
+// ---- 技能市场 ----
 
-export type SkillSource = 'platform' | 'workspace' | 'personal' | 'bundled';
-
-export interface AvailableSkill {
+/** 管理员上架给我的一个技能（企业、空间、内置），和我装没装 */
+export interface MarketSkill {
+  /** platform:<id>、workspace:<id> 或 bundled:<名字> */
+  readonly key: string;
   readonly name: string;
   readonly description: string;
-  readonly source: SkillSource;
+  readonly source: 'platform' | 'workspace' | 'bundled';
   readonly version: string;
+  readonly category: string;
+  readonly installed: boolean;
+  /** 能不能在输入框里点名；不能的只由智能体按需要用 */
+  readonly userInvocable: boolean;
+  /** 装了却没生效的原因 */
+  readonly inactive: InactiveReason | null;
   readonly kindLabel?: string;
   readonly title?: string;
 }
 
-function parseAvailable(value: unknown): AvailableSkill | undefined {
+function parseMarket(value: unknown): MarketSkill | undefined {
   if (!isRecord(value)) return undefined;
+  const key = text(value.key);
   const name = text(value.name);
-  if (!name) return undefined;
-  const source =
-    (['workspace', 'personal', 'bundled'] as const).find((s) => s === value.source) ?? 'workspace';
+  if (!key || !name) return undefined;
   return {
+    key,
     name,
     description: str(value.description) ?? '',
-    source,
+    source: (['platform', 'bundled'] as const).find((s) => s === value.source) ?? 'workspace',
     version: str(value.version) ?? '',
+    category: str(value.category) ?? '',
+    installed: bool(value.installed),
+    userInvocable: value.userInvocable !== false,
+    inactive: INACTIVE.find((r) => r === value.inactive) ?? null,
     ...(text(value.kindLabel) ? { kindLabel: text(value.kindLabel) } : {}),
     ...(text(value.title) ? { title: text(value.title) } : {}),
   };
 }
 
-export async function listAvailableSkills(): Promise<readonly AvailableSkill[]> {
-  const body = await request<unknown>(workspacePath('/me/skills/available'));
-  return listOf(isRecord(body) ? body.skills : undefined, parseAvailable);
+export async function listMarketSkills(): Promise<readonly MarketSkill[]> {
+  const body = await request<unknown>(workspacePath('/me/skills/market'));
+  return listOf(isRecord(body) ? body.skills : undefined, parseMarket);
+}
+
+/** 市场里一个技能现在这一版的 SKILL.md 正文，没装也能看 */
+export async function getMarketSkillContent(key: string): Promise<string> {
+  const body = await request<unknown>(
+    workspacePath(`/me/skills/market/content?key=${encodeURIComponent(key)}`),
+  );
+  return isRecord(body) ? (str(body.content) ?? '') : '';
+}
+
+/** 装、卸市场里的一个技能，只影响自己 */
+export async function setSkillInstalled(key: string, installed: boolean): Promise<void> {
+  await request<unknown>(workspacePath('/me/skills/market'), { method: 'PUT', body: { key, installed } });
 }
 
 // ---- 提交到空间与审核 ----
@@ -352,6 +417,8 @@ export interface SubmissionTarget {
   readonly skillId: string;
   readonly publishedVersion: string | null;
   readonly hasUnpublishedChanges: boolean;
+  /** 现在上架着、又是默认安装的 */
+  readonly defaultInstall: boolean;
   readonly manifest: SkillManifest | null;
   readonly content: string;
 }
@@ -374,6 +441,7 @@ export async function getSubmission(id: string): Promise<SubmissionDetail> {
           skillId: str(target.skillId) ?? '',
           publishedVersion: text(target.publishedVersion) ?? null,
           hasUnpublishedChanges: bool(target.hasUnpublishedChanges),
+          defaultInstall: bool(target.defaultInstall),
           manifest: parseManifest(target.manifest),
           content: str(target.content) ?? '',
         }
@@ -385,9 +453,13 @@ export async function getSubmission(id: string): Promise<SubmissionDetail> {
 /** 提交的技能包下载地址（同源 Cookie 会话，直接用链接下载）。 */
 export const submissionArchiveUrl = (id: string): string => submissions(`/${seg(id)}/archive`);
 
-export async function approveSubmission(id: string, publish: boolean): Promise<Skill> {
+/** 通过并上架：发布到市场，defaultInstall 是要不要替成员装好 */
+export async function approveSubmission(id: string, defaultInstall: boolean): Promise<Skill> {
   return required(
-    await request<unknown>(submissions(`/${seg(id)}/approve`), { method: 'POST', body: { publish } }),
+    await request<unknown>(submissions(`/${seg(id)}/approve`), {
+      method: 'POST',
+      body: { publish: true, default_install: defaultInstall },
+    }),
   );
 }
 
@@ -411,6 +483,10 @@ export interface UpperSkill {
   readonly narrowed: boolean;
   /** 收窄时授权挂的资源（skill:<id> 或 skill:bundled.<名字>），从授权列表里按它找给了谁 */
   readonly resource: string;
+  /** 上架后替成员装好 */
+  readonly defaultInstall: boolean;
+  /** 市场里的分类，没填为空 */
+  readonly category: string;
   /** 扩展登记的、带类型名的技能：类型名和给人看的名字；普通技能没有 */
   readonly kindLabel?: string;
   readonly title?: string;
@@ -430,6 +506,8 @@ function parseUpper(value: unknown): UpperSkill | undefined {
     off: bool(value.off),
     narrowed: bool(value.narrowed),
     resource: str(value.resource) ?? '',
+    defaultInstall: value.defaultInstall !== false,
+    category: str(value.category) ?? '',
     ...(text(value.kindLabel) ? { kindLabel: text(value.kindLabel) } : {}),
     ...(text(value.title) ? { title: text(value.title) } : {}),
   };
@@ -445,9 +523,17 @@ export async function setUpperSkillUsers(key: string, subjects: readonly string[
   await request<unknown>(workspacePath('/platform-skills/users'), { method: 'PUT', body: { key, subjects } });
 }
 
-export async function setUpperSkillOff(key: string, off: boolean): Promise<void> {
+/** 在本空间上架、下架；上架时可以一起定要不要默认安装 */
+export async function setUpperSkillOff(key: string, off: boolean, defaultInstall?: boolean): Promise<void> {
   await request<unknown>(workspacePath(`/platform-skills/${off ? 'disable' : 'enable'}`), {
     method: 'POST',
-    body: { key },
+    body: { key, ...(defaultInstall === undefined ? {} : { default_install: defaultInstall }) },
+  });
+}
+
+export async function setUpperSkillCategory(key: string, category: string): Promise<void> {
+  await request<unknown>(workspacePath('/platform-skills/category'), {
+    method: 'PUT',
+    body: { key, category },
   });
 }

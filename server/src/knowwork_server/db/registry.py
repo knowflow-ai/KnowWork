@@ -35,6 +35,7 @@ MODEL_MODULES = (
     "knowwork_server.assistant.models",
     "knowwork_server.notifications.models",
     "knowwork_server.websearch.models",
+    "knowwork_server.sidebar_menu.models",
 )
 
 # 带 workspace_id 的业务表。identity 的表是全局的（账号跨空间），不在此列。
@@ -78,6 +79,7 @@ RLS_TABLES = (
     "skill_step_run",
     "skill_submission",
     "skill_workspace_setting",
+    "skill_switch",
     "audit_log",
     "attachment",
     "artifact",
@@ -96,10 +98,12 @@ RLS_TABLES = (
     "content_safety_policy",
     "plugin_installation",
     "plugin_switch",
+    "plugin_pin",
     "plugin_workspace_setting",
     "plugin_data",
     "plugin_record",
     "plugin_record_change",
+    "sidebar_menu",
 )
 
 

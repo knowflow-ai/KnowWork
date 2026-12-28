@@ -21,6 +21,8 @@ from .scopes import ConversationScope, ConversationScopes, ScopeUnavailable
 
 # （工作空间，用户）→ 候选；documents 另带检索词；extensions 另带对话（按它的范围收窄，没有是 None）
 Listing = Callable[[str, str], Awaitable[list[dict]]]
+# (空间, 人, 这段对话的范围点了名的技能) → 能用的技能；点了名的没装也算（skills/installs.py）
+SkillListing = Callable[..., Awaitable[list[dict]]]
 Finding = Callable[[str, str, str], Awaitable[list[dict]]]
 ExtensionListing = Callable[[str, str, str | None], Awaitable[list[dict]]]
 ConversationId = Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_\-]{1,64}$")]
@@ -29,7 +31,7 @@ ConversationId = Annotated[str | None, Query(pattern=r"^[A-Za-z0-9_\-]{1,64}$")]
 @dataclass(frozen=True)
 class MentionSources:
     bases: Listing  # id、name、description、source、path、tags、pinnable
-    skills: Listing  # name、description
+    skills: SkillListing  # name、description
     services: Listing  # MCP 服务：name（标识）、title、tools（工具数）、status（ready、connected、invalid）
     documents: Finding  # id（doc_ref）、title、base、base_name
     extensions: ExtensionListing | None = None  # 扩展登记的类型各一组：kind、label、effect、answer_mode、items（id、name、description）
@@ -58,7 +60,8 @@ def build_router(sources: MentionSources, current_actor: Callable[..., Awaitable
                       if sources.extensions else [])
         bases = await sources.bases(who.workspace_id, who.user_id)
         services = await sources.services(who.workspace_id, who.user_id)
-        skills = await sources.skills(who.workspace_id, who.user_id)
+        named = scope.skills if scope is not None and scope.skills else ()
+        skills = await sources.skills(who.workspace_id, who.user_id, named)
         if scope is not None:
             bases = [b for b in bases if scope.allows_base(str(b.get("id", "")))]
             services = [s for s in services if scope.allows_server(str(s.get("name", "")))]

@@ -3,7 +3,7 @@
  *
  * 按输出方式分两条路：
  * - 收集模式（官方 bash 执行器就用这种，输出在命令结束时一次拿回）：经这段对话的执行环境（session-environment.mjs）在容器里的
- *   官方守护进程上跑，照官方 dsh-tool-bash（0.2.3-alpha.4）src/environment.ts 远程执行那一支用守护进程的 env.exec。官方执行器
+ *   官方守护进程上跑，照官方 dsh-tool-bash（0.4.0-rc.1）src/exec-host.ts 远程执行那一支用守护进程的 env.exec。官方执行器
  *   在这层之上实现超时、取消、输出截断与后台任务；超出上限的输出留尾部（同官方 SubprocessCollect 的规矩，守护进程也是留尾部）。
  *   技能的凭据在守护进程的环境变量里（业务服务起守护进程时放的，命令自然继承），宿主不经手；
  * - 执行中要来回通话的（stdin / stdout / stderr 管道、fd 7 控制管道、终端）：交给本会话的 DSH 官方 SSH 执行环境
@@ -106,13 +106,13 @@ const containerArgv = (argv) =>
     : [...argv]
 
 export default class RemoteSubprocessRuntime extends SubprocessRuntime {
-  static inject = ['environments']
+  static inject = ['execHosts']
 
   constructor(ctx, config = {}) {
     super(ctx)
     this.config = config
-    this.environments = ctx.environments
-    this.exec = ctx.environments.define(remoteExec, { result: EXEC_RESULT })
+    this.execHosts = ctx.execHosts
+    this.exec = ctx.execHosts.define(remoteExec, { result: EXEC_RESULT })
     this.worlds = undefined // 第一次流式执行时才建（没用到就不起 ssh、不写任何文件）
     ctx.effect(() => onSessionDropped(sessionId => { this.worlds?.close(sessionId) }))
     ctx.effect(() => () => this.worlds?.closeAll())
@@ -162,7 +162,7 @@ export default class RemoteSubprocessRuntime extends SubprocessRuntime {
     const controller = new AbortController()
     const signal = spec.signal === undefined ? controller.signal : AbortSignal.any([spec.signal, controller.signal])
     const request = { argv: containerArgv(spec.argv), cwd: located.relative === '' ? '.' : located.relative, env }
-    const done = withSession(this.environments, rootSessionIdOf(located.sessionId) ?? located.sessionId,
+    const done = withSession(this.execHosts, rootSessionIdOf(located.sessionId) ?? located.sessionId,
       handle => this.exec(handle, request, { signal, awaitStop: true })).then(result => {
       const out = tail(result.stdout, limits.stdout)
       const err = tail(result.stderr, limits.stderr)

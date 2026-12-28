@@ -23,7 +23,7 @@
 }
 
 /*
- * 行首的定时任务时钟与悬浮卡片里的任务（照官方 dsh-client-ui-schedule 0.2.3-alpha.4 的 SessionScheduleMark.module.css，
+ * 行首的定时任务时钟与悬浮卡片里的任务（照官方 dsh-client-ui-schedule 0.4.0-rc.1 的 SessionScheduleMark.module.css，
  * 登记在 runtime-host/official-copies.json）：时钟占状态点那一格（16 宽），标题对得齐；卡片里用卡片自己的文字颜色
  */
 .kw-session-schedule-mark {

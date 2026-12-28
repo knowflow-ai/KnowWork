@@ -110,6 +110,11 @@ INBOX_TARGETS = {"next-turn": "queued_turn", "next-step": "queued_step"}
 QUEUE_ITEM = "queue"
 MAX_QUEUE_TEXT = 20_000
 MAX_BLOCK_MESSAGE = 500
+# 正在进行的工作：官方后台任务的登记与结束（_job）；同时等着的前台命令最多记多少条；子 Agent 正在调的工具带几项短参数
+JOB_EVENTS = ("job/registered", "job/settled")
+MAX_FOREGROUND_JOBS = 64
+BRIEF_LIMIT = 200
+MAX_BRIEF = 8
 
 
 @dataclass(frozen=True)
@@ -131,6 +136,8 @@ class ProjectionState:
     queued_turn: tuple[str, ...] = ()
     queued_step: tuple[str, ...] = ()
     queue_text: tuple[tuple[str, str], ...] = ()  # 下一轮里用户发的消息：（id, 原话），排队栏用（只记推出去了的）
+    # 登记了、发起它的工具调用还没返回的命令：（任务, 工具调用, 命令, 开始时间），见 _job
+    foreground_jobs: tuple[tuple[str, str, str, int], ...] = ()
     running: bool = False  # 有一轮在跑（turn/start 到 turn/end）：空闲时进收件箱的马上被领走，不算排队
 
 
@@ -370,7 +377,7 @@ def _turn_end(state: ProjectionState, payload: dict, seq: int, time: int) -> tup
     reason = payload.get("reason") if isinstance(payload.get("reason"), dict) else {}
     kind = reason.get("kind")
     gate_failed = turn is not None and state.gate_failed_turn == turn
-    if kind == "aborted":
+    if kind in ("aborted", "interrupted"):  # interrupted：宿主崩溃，官方补的结尾。官方界面两种都算停止
         event = _event("run.cancelled", seq=seq, turn=turn, time=time)
     elif kind == "error":
         error = reason.get("error") if isinstance(reason.get("error"), dict) else {}
@@ -473,7 +480,8 @@ def _session_event(state: ProjectionState, event: Any, seq: int) -> tuple[Projec
         return asked, _tool_call(state, payload, seq, time) + events
     if kind == "tool/result":
         settled, events = _question_result(state, payload, seq, time)
-        return settled, _tool_result(state, payload, seq, time) + events
+        settled, jobs = _job_detached(settled, payload, seq)
+        return settled, _tool_result(state, payload, seq, time) + events + jobs
     if kind == "todo/write":
         return state, _todos(state, payload, seq, time)
     if kind == "tool/ptc-dispatch":
@@ -482,6 +490,10 @@ def _session_event(state: ProjectionState, event: Any, seq: int) -> tuple[Projec
         return state, _deliverables(state, payload, seq, time)
     if kind in APPROVAL_EVENTS:
         return _approval(state, kind, payload, seq, time)
+    if kind in JOB_EVENTS:
+        return _job(state, kind, payload, seq, time)
+    if kind == "subagent/catalog":
+        return state, _subagent_named(state, payload, seq, time)
     if kind in COMMAND_EVENTS:
         return state, _command(kind, payload, seq, time)
     if kind in COMPACTION_EVENTS:
@@ -533,7 +545,7 @@ def _inbox(state: ProjectionState, payload: dict, seq: int, time: int) -> tuple[
     gone = queued[start:start + removed]
     queued[start:start + removed] = put_in
     # 同一次插回的编号不算丢弃：排队栏改原话是官方 inbox.replace，删一条插回同一个编号，也带 outcome: canceled
-    # （同官方收件箱投影 dsh-agent-loop 0.2.3-alpha.4 的 src/inbox.ts：取消集合里去掉这次 inserted 的）
+    # （同官方收件箱投影 dsh-agent-loop 0.4.0-rc.1 的 src/inbox.ts：取消集合里去掉这次 inserted 的）
     events = [] if payload.get("outcome") != "canceled" else [
         _event("item.failed", seq=seq, turn=None, time=time, item_id=message_id, kind="message",
                data={"role": "user", "reason": "canceled"}) for message_id in gone if message_id not in put_in]
@@ -668,13 +680,83 @@ def _approval(state: ProjectionState, kind: str, data: dict, seq: int, time: int
 
 
 def _subagent_event(state: ProjectionState, data: dict, seq: int, time: int) -> tuple[ProjectionState, list[dict]]:
-    """子 Agent 自己会话里的事件（宿主或设备转发来的 {sessionId, event}）：现在只转审批，卡片出在根会话上。"""
+    """子 Agent 自己会话里的事件（宿主或设备转发来的 {sessionId, event}）：审批的卡片出在根会话上；它自己的一轮开始、结束和
+    正在调的工具投影成 subagent 条目（编号是子会话），名字在父会话日志的 subagent/catalog 里（_subagent_named）。"""
     event = data.get("event") if isinstance(data.get("event"), dict) else {}
     kind = event.get("type")
-    if kind not in APPROVAL_EVENTS:
-        return state, []
     payload = event.get("data") if isinstance(event.get("data"), dict) else {}
-    return _approval(state, kind, payload, seq, _int(event.get("time")) or time)
+    at = _int(event.get("time")) or time
+    if kind in APPROVAL_EVENTS:
+        return _approval(state, kind, payload, seq, at)
+    child = data.get("sessionId")
+    if not isinstance(child, str) or kind not in ("turn/start", "turn/end", "tool/call"):
+        return state, []
+    item = {"seq": seq, "turn": state.turn, "time": at, "item_id": child, "kind": "subagent"}
+    if kind == "turn/start":
+        return state, [_event("item.started", **item)]
+    if kind == "tool/call":
+        step = {"name": str(payload.get("name", ""))[:LABEL_LIMIT], "arguments": _brief_arguments(payload.get("arguments"))}
+        return state, [_event("item.updated", **item, data={"step": step})]
+    reason = payload.get("reason") if isinstance(payload.get("reason"), dict) else {}
+    status = {"aborted": "stopped", "error": "failed", "blocked": "failed"}.get(str(reason.get("kind")), "completed")
+    return state, [_event("item.completed", **item, data={"status": status})]
+
+
+def _brief_arguments(raw: Any) -> str:
+    """工具参数里短的几项（查什么、读哪个文件），界面据此写「正在做什么」；写文件的正文这类长内容不带"""
+    try:
+        parsed = json.loads(raw) if isinstance(raw, str) else raw
+    except ValueError:
+        return ""
+    if not isinstance(parsed, dict):
+        return ""
+    short = {key: value for key, value in parsed.items() if isinstance(value, str) and len(value) <= BRIEF_LIMIT}
+    return json.dumps(dict(list(short.items())[:MAX_BRIEF]), ensure_ascii=False)
+
+
+def _subagent_named(state: ProjectionState, payload: dict, seq: int, time: int) -> list[dict]:
+    """派出一个子 Agent（官方 subagent/catalog 记在父会话日志里）：只带名字，跑没跑看它自己那边的一轮"""
+    child, label = payload.get("childId"), _text(payload.get("label"), LABEL_LIMIT) or _text(payload.get("name"), LABEL_LIMIT)
+    if not isinstance(child, str) or label is None:
+        return []
+    return [_event("item.updated", seq=seq, turn=state.turn, time=time, item_id=child, kind="subagent", data={"label": label})]
+
+
+def _job(state: ProjectionState, kind: str, payload: dict, seq: int, time: int) -> tuple[ProjectionState, list[dict]]:
+    """后台任务（官方 dsh-jobs 的 job/registered、job/settled）。官方把每条命令都登记成任务，前台等着的也是，日志里不写是不是
+    后台；认法是「发起它的那次工具调用已经返回、任务还没结束」（直接放后台的、超时转后台的都是这样），见 _job_detached。
+    所以登记时先记着，工具返回了才报开始；工具返回前就结束的是普通命令，不报。"""
+    job_id = payload.get("jobId")
+    if not isinstance(job_id, str):
+        return state, []
+    if kind == "job/settled":
+        if any(job[0] == job_id for job in state.foreground_jobs):
+            return replace(state, foreground_jobs=tuple(job for job in state.foreground_jobs if job[0] != job_id)), []
+        status = {"killed": "stopped", "failed": "failed"}.get(str(payload.get("status")), "completed")
+        return state, [_event("item.completed", seq=seq, turn=state.turn, time=time, item_id=job_id, kind="background_job",
+                              data={"status": status})]
+    call = payload.get("toolCall") if isinstance(payload.get("toolCall"), dict) else {}
+    job = (job_id, str(call.get("rootCallId") or ""), str(payload.get("label") or "")[:FIELD_LIMIT],
+           _int(payload.get("startedAt")) or time)
+    if not job[1]:
+        return state, [_job_started(state, job, seq)]
+    return replace(state, foreground_jobs=(*state.foreground_jobs, job)[-MAX_FOREGROUND_JOBS:]), []
+
+
+def _job_started(state: ProjectionState, job: tuple[str, str, str, int], seq: int) -> dict:
+    job_id, call_id, label, started_at = job
+    return _event("item.started", seq=seq, turn=state.turn, time=started_at, item_id=job_id, kind="background_job",
+                  data={"label": label, **({"call_id": call_id} if call_id else {})})
+
+
+def _job_detached(state: ProjectionState, payload: dict, seq: int) -> tuple[ProjectionState, list[dict]]:
+    """工具返回了：它起的任务还没结束的，就是留在后台跑的"""
+    call_id = _result_call_id(payload)
+    detached = [job for job in state.foreground_jobs if job[1] == call_id]
+    if not detached:
+        return state, []
+    left = tuple(job for job in state.foreground_jobs if job[1] != call_id)
+    return replace(state, foreground_jobs=left), [_job_started(state, job, seq) for job in detached]
 
 
 def _auto_approved(state: ProjectionState, data: dict) -> tuple[ProjectionState, list[dict]]:
@@ -812,6 +894,28 @@ def _question_dispatched(state: ProjectionState, payload: dict, seq: int,
     ]
 
 
+def _program_question(state: ProjectionState, payload: dict, seq: int, time: int) -> tuple[ProjectionState, list[dict]]:
+    """插件用程序发起的提问（没有工具调用，例如电脑操作问能不能操作某个应用）：宿主给编号、记进日志，出同一种提问卡片。"""
+    question_id, questions = payload.get("id"), _questions(payload.get("questions"))
+    if not isinstance(question_id, str) or not questions or len(state.questions) >= MAX_OPEN_QUESTIONS:
+        return state, []
+    return replace(state, questions=state.questions | {question_id}), [
+        _event("item.started", **_question_common(state, question_id, seq, time), data={"questions": questions, "timed": False}),
+        _event("run.waiting", seq=seq, turn=state.turn, time=time, item_id=question_id, data={"reason": "input"}),
+    ]
+
+
+def _program_answer(state: ProjectionState, payload: dict, seq: int, time: int) -> tuple[ProjectionState, list[dict]]:
+    question_id = payload.get("id")
+    if question_id not in state.questions:
+        return state, []
+    rest, common = replace(state, questions=state.questions - {question_id}), _question_common(state, question_id, seq, time)
+    if isinstance(payload.get("answers"), list):
+        return rest, [_event("item.completed", **common, data={"answers": _answers(payload["answers"]), "late": False})]
+    reason = "timeout" if payload.get("reason") == "timeout" else "cancelled"
+    return rest, [_event("item.failed", **common, data={"reason": reason})]
+
+
 def _question_reply(state: ProjectionState, payload: dict, seq: int, time: int) -> tuple[ProjectionState, list[dict]]:
     """转入稍后再答的提问收到回答：官方把它作为 user-question-reply 用户消息送进来，进日志时算答了（迟到回答，
     落在后来那一轮里，前端按 item_id 找回原卡片）。"""
@@ -825,19 +929,10 @@ def _question_reply(state: ProjectionState, payload: dict, seq: int, time: int) 
         _event("item.completed", **_question_common(state, call_id, seq, time), data={"answers": answers, "late": True})]
 
 
-def _subagent(state: ProjectionState, kind: str, data: dict, seq: int, time: int) -> list[dict]:
-    child = data.get("childSessionId")
-    if not isinstance(child, str):
-        return []
-    if kind == "subagent/started":
-        return [_event("item.started", seq=seq, turn=state.turn, time=time, item_id=child, kind="subagent")]
-    return [_event("item.completed", seq=seq, turn=state.turn, time=time, item_id=child, kind="subagent",
-                   data={"status": str(data.get("status", ""))})]
-
-
-# 宿主插件写进会话日志的事实（宿主 state.mjs 的 recordFact）：自动批准、技能加载、技能门。还原成原来的帧
+# 宿主插件写进会话日志的事实（宿主 state.mjs 的 recordFact）：自动批准、插件用程序发起的提问、技能加载、技能门。还原成原来的帧
 # （kind 是事件类型、data 是事件内容），投影、技能运行事实照旧按它们认
-HOST_FACTS = frozenset({"approval/auto", "skill/loaded", "skill-gate/passed", "skill-gate/failed", "skill-gate/nudged"})
+HOST_FACTS = frozenset({"approval/auto", "question/asked", "question/settled", "skill/loaded",
+                        "skill-gate/passed", "skill-gate/failed", "skill-gate/nudged"})
 # 宿主 12-04 起写官方插件记录（类型「plugin:knowwork/<原类型>」，带 ignorable，宿主 state.mjs 的 RECORD_PREFIX；不这样写
 # 官方从日志恢复会话时拒绝解读整份日志），先去掉前缀；以前直接写的原类型照样认
 HOST_RECORD_PREFIX = "plugin:knowwork/"
@@ -866,10 +961,12 @@ def project(state: ProjectionState, kind: str, data: Any, *, seq: int, time: int
     payload = data if isinstance(data, dict) else {}
     if kind == "approval/auto":
         return _auto_approved(state, payload)
+    if kind == "question/asked":
+        return _program_question(state, payload, seq, time)
+    if kind == "question/settled":
+        return _program_answer(state, payload, seq, time)
     if kind == "subagent/event":
         return _subagent_event(state, payload, seq, time)
-    if kind in ("subagent/started", "subagent/finished"):
-        return state, _subagent(state, kind, payload, seq, time)
     if kind == "skill-gate/failed":
         turn = _turn(payload, state)
         event = _event("item.failed", seq=seq, turn=turn, time=time, item_id=f"skill-gate-{turn}", kind="error",

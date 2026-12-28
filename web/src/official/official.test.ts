@@ -29,14 +29,26 @@ describe('官方客户端包的接线', () => {
 
   it('官方包都锁在同一个版本（同宿主锁定的 DSH）', () => {
     const versions = new Set(
+      // cordis 和它的加载器有自己的版本号，下面和宿主锁文件里的比
       Object.entries(readJson('../../package.json')['dependencies'] as Record<string, string>)
-        .filter(([name]) => name.startsWith('@deepseek-ai/'))
+        .filter(([name]) => name.startsWith('@deepseek-ai/dsh-'))
         .map(([, version]) => version),
     );
     const host = (readJson('../../../runtime-host/package.json')['dependencies'] as Record<string, string>)[
       '@deepseek-ai/dsh'
     ];
     expect([...versions]).toEqual([host]);
+  });
+
+  it('cordis 和它的加载器跟宿主装的是同一版', () => {
+    const ours = readJson('../../package.json')['dependencies'] as Record<string, string>;
+    const locked = readJson('../../../runtime-host/package-lock.json')['packages'] as Record<
+      string,
+      { readonly version: string }
+    >;
+    for (const name of ['@deepseek-ai/cordis', '@deepseek-ai/cordis-plugin-loader']) {
+      expect(ours[name], name).toBe(locked[`node_modules/${name}`]?.version);
+    }
   });
 
   it('文案先查包自己的词典，再回落到官方公共词典，占位符照官方', () => {

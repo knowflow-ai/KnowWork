@@ -1,10 +1,10 @@
 /**
  * 右侧工作区（停靠面板）：直接用官方 dsh-client-ui-sidebar-right 的标签类型登记表、控制器（打开、关闭、分栏、浮窗、全屏、
  * 展开收起，规则全在官方）、每段会话一份的停靠面 store（官方自己存浏览器，键 dsh.sidebar-right.v1.<会话>）和停靠引擎。
- * 这里只是接线，照官方入口（@deepseek-ai/dsh-client-ui-sidebar-right 0.2.3-alpha.4 src/client/index.ts 的 apply）去掉 cordis：
+ * 这里只是接线，照官方入口（@deepseek-ai/dsh-client-ui-sidebar-right 0.4.0-rc.1 src/client/index.ts 的 apply）去掉 cordis：
  * 建登记表和控制器、每段对话的 store 交给控制器跟着、登记标签菜单（关闭、关闭其他、关闭右侧）。
  * 我们的几种标签：开始页（官方）、文件页（官方，FilesPage.tsx）、文件（预览或编辑，地址同官方 dsh-resource://file/…）、
- * 插件界面、扩展登记的视图（插槽 chat.pane）。
+ * 扩展登记的视图（插槽 chat.pane）；插件的标签由插件自己往同一张登记表里登记（features/plugin-pages）。
  */
 import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type { TabId } from '@deepseek-ai/dsh-client-ui-dockkit/client';
@@ -59,13 +59,33 @@ export const reportAutoFullscreen = (value: boolean) => {
   autoFullscreen = value;
 };
 
-const created = createSidebarRightController(tabs, () => undefined, {
-  autoFullscreen: () => autoFullscreen,
-  openWithFocus: (sessionId, open) => openWithPaneFocus(document, sessionId, open),
-  closeWithFocus: (sessionId, paneId, close) => closeWithPaneFocus(document, sessionId, paneId, close),
-});
+const created = createSidebarRightController(
+  tabs,
+  () => undefined,
+  {
+    autoFullscreen: () => autoFullscreen,
+    openWithFocus: (sessionId, open) => openWithPaneFocus(document, sessionId, open),
+    closeWithFocus: (sessionId, paneId, close) => closeWithPaneFocus(document, sessionId, paneId, close),
+  },
+  // 官方在后台打开标签时留住那段对话的画面用（桌面版浏览器）；我们没有后台打开，不用留
+  () => () => undefined,
+);
 export const controller = created.controller;
 export const { show, measure } = created;
+
+/**
+ * 切到这段对话时右侧工作区该是什么样（官方入口的 present）：按存下来的布局直接给，第一次画出来就是目标布局，
+ * 不先画成收起、再展开
+ */
+export function arrivingPresentation(conversationId: string) {
+  const layout = created.recorded(conversationId as unknown as SessionId);
+  if (layout?.expanded !== true) return { shown: false, track: false, fullscreen: false };
+  return {
+    shown: true,
+    track: !autoFullscreen,
+    fullscreen: autoFullscreen || layout.mode === 'fullscreen',
+  };
+}
 
 type Handle = ReturnType<typeof createSidebarRightStore>;
 type Instance = ReturnType<Handle['create']>;
@@ -114,16 +134,16 @@ export function forgetSurface(conversationId: string): void {
 // 标签地址（官方要求资源地址以 dsh-resource:// 开头，按地址认领标签类型）；文件用官方的写法，
 // 回答里的文件链接、文件页的树、以后官方的文件链接打开的都是同一个地址
 const FILE = 'dsh-resource://file/';
-const PLUGIN = 'dsh-resource://kw-plugin/';
 const VIEW = 'dsh-resource://kw-view/';
 export { FILES_ID, FILES_KIND };
 export const FILE_KIND = 'kw-file';
-export const PLUGIN_KIND = 'kw-plugin';
 export const VIEW_KIND = 'kw-view';
+const FILE_TAB = 'kw/file';
+const VIEW_TAB = 'kw/view';
+/** 正文按地址给的标签类型：文件、扩展视图 */
+export const ADDRESSED_TABS: readonly string[] = [FILE_TAB, VIEW_TAB];
 
 export const fileAddress = fileAddressIn;
-export const pluginAddress = (plugin: string, ui: string, title = '') =>
-  `${PLUGIN}${encodeURIComponent(plugin)}/${encodeURIComponent(ui)}${title ? `?title=${encodeURIComponent(title)}` : ''}`;
 export const viewAddress = (pane: string, id: string, title: string) =>
   `${VIEW}${encodeURIComponent(pane)}/${encodeURIComponent(id)}?title=${encodeURIComponent(title)}`;
 
@@ -131,19 +151,6 @@ const after = (address: string, prefix: string) =>
   address.startsWith(prefix) ? address.slice(prefix.length) : undefined;
 export function pathOfAddress(address: string): string | undefined {
   return parseFileAddress(address)?.path;
-}
-export function pluginOfAddress(
-  address: string,
-): { readonly plugin: string; readonly ui: string; readonly title: string } | undefined {
-  const [where, query = ''] = (after(address, PLUGIN) ?? '').split('?');
-  const [plugin, ui] = (where ?? '').split('/');
-  return plugin && ui
-    ? {
-        plugin: decodeURIComponent(plugin),
-        ui: decodeURIComponent(ui),
-        title: new URLSearchParams(query).get('title') ?? '',
-      }
-    : undefined;
 }
 export function viewOfAddress(
   address: string,
@@ -164,7 +171,7 @@ const baseName = (path: string) => path.split(/[\\/]/).filter(Boolean).pop() ?? 
 tabs.register(guideDefinition(paneT as never));
 tabs.register(filesDefinition(filesT as never));
 tabs.register({
-  id: 'kw/file',
+  id: FILE_TAB,
   kind: FILE_KIND,
   priority: 'builtin',
   multiple: true,
@@ -173,16 +180,7 @@ tabs.register({
   title: (address) => baseName(pathOfAddress(address) ?? address),
 });
 tabs.register({
-  id: 'kw/plugin',
-  kind: PLUGIN_KIND,
-  priority: 'builtin',
-  multiple: true,
-  keepMounted: true,
-  patterns: [`${PLUGIN}**`],
-  title: (address) => pluginOfAddress(address)?.title || '插件',
-});
-tabs.register({
-  id: 'kw/view',
+  id: VIEW_TAB,
   kind: VIEW_KIND,
   priority: 'builtin',
   multiple: true,
@@ -236,8 +234,9 @@ const sid = (conversationId: string) => {
 };
 export const openFileIn = (conversationId: string, path: string) =>
   controller.openResourceIn(sid(conversationId), fileAddress(conversationId, path));
-export const openPluginIn = (conversationId: string, plugin: string, ui: string, title = '') =>
-  controller.openResourceIn(sid(conversationId), pluginAddress(plugin, ui, title));
+/** 打开插件的右侧标签：tabId 是它在登记表里的编号（插件页面 store 的 views.pane） */
+export const openPluginTabIn = (conversationId: string, tabId: string) =>
+  controller.openTabIn(sid(conversationId), tabs.entries().find(({ id }) => id === tabId)?.kind ?? tabId);
 export const openViewIn = (conversationId: string, pane: string, id: string, title: string) =>
   controller.openResourceIn(sid(conversationId), viewAddress(pane, id, title));
 export const openFilesPageIn = (conversationId: string) =>

@@ -15,7 +15,7 @@ const text = (_args, value) => [{ type: 'text', text: String(value) }]
 export function apply(ctx) {
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_echo',
     description: '原样返回输入的文字。',
     parameters: { text: { type: 'string', required: true, description: '要返回的文字' } },
@@ -24,7 +24,7 @@ export function apply(ctx) {
   }))
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_write',
     description: '把一段文字写入共享目录（需要用户确认）。',
     parameters: { text: { type: 'string', required: true, description: '要写入的文字' } },
@@ -33,7 +33,7 @@ export function apply(ctx) {
   }))
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_finalize',
     description: '提交最终结果前的检查。',
     parameters: { summary: { type: 'string', required: true, description: '结果摘要' } },
@@ -42,7 +42,7 @@ export function apply(ctx) {
   }))
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_sleep',
     description: '等待指定毫秒数，用于测试长工具。',
     parameters: { ms: { type: 'number', required: true, description: '等待毫秒数' } },
@@ -55,6 +55,28 @@ export function apply(ctx) {
       return `slept ${args.ms}`
     },
   }))
+  // 插件用程序发起的固定审批，题目形状照官方 dsh-cua 问「允许操作这个应用吗」（application-access.ts）
+  ctx.inject(['userQuestions'], scoped => {
+    scoped.tools.register(defineTool({
+      host: 'independent',
+      name: 'kw_ask_access',
+      description: '测试插件用程序发起的提问。',
+      parameters: {},
+      output: { schema: { type: 'string' }, render: text },
+      async execute(_args, exec) {
+        const answer = await scoped.userQuestions.ask({ agent: exec.agent, signal: exec.signal, questions: [{
+          id: 'cua-app-access', question: 'Allow computer use to control TextEdit?', detail: 'Once allowed…',
+          options: ['Allow for this session', 'Deny', 'Always allow', 'Always deny'].map(label => ({ label })),
+          intent: {
+            kind: 'approval', approve: 'Allow for this session', reject: 'Deny',
+            remember: { approve: 'Always allow', reject: 'Always deny' }, subject: { name: '文本编辑' },
+            display: { question: { en: 'Allow?', zh: '允许智能体自动操作此应用吗？' }, detail: { en: 'Once', zh: '允许后可以操作此应用。' } },
+          },
+        }] })
+        return JSON.stringify(answer.answers)
+      },
+    }))
+  })
   ctx.inject(['workingDirectory', 'subprocess', 'ptcRuntime'], scoped => registerStreamProbes(scoped))
   ctx.on('tools/pre-execute', async (exec, next) => {
     if (exec.name === 'kw_write') return { kind: 'ask', reason: '写入共享目录需要确认' }
@@ -67,7 +89,7 @@ function registerStreamProbes(ctx) {
   const cwdOf = exec => ctx.workingDirectory.ensure(exec.agent, exec.signal)
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_ptc_probe',
     description: '在会话容器里跑一段 PTC 程序，程序回调宿主函数。',
     parameters: {},
@@ -87,7 +109,7 @@ function registerStreamProbes(ctx) {
   }))
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_pipe_probe',
     description: '在会话容器里起 cat，边写边读。',
     parameters: {},
@@ -111,7 +133,7 @@ function registerStreamProbes(ctx) {
   }))
   ctx.tools.register(defineTool({
     // 在宿主进程里执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-    environment: 'independent',
+    host: 'independent',
     name: 'kw_terminal_probe',
     description: '在会话容器里开一个终端，两次输入之间保留 cd。',
     parameters: {},

@@ -264,6 +264,7 @@ QUEUE_ERRORS = {
     "queue_item_not_found": (404, "这条已经发出去了，或者不在队列里了"),
     "steer_unavailable": (409, "这一轮已经结束，不能插话了"),
 }
+WORK_ERRORS = {"work_not_found": (404, "这件工作已经结束了")}
 
 
 class Answer(BaseModel):
@@ -461,12 +462,13 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
 
     @router.get("/search")
     async def search(who: Who, q: Annotated[str, Query(min_length=1, max_length=100)]):
-        """侧栏的搜索：标题与每轮问的话里有 q 的对话，最近有动静的在前；snippet 是命中的那句问话的一段。"""
+        """侧栏的搜索：标题、每轮问的话和回答正文里有 q 的对话，最近有动静的在前
+        snippet 是命中的那句话的一段，field 说它出自哪里（title 只有标题命中、prompt 问的话、response 回答）。"""
         if who.channel_id is not None:
             return {"items": []}  # 嵌入页没有侧栏，也不让从这里搜到别的会话
         hits = await service.search(workspace_id=who.workspace_id, user_id=who.user_id, query=q)
         views_ = await views([h.conversation for h in hits])
-        return {"items": [{**view, "snippet": h.snippet} for view, h in zip(views_, hits, strict=True)]}
+        return {"items": [{**view, "snippet": h.snippet, "field": h.field} for view, h in zip(views_, hits, strict=True)]}
 
     @router.patch("/{conversation_id}")
     async def rename(conversation_id: str, body: RenameConversation, who: Who):
@@ -611,10 +613,12 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
 
     @router.post("/{conversation_id}/cancel")
     async def cancel(conversation_id: str, who: Who):
-        """停止正在进行的回答"""
+        """停止正在进行的回答
+
+        排在下一轮的消息留着不发，等用户接着发（POST …/queue/resume）或删掉。"""
         conversation = await owned(conversation_id, who)
         try:
-            result = await service.cancel(conversation)
+            result = await service.cancel(conversation, keep_queue=True)
         except RunsOnDevice as error:
             raise runs_on_device() from error
         except HOST_ERRORS as error:
@@ -737,20 +741,60 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             raise upstream_error(error, "list queue") from error
         return [{"id": item.id, "text": item.text} for item in items]
 
-    async def _queue_step(conversation_id: str, who, item_id: str, action, text: str | None = None) -> dict:
-        conversation = await owned(conversation_id, who)
+    async def _host_call(step, known: dict[str, tuple[int, str]], label: str):
+        """转给宿主的一步：known 里的错误换成给人看的话"""
         try:
-            await service.update_queue(conversation, item_id, action, text)
+            return await step
         except RunsOnDevice as error:
             raise runs_on_device() from error
         except KernelError as error:
-            if error.code in QUEUE_ERRORS:
-                status, message = QUEUE_ERRORS[error.code]
+            if error.code in known:
+                status, message = known[error.code]
                 raise HTTPException(status_code=status, detail={"code": error.code, "message": message}) from error
-            raise upstream_error(error, "update queue") from error
+            raise upstream_error(error, label) from error
         except (httpx.HTTPError, OSError) as error:
-            raise upstream_error(error, "update queue") from error
+            raise upstream_error(error, label) from error
+
+    async def _queue_call(step) -> None:
+        """改排队的消息、接着发"""
+        await _host_call(step, QUEUE_ERRORS, "update queue")
+
+    @router.get("/{conversation_id}/work")
+    async def running_work(conversation_id: str, who: Who):
+        """正在进行的工作
+
+        此刻还在跑的子智能体与后台任务的编号。名称与进度随对话事件流来（kind 为 subagent、background_job），页面用这里核对
+        还在不在跑。"""
+        work = await _host_call(service.work(await owned(conversation_id, who)), WORK_ERRORS, "list work")
+        return [{"id": work_id} for work_id in work]
+
+    @router.get("/{conversation_id}/work/{work_id}/output")
+    async def work_output(conversation_id: str, who: Who, work_id: Annotated[str, QUESTION_ID]):
+        """一件后台任务最近的输出"""
+        step = service.work_output(await owned(conversation_id, who), work_id)
+        output = await _host_call(step, WORK_ERRORS, "read work output")
+        return {"text": output.text, "truncated": output.truncated}
+
+    @router.post("/{conversation_id}/work/{work_id}/stop")
+    async def stop_work(conversation_id: str, who: Who, work_id: Annotated[str, QUESTION_ID]):
+        """停一件正在进行的工作
+
+        只停这一个子智能体或后台任务，别的照旧；智能体会知道是用户停的。已经结束的回 404。"""
+        await _host_call(service.stop_work(await owned(conversation_id, who), work_id), WORK_ERRORS, "stop work")
+        return {"accepted": True}
+
+    async def _queue_step(conversation_id: str, who, item_id: str, action, text: str | None = None) -> dict:
+        conversation = await owned(conversation_id, who)
+        await _queue_call(service.update_queue(conversation, item_id, action, text))
         return {"itemId": item_id}
+
+    @router.post("/{conversation_id}/queue/resume")
+    async def resume_queue(conversation_id: str, who: Who):
+        """接着发排着的消息
+
+        停止回答以后排着的消息留在排队栏里，这里从第一条开始按顺序发；没有排着的回 404。"""
+        await _queue_call(service.resume_queue(await owned(conversation_id, who)))
+        return {"accepted": True}
 
     @router.patch("/{conversation_id}/queue/{item_id}")
     async def edit_queued(conversation_id: str, body: QueueEdit, who: Who, item_id: Annotated[str, QUESTION_ID]):

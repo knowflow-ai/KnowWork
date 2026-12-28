@@ -61,7 +61,7 @@ def knowwork_token(user):
     return jwt.encode({
         "sub": str(user.id),     # 你们系统里稳定不变的用户编号（不要用会改的用户名）
         "name": user.name,       # 可选：显示的名字
-        "email": user.email,     # 可选：用来对上 KnowWork 里已有的人
+        "email": user.email,     # 可选：用来对上平台里已有的人
         "groups": user.roles,    # 可选：按「组对照」进出用户组
         "iat": now, "exp": now + 300, "jti": uuid.uuid4().hex,
     }, os.environ["KNOWWORK_EMBED_SECRET"], algorithm="HS256")`,

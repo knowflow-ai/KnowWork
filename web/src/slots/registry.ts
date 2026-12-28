@@ -16,6 +16,7 @@ import { createElement, type ComponentType, type ReactNode, type SVGProps } from
 import { Navigate, type RouteObject } from 'react-router';
 import { install } from '@knowwork/extensions';
 import type { PreviewFile } from '../features/preview/FilePreview';
+import type { RowAction } from '../features/admin/common';
 import type { NavItem } from '../layout/nav';
 import type { TabItem } from '../ui/Tabs';
 import type { Mention } from '../api/mentions';
@@ -114,7 +115,10 @@ export interface CardDrillItem {
 /** 左栏的一个本机文件夹（桌面端）：同 DSH 官方工作区（WorkspaceView）的形状，sessionIds 是归在它下面的对话编号 */
 export interface SidebarWorkspace {
   readonly workspaceId: string;
+  /** 主目录：新对话在这里开 */
   readonly path: string;
+  /** 全部文件夹，主目录在最前 */
+  readonly folders: readonly string[];
   readonly title: string;
   readonly sessionIds: readonly string[];
   readonly createdAt: string;
@@ -135,6 +139,15 @@ export interface SidebarWorkspacesItem {
   /** 区头「添加文件夹」：扩展自己弹选文件夹并登记；没有时区头不给这个按钮 */
   readonly addWorkspace?: () => Promise<unknown>;
   readonly renameWorkspace?: (workspaceId: string, title: string) => Promise<void>;
+  /** 编辑工作区里增减文件夹、换主目录；没有时只能改名 */
+  readonly folderActions?: {
+    /** 弹系统的选文件夹；取消是 null */
+    readonly pick: () => Promise<string | null>;
+    /** 整份替换：invalid 是有文件夹不存在或不是文件夹，gone 是工作区已经不在了 */
+    readonly save: (workspaceId: string, folders: readonly string[]) => Promise<'saved' | 'invalid' | 'gone'>;
+    /** 其中此刻用不了的 */
+    readonly unavailable: (folders: readonly string[]) => Promise<readonly string[]>;
+  };
   /** 只移除登记：文件夹、文件、对话都不动 */
   readonly removeWorkspace?: (workspaceId: string) => Promise<void>;
   /** 在文件管理器里显示；revealLabel 是菜单上的叫法（「在访达中显示」「打开文件夹」） */
@@ -213,22 +226,20 @@ export interface KindPreview {
   }>;
 }
 
-/** 「我的技能」下面扩展加的一块 */
+/** 技能页「已安装」最后面扩展加的一块 */
 export interface MySkillsExtra {
   readonly Component: ComponentType<{ readonly keyword: string }>;
 }
 
 /**
- * 扩展给「我的技能」分出的一组（例如系统替本人学来的技能）：列表分成两段，其余的（rest，本人自己的）在前、
- * 这一组（label，标题下面一行 note）在后；卡片灰字那行前面加 marks 给的字（和灰字同一分量）。是个钩子（照 GoalPanelOwner.useOwns，
- * 登记表启动时就定了，每次渲染调的个数和顺序都一样），扩展在里面取自己的数据；还没取到、或这一组是空的时返回
- * undefined，页面照原样不分段。只认第一个登记的。
+ * 扩展给技能页「已安装」分出的一组（例如系统替本人学来的技能）：单独一段排在后面（label，标题下面一行 note），其余的照常在前；
+ * 卡片灰字那行前面加 marks 给的字（和灰字同一分量）。是个钩子（照 GoalPanelOwner.useOwns，登记表启动时就定了，每次渲染
+ * 调的个数和顺序都一样），扩展在里面取自己的数据；还没取到、或这一组是空的时返回 undefined，页面不分段。只认第一个登记的。
  */
 export interface MySkillsGroup {
   readonly useGroup: () =>
     | {
         readonly label: string;
-        readonly rest: string;
         readonly note?: ReactNode;
         readonly ids: ReadonlySet<string>;
         readonly marks?: (skillId: string) => readonly string[];
@@ -236,35 +247,59 @@ export interface MySkillsGroup {
     | undefined;
 }
 
-/** 技能卡片、技能行上扩展加的操作：kind 是扩展登记的技能类型（普通技能没有），扩展按它决定给不给 */
-export interface SkillItemAction {
-  readonly Component: ComponentType<{
-    readonly skill: { readonly id: string; readonly name: string; readonly kind?: string };
-  }>;
+/** 技能页「添加」菜单里扩展加的一项。useAdd 是钩子（同 MySkillsGroup.useGroup）；点了要弹对话框的，经 dialog 给出来 */
+export interface SkillAddItem {
+  readonly label: string;
+  readonly useAdd: () => { readonly onSelect: () => void; readonly dialog?: ReactNode };
 }
 
 /**
- * 插件自带的页面、配置页（在 DSH 官方客户端里的）的「打开」「我的设置」，page、config 是它有没有这一样。
- * 只有本机宿主上有官方客户端，网页端打不开，不画。
+ * 技能卡片、管理后台技能行尾「…」里扩展加的动作，排在内置的前面。useActions 是钩子（同上），整个列表只调一次；actionsOf 按
+ * 技能给动作，kind 是扩展登记的技能类型（普通技能没有），不给就是空的。
  */
-export interface PluginPageOpener {
-  /** 这里打不打得开：打不开时卡片不放这两个按钮 */
-  readonly usable: () => boolean;
-  readonly Component: ComponentType<{
-    readonly plugin: {
+export interface SkillItemActions {
+  readonly useActions: () => {
+    readonly actionsOf: (skill: {
+      readonly id: string;
       readonly name: string;
-      readonly title: string;
-      readonly page: boolean;
-      readonly config: boolean;
-    };
-  }>;
+      readonly kind?: string;
+    }) => readonly RowAction[];
+    readonly dialog?: ReactNode;
+  };
 }
 
-/** 插件页「我的插件」卡片上扩展加的操作 */
-export interface PluginItemAction {
-  readonly Component: ComponentType<{
-    readonly plugin: { readonly id: string; readonly name: string; readonly title: string };
-  }>;
+/**
+ * 插件自带的设置页（在 DSH 官方客户端里的）在哪个地址：卡片「…」里的「设置」去那里。只有本机宿主上有官方客户端，
+ * 网页端打不开，不放。
+ */
+export interface PluginPageOpener {
+  /** 这里打不打得开：打不开时卡片不放 */
+  readonly usable: () => boolean;
+  readonly to: (name: string, title: string) => string;
+}
+
+/** 去一段新对话：地址和带进去的路由状态 */
+export interface ChatStart {
+  readonly to: string;
+  readonly state: unknown;
+}
+
+/**
+ * 在自己的电脑上装插件（桌面端）：有能用的，插件页右上角才有「添加」。登记、检查在业务服务，装由 sync 去做；
+ * create、edit 是「创建插件」「修改」开的那段对话。
+ */
+export interface PluginInstaller {
+  readonly usable: () => boolean;
+  /** 清单变了（装、卸、开关）：让这台电脑马上去对一次，不等它自己定时对 */
+  readonly sync: () => Promise<void>;
+  /** 只在这台电脑上跑的插件：它的页面调自己的后端。没给就不列这些插件的页面（旧版桌面端） */
+  readonly call?: (
+    plugin: string,
+    method: string,
+    args: readonly unknown[],
+  ) => Promise<{ readonly value?: unknown; readonly error?: string }>;
+  readonly create: ChatStart;
+  readonly edit: (title: string) => ChatStart;
 }
 
 /**
@@ -274,7 +309,7 @@ export interface PluginItemAction {
  * 和回答里的文件链接在同一个预览里打开。
  */
 /**
- * 对话右边那栏里扩展画的一种视图（例如一次运行的进度面板）：和文件、插件界面排在同一条标签上，窗口窄了改在抽屉里。
+ * 对话右边那栏里扩展画的一种视图（例如一次运行的进度面板）：和文件、插件的标签排在同一条标签上，窗口窄了改在抽屉里。
  * 扩展的组件里用 useFileOpener()?.openPane?.({ pane: key, id, title }) 打开；Component 画内容（铺满、自己滚），
  * Actions 画标签条右端的操作。记着的标签对不上已登记的视图（扩展卸了）就不显示。
  */
@@ -378,8 +413,22 @@ export interface ApiKeyScopeItem {
   readonly label: string;
 }
 
+/**
+ * 给插件页面用的一组共享模块（例如 Ant Design）：插件在 dsh.client.external 里写了其中的名字才下载。
+ * Wrap 套在用到它们的插件内容外面（例如让控件跟着产品的主题）。
+ */
+export interface PluginModules {
+  readonly names: readonly string[];
+  readonly load: () => Promise<{
+    readonly exports: Readonly<Record<string, unknown>>;
+    readonly Wrap?: ComponentType<{ readonly children: ReactNode }>;
+  }>;
+}
+
 export interface ExtensionSlots {
-  /** 使用端侧栏「新对话」下面的入口（例如知识库），按注册顺序排 */
+  /** 给插件页面用的共享模块（见 PluginModules）；没登记的，用到它的插件页面打不开，提示缺少组件 */
+  'plugins.modules': PluginModules;
+  /** 使用端侧栏「新对话」下面的入口（例如知识库），按注册顺序排；空间管理员可以在「侧栏菜单」里另排（layout/menu.ts） */
   'app.nav': NavItem;
   /** 左栏会话区的本机文件夹（见 SidebarWorkspacesItem，只登记一份） */
   'app.sidebar.workspaces': SidebarWorkspacesItem;
@@ -403,24 +452,21 @@ export interface ExtensionSlots {
   'settings.apiKeyScopes': ApiKeyScopeItem;
   /** 个人设置「我的用量」最上面的一块（例如本月额度）；没注册时只有用量明细 */
   'settings.usage.top': PanelItem;
-  /** 插件页「我的插件」上沿、「上传插件」旁边的按钮（例如扩展的「创建插件」）：这个人在这里能装个人插件时放出来（只给
-   *  本机对话用，要在桌面端里），按钮在这里能不能用由扩展自己判断，用不了就不画 */
-  'plugins.actions': PanelItem;
-  /** 插件页「我的插件」每张卡片上的操作（例如扩展的「修改」）：只给自己装的、云端能用的个人插件 */
-  'plugins.item.actions': PluginItemAction;
-  /** 插件卡片上打开插件自带页面、配置页的按钮（开着、装得上、有页面或配置页的才问） */
+  /** 插件页的「添加」：在自己电脑上装个人插件（例如桌面端） */
+  'plugins.add': PluginInstaller;
+  /** 插件自带的设置页在哪（装着、有设置页的才问） */
   'plugins.page': PluginPageOpener;
-  /** 技能页「我的技能」上沿、「上传技能包」旁边的按钮（例如扩展的「创建技能」）：能不能用由扩展自己判断，用不了就不画 */
-  'skills.actions': PanelItem;
-  /** 技能页「我的技能」每张卡片上的操作（例如扩展的「修改」） */
-  'skills.item.actions': SkillItemAction;
-  /** 管理后台「技能」表每一行上的操作（例如扩展登记的那种技能的编辑页入口），排在「详情」前面 */
-  'admin.skills.item.actions': SkillItemAction;
+  /** 技能页右上角「添加」菜单里的项（例如扩展的「创建技能」），排在「上传技能包」前面 */
+  'skills.add': SkillAddItem;
+  /** 技能页自己的技能，卡片「…」里的动作（例如扩展的「修改」） */
+  'skills.item.actions': SkillItemActions;
+  /** 管理后台「技能」表空间技能行尾「…」里的动作（例如扩展登记的那种技能的编辑页入口） */
+  'admin.skills.item.actions': SkillItemActions;
   /** 审核抽屉、技能详情里，扩展登记的技能类型的预览（按类型认） */
   'skills.kind.preview': KindPreview;
-  /** 「我的技能」下面扩展加的一块（例如扩展那种技能还没发布的草稿）；keyword 是搜索框里的字 */
+  /** 技能页「已安装」最后面扩展加的一块（例如扩展那种技能还没发布的草稿）；keyword 是搜索框里的字 */
   'skills.mine.extra': MySkillsExtra;
-  /** 扩展给「我的技能」分出的一组：列表分两段、卡片上加标记（见 MySkillsGroup） */
+  /** 扩展给技能页「已安装」分出的一组：单独一段、卡片上加标记（见 MySkillsGroup） */
   'skills.mine.group': MySkillsGroup;
   /** 管理后台「模型」页的标签页（例如扩展自己的服务配置），排在内置标签页之后 */
   'admin.models.tabs': TabItem;
@@ -464,11 +510,13 @@ export interface ExtensionSlots {
   'chat.pane': ChatPaneItem;
   /** 在用户设备上执行的对话在哪台设备上（别处只读时的提示用）；没注册时提示写「创建它的电脑」 */
   'chat.place': ChatPlaceItem;
-  /** 技能页「企业」页签里系统管理员看到的内容（管理企业技能本身，连同本空间的设置）；没注册时只有本空间的设置 */
+  /** 管理后台「技能」页的「企业技能」页签（管企业技能本身：内容、发给哪些空间）：注册了、是系统管理员才有这个页签 */
   'admin.skills.enterprise': PanelItem;
   /** 「工具与 MCP」页的「企业」页签：注册了才有这个页签；系统管理员看到这里给的内容（管理企业 MCP 本身，连同本空间的设置），
    * 其他管理员看本空间的停用与给谁用 */
   'admin.tools.enterprise': PanelItem;
+  /** 「品牌定制」配置里「设置」下面的一节（例如把品牌用到别的端）：条目自己带标题，没什么可做时什么都不画 */
+  'admin.branding.sections': PanelItem;
 }
 
 /** 一块由扩展给出的页面内容。 */

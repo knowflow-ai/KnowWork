@@ -36,11 +36,14 @@ from .env import EnvBox, change_hosts
 from .errors import BlobIntegrityError, PackageInvalid, SkillConflict, SkillError, SkillForbidden, SkillNotFound
 from .kinds import SkillKinds
 from .manifest import VERSION
-from .models import Skill, SkillRelease, SkillSubmission
+from .models import Skill, SkillRelease, SkillSubmission, SkillSwitch
 from .package import PackageLimits, ValidatedPackage, validate_skill_zip
 from .views import SCOPES, Actor, ReleaseView, SkillView, release_view, skill_view
 
 MAX_SKILLS_PER_SCOPE = 500
+MAX_CATEGORY = 20
+MAX_CONTENT_BYTES = 1024 * 1024
+WORKSPACE = "workspace:"  # 空间技能在「装了、卸了什么」里的键（installs.py）
 EVERYONE = "role:editor"  # 「全体成员」：成员角色；所有者、管理员对全部技能本来就有权限
 
 
@@ -74,6 +77,25 @@ class StorageUnavailable(SkillError):
 
 def scope_key(scope: str, user_id: str) -> str:
     return scope if scope in ("workspace", "platform") else f"user:{user_id}"
+
+
+async def read_content(blobs: BlobStore, manifest: dict[str, Any]) -> str:
+    """清单指着的那份 SKILL.md 正文（不含开头的声明，声明在清单里）。"""
+    digest = str(manifest.get("contentDigest", ""))
+    if not digest:
+        return ""
+    try:
+        return (await blobs.get(digest, max_bytes=MAX_CONTENT_BYTES)).decode("utf-8")
+    except (BlobIntegrityError, UnicodeDecodeError) as error:
+        raise StorageUnavailable() from error
+
+
+def clean_category(category: str) -> str:
+    """市场里的分类：去掉两头空白，空串是不分类。"""
+    value = category.strip()
+    if len(value) > MAX_CATEGORY:
+        raise PackageInvalid("invalid_category", f"分类最多 {MAX_CATEGORY} 个字", field="category")
+    return value
 
 
 async def lock_scope(session: AsyncSession, workspace_id: str) -> None:
@@ -125,7 +147,7 @@ async def freeze(session: AsyncSession, row: Skill, label: str, user_id: str) ->
 
 
 async def publish_current(session: AsyncSession, row: Skill, user_id: str, *, preferred: str = "") -> None:
-    """不问版本号直接发布当前草稿（个人技能上传即生效、审核通过时勾了直接发布）。
+    """不问版本号直接发布当前草稿（个人技能上传即生效、审核通过时）。
 
     草稿和以前某个发布版本是同一个包时，直接用回那个版本，不重复记一条；否则版本号先用 preferred
     （提交时的版本），再用包里写的，用过了或不合格就按包摘要编号。
@@ -392,19 +414,47 @@ class SkillService:
             self._authorize(actor, row, "edit")
             return skill_view(row)
 
+    async def content(self, actor: Actor, skill_id: str, *, scope: str | None = None) -> str:
+        """现在这一版（草稿，个人技能就是在用的）的 SKILL.md 正文，给能改它的人看。"""
+        return await read_content(self._blobs, (await self.editable(actor, skill_id, scope=scope)).draft)
+
+    async def archive(self, actor: Actor, skill_id: str, *, scope: str | None = None) -> tuple[str, bytes]:
+        """现在这一版的技能包原样下载，给能改它的人看脚本、改完再传。"""
+        view = await self.editable(actor, skill_id, scope=scope)
+        try:
+            body = await self._blobs.get(view.draft_digest, max_bytes=self._limits.max_archive_bytes)
+        except BlobIntegrityError as error:
+            raise StorageUnavailable() from error
+        return f"{'-'.join(filter(None, (view.name, str(view.draft.get('version') or ''))))}.zip", body
+
     # ---- 启停、发布、删除 ----
 
-    async def set_enabled(self, actor: Actor, skill_id: str, enabled: bool, *, scope: str | None = None) -> SkillView:
+    async def set_enabled(self, actor: Actor, skill_id: str, enabled: bool, *, scope: str | None = None,
+                          default_install: bool | None = None) -> SkillView:
+        """启停；空间技能就是上架、下架，上架时可以一起定要不要默认安装，不给就保持原来的。"""
         async with self._tx(actor.workspace_id) as session:
             row = await self._load(session, actor, skill_id, scope, lock=True)
             self._authorize(actor, row, "edit")
             row.enabled = enabled
+            if default_install is not None:
+                row.default_install = default_install
+            await session.flush()
+            await session.refresh(row)
+            return skill_view(row)
+
+    async def set_category(self, actor: Actor, skill_id: str, category: str, *, scope: str | None = None) -> SkillView:
+        value = clean_category(category)
+        async with self._tx(actor.workspace_id) as session:
+            row = await self._load(session, actor, skill_id, scope, lock=True)
+            self._authorize(actor, row, "edit")
+            row.category = value
             await session.flush()
             await session.refresh(row)
             return skill_view(row)
 
     async def publish(self, actor: Actor, skill_id: str, *, scope: str | None = None, version: str | None = None,
-                      expected_revision: int | None = None) -> ReleaseView:
+                      expected_revision: int | None = None, default_install: bool | None = None) -> ReleaseView:
+        """发布草稿。给了 default_install 就是一并上架：下架着的也重新启用，按它定要不要默认安装。"""
         async with self._tx(actor.workspace_id) as session:
             await lock_scope(session, actor.workspace_id)
             row = await self._load(session, actor, skill_id, scope, lock=True)
@@ -415,6 +465,8 @@ class SkillService:
             ensure_unclaimed(row.draft_manifest, row.name,
                              await self._claims_in_scope(session, actor, row.scope_key, row.id))
             release = await freeze(session, row, _release_version(version, row), actor.user_id)
+            if default_install is not None:
+                row.enabled, row.default_install = True, default_install
             await session.flush()
             await session.refresh(release)
             return release_view(release)
@@ -424,6 +476,7 @@ class SkillService:
             row = await self._load(session, actor, skill_id, scope, lock=True)
             self._authorize(actor, row, "owner")
             await session.execute(delete(SkillRelease).where(SkillRelease.skill_id == row.id))
+            await session.execute(delete(SkillSwitch).where(SkillSwitch.skill_key == f"{WORKSPACE}{row.id}"))
             await session.delete(row)
             # 同一事务删掉指向它的授权，授权页不留孤儿
             change = await self._access.purge_grants(session, actor.workspace_id, resources=(f"skill:{row.id}",))
@@ -447,8 +500,11 @@ class SkillService:
 
     @staticmethod
     async def forget_member(session: AsyncSession, workspace_id: str, user_id: str) -> None:
-        """成员被移出空间（在移出的同一个事务里调用）：删掉他在这个空间的个人技能，连同发布记录与提交记录。
+        """成员被移出空间（在移出的同一个事务里调用）：删掉他在这个空间的个人技能，连同发布记录与提交记录，
+        还有他装了、卸了哪些的记录。
         已经审核通过、复制进空间的那份归空间，不受影响。个人技能没有授权，不用清授权。"""
+        await session.execute(delete(SkillSwitch).where(SkillSwitch.workspace_id == workspace_id,
+                                                        SkillSwitch.user_id == user_id))
         ids = (await session.scalars(select(Skill.id).where(
             Skill.workspace_id == workspace_id, Skill.scope_key == scope_key("personal", user_id)))).all()
         if not ids:

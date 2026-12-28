@@ -45,6 +45,17 @@ describe('官方工具的步骤说明', () => {
     expect(stepTarget(fetched)).toBe('https://example.com/news');
   });
 
+  it('查以前的对话显示搜什么、从第几轮读，不露出内部编号', () => {
+    expect(stepTarget(step('conversation_search', { query: '合同', since: '2026-12-01' }))).toBe(
+      '合同 2026-12-01 至 今天',
+    );
+    expect(stepTarget(step('conversation_search', { until: '2026-12-09' }))).toBe('至 2026-12-09');
+    expect(stepTarget(step('conversation_search', {}))).toBe('最近的对话');
+    const read = step('conversation_read', { conversation_id: 'c_1', turn: 3 });
+    expect(stepLabel(read)).toBe('阅读以前的对话');
+    expect(stepTarget(read)).toBe('从第 3 轮起');
+  });
+
   it('记下知识库缺口显示缺什么', () => {
     const s = step('knowledge_gap', { missing: '会员续费的退款规则' });
     expect(stepLabel(s)).toBe('记下知识库缺口');

@@ -1,18 +1,18 @@
 /** 消息列表：按时间线渲染用户气泡、定时任务这类自动发起的通知与助手轮次，新内容出现时滚到底部。 */
-import { AttachmentChips } from './AttachmentChips';
 import type { AttachmentChip } from '../../../api/attachments';
 import { previewKindOf } from '../../preview/previewKind';
 import { useFileOpener } from './fileLinkContext';
-import { MentionChips } from '../mentions/MentionChips';
-import { useEffect, useRef } from 'react';
+import { useEffect, useMemo, useRef } from 'react';
 import { LoadingIndicator } from '@openai/apps-sdk-ui/components/Indicator';
-import { selectAwaitingReply, selectRunQuestions, selectRunState, selectTimeline } from '../events/selectors';
+import { selectAwaitingReply, selectRunState } from '../events/selectors';
 import type { ChatState } from '../events/types';
-import { AssistantTurn } from './AssistantTurn';
 import { QuestionInStream } from '../interaction/QuestionInStream';
 import { TriggerNotice } from './TriggerNotice';
 import { CommandNotice } from './CommandNotice';
 import { CompactionNotice } from './CompactionNotice';
+import { QuoteSelection } from './QuoteSelection';
+import { RunRow, UserRow } from './TimelineRows';
+import { useTimeline } from '../turns/useTimeline';
 import type { FeedbackControls } from '../hooks/useFeedback';
 
 interface Props {
@@ -27,6 +27,8 @@ interface Props {
   readonly feedback?: FeedbackControls;
   /** 在这个对话里问一句（结果卡片上接着问的建议点了用） */
   readonly onAsk?: (text: string) => void;
+  /** 选中回答里的一段引用追问；这里不能继续这段对话时不给 */
+  readonly onQuote?: (text: string) => void;
   /** 跟着最新的（停在底部附近）：新内容来了滚到底；往上翻了是 false，不拽走（自己发消息时照样回到底部） */
   readonly follow?: boolean;
 }
@@ -47,13 +49,15 @@ export function MessageList({
   onInspect,
   feedback,
   onAsk,
+  onQuote,
   follow = true,
 }: Props) {
   const endRef = useRef<HTMLDivElement>(null);
   // 消息上的附件同回答里的文件链接、交付卡片：这里打得开（能继续这段对话）时才点得开
-  const openAttachment = sentAttachmentOpener(useFileOpener()?.openAttachment);
+  const open = useFileOpener()?.openAttachment;
+  const openAttachment = useMemo(() => sentAttachmentOpener(open), [open]);
+  const timeline = useTimeline(state);
   const busy = selectRunState(state) !== 'idle';
-  const timeline = selectTimeline(state);
   const lastRunId = state.runOrder[state.runOrder.length - 1];
 
   const liveLength = (state.live?.text.length ?? 0) + (state.live?.reasoning.length ?? 0);
@@ -67,58 +71,55 @@ export function MessageList({
   }, [state.lastId, sentCount, liveLength, follow]);
 
   return (
-    <div className="kw-chat-column">
-      {timeline.map((entry) => {
+    <QuoteSelection onQuote={onQuote}>
+      {timeline.map(({ entry, turn }) => {
         if (entry.type === 'user') {
-          const sending = entry.message.status === 'sending';
+          const { message } = entry;
           return (
-            <div key={`u-${entry.message.localId}`} className="kw-user-row">
-              <AttachmentChips
-                items={entry.message.attachments ?? []}
-                openerOf={openAttachment}
-                label="这条消息带的附件"
-              />
-              <MentionChips items={entry.message.mentions ?? []} label="这条消息 @ 点名的内容" />
-              {entry.message.text ? (
-                <div
-                  className={`kw-user-bubble${sending ? ' is-pending' : ''}`}
-                  aria-label={sending ? '正在发送' : undefined}
-                >
-                  {entry.message.text}
-                </div>
-              ) : null}
-            </div>
+            <UserRow key={`u-${message.localId}`} turn={turn} message={message} openerOf={openAttachment} />
+          );
+        }
+        if (entry.type === 'run') {
+          const run = state.runs[entry.runId];
+          if (!run) return null;
+          const last = entry.runId === lastRunId;
+          return (
+            <RunRow
+              key={`r-${entry.runId}`}
+              turn={turn}
+              run={run}
+              questions={state.questions}
+              sources={state.citations}
+              busy={busy}
+              live={state.live?.runId === entry.runId ? state.live : undefined}
+              onRegenerate={last ? onRegenerate : undefined}
+              onDropConditions={last && !busy ? onDropConditions : undefined}
+              onInspect={onInspect}
+              onAsk={onAsk}
+              rating={feedback?.byRun[entry.runId]?.rating ?? null}
+              submitFeedback={feedback?.submit}
+              retractFeedback={feedback?.retract}
+            />
           );
         }
         if (entry.type === 'command') {
-          return <CommandNotice key={`c-${entry.command.id}`} command={entry.command} />;
+          return (
+            <div key={`c-${entry.command.id}`} data-chat-turn={turn}>
+              <CommandNotice command={entry.command} />
+            </div>
+          );
         }
         if (entry.type === 'compaction') {
-          return <CompactionNotice key={`k-${entry.compaction.id}`} compaction={entry.compaction} />;
+          return (
+            <div key={`k-${entry.compaction.id}`} data-chat-turn={turn}>
+              <CompactionNotice compaction={entry.compaction} />
+            </div>
+          );
         }
-        if (entry.type === 'trigger') {
-          return <TriggerNotice key={`t-${entry.trigger.id}`} trigger={entry.trigger} />;
-        }
-        const run = state.runs[entry.runId];
-        if (!run) return null;
         return (
-          <AssistantTurn
-            key={`r-${entry.runId}`}
-            run={run}
-            questions={selectRunQuestions(state, entry.runId)}
-            sources={state.citations}
-            onRegenerate={entry.runId === lastRunId ? onRegenerate : undefined}
-            onDropConditions={entry.runId === lastRunId && !busy ? onDropConditions : undefined}
-            onInspect={onInspect ? () => onInspect(entry.runId) : undefined}
-            busy={busy}
-            onAsk={onAsk}
-            liveText={state.live?.runId === entry.runId ? state.live.text : undefined}
-            liveTools={state.live?.runId === entry.runId ? state.live.tools : undefined}
-            liveReasoning={state.live?.runId === entry.runId ? state.live.reasoning : undefined}
-            feedback={feedback?.byRun[entry.runId]?.rating ?? null}
-            onFeedback={feedback ? (input) => feedback.submit(entry.runId, input) : undefined}
-            onRetract={feedback ? () => feedback.retract(entry.runId) : undefined}
-          />
+          <div key={`t-${entry.trigger.id}`} data-chat-turn={turn}>
+            <TriggerNotice trigger={entry.trigger} />
+          </div>
         );
       })}
       {selectAwaitingReply(state) ? (
@@ -137,6 +138,6 @@ export function MessageList({
           <QuestionInStream key={question.id} question={question} />
         ))}
       <div ref={endRef} />
-    </div>
+    </QuoteSelection>
   );
 }

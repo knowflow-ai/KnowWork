@@ -1,5 +1,5 @@
 /**
- * 右侧工作区的快捷键，照官方（@deepseek-ai/dsh-client-ui-sidebar-right 0.2.3-alpha.4 src/client/shortcuts.ts）网页端默认键位与
+ * 右侧工作区的快捷键，照官方（@deepseek-ai/dsh-client-ui-sidebar-right 0.4.0-rc.1 src/client/shortcuts.ts）网页端默认键位与
  * 判断：右侧栏 ⌘⇧B、分栏 ⌘\、全屏 ⌘⌥↵、关闭标签 ⌘⌥W（都作用在焦点所在的那一格；浮窗不能分栏、不能全屏），
  * 加我们的「文件」⌘⌥P（官方网页端也是，桌面端 ⌘P 和网页的打印冲突时浏览器优先）。Windows、Linux 上 ⌘ 换成 Ctrl。
  */

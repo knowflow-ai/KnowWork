@@ -13,6 +13,9 @@ import { useBrand } from './queries';
 export function BrandMark({ size = 24, className }: { readonly size?: number; readonly className?: string }) {
   const brand = useBrand();
   const isDefault = brand.logoUrl === null && brand.name === DEFAULT_BRAND.name;
+  // 占着位置，取到再显示：不先闪一下默认品牌
+  if (!brand.name)
+    return <span className={cx('kw-brand', className)} style={{ height: size }} aria-hidden="true" />;
   if (isDefault) {
     return (
       <span

@@ -19,7 +19,7 @@ import { turnFiles } from './turnFiles';
 import { ProcessSummary } from './ProcessSummary';
 import { QuestionInStream } from '../interaction/QuestionInStream';
 import { ResultCards } from './ResultCards';
-import { usePluginSurfaceContext } from '../../plugin-ui/surface';
+import { useConversationPluginsContext } from '../../plugins/conversationPlugins';
 import { SearchConditions } from './SearchConditions';
 import { answerNotices } from '../events/notices';
 import { splitAtQuestions } from '../events/segments';
@@ -76,7 +76,8 @@ export function AssistantTurn({
   onFeedback,
   onRetract,
 }: Props) {
-  const pluginSurface = usePluginSurfaceContext();
+  const pluginsHere = useConversationPluginsContext();
+  const openable = pluginsHere?.plugins.filter((plugin) => pluginsHere.opener(plugin.id) !== undefined);
   // 和正式消息的拼法一致（onMessage 用空行分隔），正式消息到了整段替换时位置不跳
   const shown = liveText ? (run.answer ? `${run.answer}\n\n${liveText}` : liveText) : run.answer;
   const ended = run.endedAt !== undefined;
@@ -156,7 +157,7 @@ export function AssistantTurn({
         />
       ) : null}
       <DeliverableCards files={run.deliverables ?? []} />
-      <AnswerNotices notices={answerNotices(run.steps, pluginSurface?.plugins)} />
+      <AnswerNotices notices={answerNotices(run.steps, openable)} />
       {notice ? <div className="kw-end-notice">{notice}</div> : null}
       {ended ? (
         <AnswerActions

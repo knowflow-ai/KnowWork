@@ -8,7 +8,9 @@
 - skill.scope = platform 的是企业技能，存在平台配置所在的空间（默认空间）名下，audience 记发给哪些空间
   （空间 id 列表，"*" 是全部空间）；
 - skill_workspace_setting：空间管理员对到达本空间的上层技能（企业技能 platform:<id>、内置技能 bundled:<名字>）的设置，
-  只存和默认（启用、全体成员可用）不同的：停用（off）、收窄给谁用（narrowed，选中的对象存成本空间对这个技能的授权）；
+  只存和默认（已上架、默认安装、全体成员可用、不分类）不同的：下架（off）、不默认安装（optional）、市场里的分类（category）、
+  收窄给谁用（narrowed，选中的对象存成本空间对这个技能的授权）；
+- skill_switch：各人装了、卸了什么（installs.py），只记和默认不一样的选择；
 - skill_submission：个人技能提交到空间的记录。存下提交那一刻的包摘要与清单，作者之后再改、再删都不影响这次提交；
   同一个个人技能同时只有一份待审（部分唯一索引）。通过后空间里那份技能的 origin_skill_id 指回这个个人技能，
   下一次提交就知道是哪个空间技能的新版本。
@@ -29,6 +31,7 @@ from sqlalchemy import (
     false,
     func,
     text,
+    true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
@@ -65,6 +68,9 @@ class Skill(Base):
     published_manifest: Mapped[dict | None] = mapped_column(JSONB)
     # 空间技能从哪个个人技能审核通过复制来的；作者删掉个人技能后保留原值，只用来认「同一个技能的下一次提交」
     origin_skill_id: Mapped[str | None] = mapped_column(ID)
+    # 空间技能：上架后替成员装好（默认安装），否则只放进市场由成员自己装；个人、企业技能不看它（企业技能按空间设，见下面的设置表）
+    default_install: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
+    category: Mapped[str] = mapped_column(String(20), default="", server_default="")  # 市场里按它筛，没填为空
     # 企业技能发给哪些空间：空间 id 列表，["*"] 是全部空间（以后新建的也有）；其他范围为空
     audience: Mapped[list | None] = mapped_column(JSONB)
     # 技能声明的环境变量的值：{名字: 值} 加密成一段（AES-256-GCM，附加数据绑定空间与技能 id）；只写不读，
@@ -163,6 +169,8 @@ class SkillWorkspaceSetting(Base):
     workspace_id: Mapped[str] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True)
     skill_key: Mapped[str] = mapped_column(String(80), primary_key=True)  # platform:<技能 id> | bundled:<名字>
     off: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    optional: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())  # 不默认安装，由成员自己装
+    category: Mapped[str] = mapped_column(String(20), default="", server_default="")
     # 收窄了「给谁用」：只认本空间对这个技能的授权。单独记这个标记，而不是「有授权就算收窄」：收窄到的部门被删时
     # 授权跟着删，按「没授权 = 全体」会悄悄放大成全体成员；有标记时只会越收越小
     narrowed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
@@ -170,8 +178,19 @@ class SkillWorkspaceSetting(Base):
     updated_at: Mapped[datetime] = _now_column()
 
 
+class SkillSwitch(Base):
+    __tablename__ = "skill_switch"
+
+    workspace_id: Mapped[str] = mapped_column(ForeignKey("workspace.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ID, primary_key=True)
+    skill_key: Mapped[str] = mapped_column(String(80), primary_key=True)  # workspace:<技能 id> | platform:<id> | bundled:<名字>
+    installed: Mapped[bool] = mapped_column(Boolean)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),
+                                                 onupdate=func.now())
+
+
 SKILL_TABLES = tuple(model.__table__ for model in (Skill, SkillRelease, SkillRun, SkillStepRun, SkillSubmission,
-                                                   SkillWorkspaceSetting))
+                                                   SkillWorkspaceSetting, SkillSwitch))
 # 受行级安全保护的表（主线整合进迁移时一并开启）
 SKILL_RLS_TABLES = ("skill", "skill_release", "skill_run", "skill_step_run", "skill_submission",
-                    "skill_workspace_setting")
+                    "skill_workspace_setting", "skill_switch")

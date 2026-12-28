@@ -80,11 +80,13 @@ async def test_the_background_model_is_given_only_when_picked(catalog):
     assert await catalog.background_model() is None, "没选：跟对话默认一样，不换"
     await catalog.set_model_defaults("root", ModelDefaultsUpdate(background=small.id))
     assert await catalog.background_model() == "small"
+    assert [m.alias for m in await catalog.chat_models() if m.background] == ["small"], "随清单标给宿主，起标题用它"
     assert (await catalog.resolve("ws1", "default")).alias == "small", "对话默认还是自动规则（这里正好是它）"
     await catalog.update_model("root", small.id, ModelUpdate(alias="tiny"))
     assert await catalog.background_model() == "tiny", "按模型记，改了别名照样认"
     await catalog.set_model_defaults("root", ModelDefaultsUpdate(background=None))
     assert await catalog.background_model() is None
+    assert not any(m.background for m in await catalog.chat_models())
 
 
 async def test_only_system_admins_pick_and_only_chat_models_can_be_picked(catalog):

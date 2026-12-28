@@ -25,7 +25,7 @@ class Skills:
     def __init__(self, entries=(), error=None):
         self.entries, self.error, self.calls = entries, error, 0
 
-    async def for_session(self, workspace_id, user_id):
+    async def for_session(self, workspace_id, user_id, *, named=()):
         self.calls += 1
         if self.error:
             raise self.error
@@ -142,7 +142,7 @@ async def test_plugin_hooks_are_asked_with_the_keys_in_effect():
 
     asked = []
 
-    async def plugins_of(workspace_id, user_id):
+    async def plugins_of(workspace_id, user_id, device):
         return ("goal", "web-search")
 
     async def plugin_facts_of(workspace_id, user_id, keys, device):

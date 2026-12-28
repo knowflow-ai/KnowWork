@@ -1,4 +1,4 @@
-"""飞书扫码建应用：照官方飞书连接器的扫码注册（@deepseek-ai/dsh-im-connector-lark 0.2.3-alpha.4 的 src/registration.ts），
+"""飞书扫码建应用：照官方飞书连接器的扫码注册（@deepseek-ai/dsh-im-connector-lark 0.4.0-rc.1 的 src/registration.ts），
 用飞书官方 Python SDK 里同一个设备注册流程（lark_oapi.scene.registration）。申请的权限、事件换成我们渠道要的
 （readiness.py）；建出的应用类型是飞书定的「个人智能体」，可用范围默认只有扫码人，管理员要去开发者后台改（12-08 用测试
 企业实测：能改成全员、能拉进群；readiness.py 发现只有一个人能用时提示）。
@@ -88,7 +88,7 @@ class FeishuRegistrations:
     async def _run(self, item: Registration, shown: Callable[[dict], None], name: str,
                    page: asyncio.Future) -> None:
         try:
-            result = await self._register(shown, source=SOURCE, app_preset={"name": name[:64] or "KnowWork"},
+            result = await self._register(shown, source=SOURCE, app_preset={"name": name[:64] or "智能助手"},
                                           addons=ADDONS, create_only=True)
             item.app_id, item._secret = str(result["client_id"]), str(result["client_secret"])
             item.status = "created"

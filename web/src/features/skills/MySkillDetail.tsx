@@ -1,5 +1,5 @@
-/** 我的技能详情抽屉：状态、提交到空间的进度、说明与工具、以前的版本。 */
-import type { Skill, SkillRelease } from '../../api/skills';
+/** 我的技能详情抽屉：状态、提交到空间的进度、说明与工具、SKILL.md 正文与文件、以前的版本。 */
+import { skillTitle, type Skill, type SkillRelease } from '../../api/skills';
 import { readableError } from '../../api/http';
 import { formatDateTime } from '../../utils/format';
 import { DescriptionList } from '../../ui/DescriptionList';
@@ -10,6 +10,7 @@ import { useState } from 'react';
 import { EnvDialog } from '../admin/skills/EnvDialog';
 import { KindPreview } from '../admin/skills/KindPreview';
 import { Manifest } from '../admin/skills/SkillDetail';
+import { SkillPackage } from '../admin/skills/SkillPackage';
 import { mySkillState, submissionState, type StateText } from './model';
 import { useMySkillActions, useMySkillDetail } from './queries';
 
@@ -53,6 +54,7 @@ function Overview({
           onClose={() => setEditingEnv(false)}
         />
       ) : null}
+      {manifest ? <SkillPackage skill={skill} scope="personal" manifest={manifest} /> : null}
       <section className="kw-detail-section">
         <h3>以前的版本</h3>
         <Table
@@ -78,18 +80,11 @@ function Overview({
 }
 
 /** listed：列表里的那一行。生效状态与提交进度只在列表接口里有，详情接口给清单与以前的版本。 */
-export function MySkillDetail({
-  listed,
-  onClose,
-}: {
-  readonly listed?: Skill;
-  readonly onClose: () => void;
-}) {
-  const detail = useMySkillDetail(listed?.id);
-  if (listed === undefined) return null;
+export function MySkillDetail({ listed, onClose }: { readonly listed: Skill; readonly onClose: () => void }) {
+  const detail = useMySkillDetail(listed.id);
   const data = detail.data;
   return (
-    <Sheet title={listed.name} width={720} onClose={onClose}>
+    <Sheet title={skillTitle(listed)} width={720} onClose={onClose}>
       {detail.isPending ? <Skeleton rows={6} /> : null}
       {detail.isError ? (
         <p className="kw-secondary-text" role="alert">

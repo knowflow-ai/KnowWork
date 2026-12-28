@@ -104,13 +104,13 @@ test('路由：第一次先照官方建分派会话的记录，再按记录里�
   assert.equal(await env.run(BOT_SOURCE), 'next')
   assert.deepEqual(env.calls.ensured, [{
     key: 'im:dispatcher:im-connector:bot-1', owner: 'dispatcher',
-    composition: { agentPreset: 'kw-unregistered', cwd: '/tmp/im', provider: 'p', model: 'm' }, bindings: [], output: 'none',
+    composition: { agentPreset: 'kw-unregistered', cwd: '/tmp/im', provider: 'p', model: 'm' }, output: 'none',
   }])
   assert.deepEqual(env.calls.activated, [{ kind: 'im', sessionId: 'im-new', owner: OWNER }])
   assert.equal(env.calls.next, 1)
 })
 
-test('路由：记录已经在就只读不写（官方 ensure 会整条替换，清掉已绑的聊天）', async () => {
+test('路由：记录已经在就只读不写（官方 ensure 会整条替换，清掉默认聊天）', async () => {
   const env = routeEnv({ record: { sessionId: 'im-old' } })
   await env.run(BOT_SOURCE)
   assert.deepEqual(env.calls.ensured, [])

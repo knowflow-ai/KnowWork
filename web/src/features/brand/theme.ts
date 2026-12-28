@@ -1,5 +1,5 @@
 /**
- * 主题色：系统设置里给全公司选的（品牌的 theme），设在根元素的 data-kw-theme 上，styles/theme.css 按它换颜色；
+ * 主题色：「品牌定制」里给全公司选的（品牌的 theme），设在根元素的 data-kw-theme 上，styles/theme.css 按它换颜色；
  * 默认黑白时不设。上次用的记在本浏览器里，页面一打开先套上，免得取到品牌之前先闪一下黑白。
  */
 import { themeColorOf, type ThemeColor } from '../../api/system';

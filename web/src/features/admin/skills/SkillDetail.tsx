@@ -1,5 +1,5 @@
 /**
- * 技能详情抽屉。「概览」：说明、版本、可调用的工具、需要的环境变量、发布记录；
+ * 技能详情抽屉。「概览」：说明、版本、可调用的工具、需要的环境变量、SKILL.md 正文与文件、发布记录；
  * 「最近运行」：按版本汇总与每一次运行，只给空间管理员看（与运行记录同一口径）。
  */
 import { Badge } from '@openai/apps-sdk-ui/components/Badge';
@@ -26,8 +26,9 @@ import { KindPreview } from './KindPreview';
 import { UsersDialog } from '../grants/UsersSelect';
 import { useGrantsList, usersOf, usersText, useUsersAction } from '../grants/users';
 import { useSkillActions, useSkillDetail } from './queries';
+import { SkillPackage } from './SkillPackage';
 import { SkillRuns } from './SkillRuns';
-import { SKILL_STATE, skillState } from './skillsModel';
+import { modeText } from './skillsModel';
 
 function Tools({ names, none }: { readonly names: readonly string[]; readonly none: string }) {
   if (names.length === 0) return <span className="kw-secondary-text">{none}</span>;
@@ -124,7 +125,7 @@ function Overview({
       <DescriptionList
         className="kw-detail-summary"
         items={[
-          { label: '状态', value: SKILL_STATE[skillState(skill)].text },
+          { label: '状态', value: modeText(skill) },
           { label: '当前发布版本', value: skill.publishedVersion ?? '还没发布' },
           { label: '草稿版本', value: skill.draft?.version || '未写版本号' },
           { label: '有未发布的修改', value: skill.hasUnpublishedChanges ? '是' : '否' },
@@ -165,6 +166,7 @@ function Overview({
           onClose={() => setEditingEnv(false)}
         />
       ) : null}
+      {manifest ? <SkillPackage skill={skill} scope="workspace" manifest={manifest} /> : null}
       <section className="kw-detail-section">
         <h3>发布记录</h3>
         <Table

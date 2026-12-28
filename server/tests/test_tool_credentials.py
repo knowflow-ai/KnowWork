@@ -216,7 +216,7 @@ async def test_renewal_drops_and_cancels_sessions_of_removed_members():
 
 async def test_cancel_failure_after_revocation_is_contained():
     class CancelFails(FakeKernel):
-        async def cancel(self, session_id):
+        async def cancel(self, session_id, *, keep_queue=False):
             raise KernelError("internal", "boom", 500)
 
     credentials = ToolCredentials(CancelFails(), require_membership(fixed_token, lambda c: False), interval=3600)

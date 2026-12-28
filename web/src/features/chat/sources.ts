@@ -18,13 +18,12 @@ import {
   type QuestionAnswer,
   type ScopeClaim,
   type TurnRequest,
+  type WorkOutput,
 } from '../../api/conversations';
 import { Globe } from '@openai/apps-sdk-ui/components/Icon';
 import type { InputLimits } from './components/Composer';
 import type { SentAttachment } from '../../api/attachments';
 import type { Mention } from '../../api/mentions';
-import type { PluginToolCall } from '../../api/pluginUis';
-import type { CallToolResult } from '../plugin-ui/bridge';
 import { slotItems } from '../../slots/registry';
 import { listNewChatCommands } from '../../api/plugins';
 import { SERVER_ACTIONS } from './serverActions';
@@ -182,11 +181,23 @@ export interface FileReference {
   readonly insert: string;
 }
 
-/** 排队栏的操作（排在下一轮的消息）：编辑原话、删除、插话发送，规则照官方（宿主 queue.mjs） */
+/** 排队栏的操作（排在下一轮的消息）：编辑原话、删除、插话发送，停止以后接着发，规则照官方（宿主 queue.mjs） */
 export interface QueueActions {
   readonly edit: (conversationId: string, itemId: string, text: string) => Promise<void>;
   readonly remove: (conversationId: string, itemId: string) => Promise<void>;
   readonly steer: (conversationId: string, itemId: string) => Promise<void>;
+  /** 停止时排着的消息留着不发：从第一条开始接着发 */
+  readonly resume: (conversationId: string) => Promise<void>;
+}
+
+/** 正在进行的工作（子智能体、后台任务）：核对哪些还在跑、停一件、看后台任务的输出（宿主 work.mjs，官方服务） */
+export interface WorkActions {
+  /** 此刻还在跑的编号 */
+  readonly running: (conversationId: string) => Promise<readonly string[]>;
+  readonly stop: (conversationId: string, workId: string) => Promise<void>;
+  readonly output: (conversationId: string, workId: string) => Promise<WorkOutput>;
+  /** 后台任务在跑、还没有输出时写什么（云端的命令跑完才交回输出） */
+  readonly noOutputYet: string;
 }
 
 /** 限时提问的倒计时：剩余时长（题号 → 毫秒，只有前台还在等的限时题）、续约认领、报到时 */
@@ -237,6 +248,8 @@ export interface ConversationActions {
    * 不给就不显示排队栏（排着的照旧在这一轮结束后发出去）。
    */
   readonly queue?: QueueActions;
+  /** 输入框上方「正在进行的工作」：不给就只在这一轮进行中照事件显示，不能停 */
+  readonly work?: WorkActions;
   /** 这段对话能用的 / 命令（执行的一方的官方命令服务列的）；不给就没有命令，/ 菜单里只有技能 */
   readonly commands?: (conversationId: string) => Promise<readonly ConversationCommand[]>;
   /** 执行一行 / 命令（不发给模型）；结果当场返回，也随事件回来画成命令气泡 */
@@ -246,12 +259,6 @@ export interface ConversationActions {
    * 不给就不知道，目标面板不显示「待继续」
    */
   readonly goalArmed?: (conversationId: string) => Promise<boolean>;
-  /**
-   * 插件界面调插件的操作（features/plugin-ui，协议照 MCP Apps 的 tools/call）：云端对话交业务服务（它按插件清单核对后送到
-   * 共享宿主上的这段对话），本机对话交桌面端（主进程核对后送本机宿主）。一个接口两份实现，同发消息、审批（方案 §5.5）。
-   * 不给就是这里不能用插件界面
-   */
-  readonly pluginTool?: (conversationId: string, call: PluginToolCall) => Promise<CallToolResult>;
   /**
    * 执行插件的一方此刻装着哪些插件（包名）：新装的插件要过一会儿才换上的来源给（本机对话：创造模式刚装好一个，桌面端同步下来、
    * 本机宿主运行中换上，几秒钟）。业务服务已经列出来、这里还没换上的先不让打开，回答下方写「正在装上」。云端对话的会话下一句

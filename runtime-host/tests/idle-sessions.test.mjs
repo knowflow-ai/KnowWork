@@ -49,6 +49,7 @@ test('能不能释放：空闲、没有待决审批与提问、没有订阅者�
   assert.equal(releasable(agent, state, jobs([{ status: 'completed' }, { status: 'killed' }])), true)
   assert.equal(releasable(agent, undefined, undefined), true)
   assert.equal(releasable({ ...agent, status: 'running' }, state, undefined), false)
+  assert.equal(releasable({ ...agent, inbox: { hasPending: true } }, state, undefined), false, '停止以后留着的排队消息')
   assert.equal(releasable(agent, { ...state, approvals: new Map([['a', {}]]) }, undefined), false)
   assert.equal(releasable(agent, { ...state, questions: new Map([['q', {}]]) }, undefined), false)
   assert.equal(releasable(agent, { ...state, subscribers: new Set([{}]) }, undefined), false)

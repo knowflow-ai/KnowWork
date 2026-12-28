@@ -9,7 +9,7 @@ import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { join } from 'node:path'
-import { startHost } from './support/harness.mjs'
+import { collectEvents, isTurnEnd, startHost } from './support/harness.mjs'
 import { startToolsStub } from './support/tools-stub.mjs'
 import { startSandboxStub } from './support/sandbox-stub.mjs'
 
@@ -20,12 +20,22 @@ const HOST_RG = createRequire(import.meta.url)('@vscode/ripgrep').rgPath
 async function startFilesHost() {
   const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [] } })
   const sandbox = await startSandboxStub({ sessionsByToken: { [TOKEN]: 'wf-1' } })
-  const host = await startHost({ sequence: ['success'] }, {
+  const start = home => startHost({ sequence: ['success'] }, {
     KNOWWORK_TOOLS_BASE_URL: tools.baseUrl,
     KNOWWORK_SANDBOX_BASE_URL: sandbox.baseUrl,
     KNOWWORK_SANDBOX_RIPGREP: HOST_RG,
-  })
-  return { host, sandbox, stop: async () => { await host.stop(); await tools.close(); await sandbox.close() } }
+  }, home === undefined ? {} : { home })
+  const env = {
+    host: await start(),
+    sandbox,
+    /** 宿主重启：数据留着，会话都没打开 */
+    async restart() {
+      await env.host.stop({ keepHome: true })
+      env.host = await start(env.host.home)
+    },
+    stop: async () => { await env.host.stop(); await tools.close(); await sandbox.close() },
+  }
+  return env
 }
 
 function seed(workspace) {
@@ -53,6 +63,32 @@ test('按会话列目录：根、子目录，条目带类型；路径落不到�
     const notFolder = await env.host.call('GET', '/v1/sessions/wf-1/files?path=report.md')
     assert.equal(notFolder.status, 400)
     assert.equal(notFolder.body.error.code, 'workspace-file/not-directory')
+  } finally {
+    await env.stop()
+  }
+})
+
+test('会话没打开时（宿主重启过、空闲释放了）：列目录、看版本、搜索都报会话不在，恢复打开以后照常', async () => {
+  const env = await startFilesHost()
+  try {
+    const open = { sessionId: 'wf-1', tools: { token: TOKEN } }
+    assert.equal((await env.host.call('POST', '/v1/sessions', open)).status, 201)
+    await env.host.call('POST', '/v1/sessions/wf-1/messages', { text: '你好' })
+    await collectEvents(env.host, 'wf-1', isTurnEnd)
+    await env.restart()
+    seed(env.sandbox.workspaceOf('wf-1'))
+    for (const answer of [
+      await env.host.call('GET', '/v1/sessions/wf-1/files?path=output'),
+      await env.host.call('GET', '/v1/sessions/wf-1/files/stat?path=report.md'),
+      await env.host.call('POST', '/v1/sessions/wf-1/files/search', { query: 'report' }),
+    ]) {
+      assert.equal(answer.status, 404, JSON.stringify(answer.body))
+      assert.equal(answer.body.error.code, 'session_not_found')
+    }
+    const resumed = await env.host.call('POST', '/v1/sessions', { ...open, resume: true, policy: {} })
+    assert.equal(resumed.status, 201, JSON.stringify(resumed.body))
+    const listed = await env.host.call('GET', '/v1/sessions/wf-1/files?path=output')
+    assert.deepEqual(listed.body.entries.map(entry => entry.name).sort(), ['charts', 'summary.docx'])
   } finally {
     await env.stop()
   }

@@ -63,6 +63,8 @@ export interface ComposerRequest {
   readonly text: string;
   readonly send: boolean;
   readonly caret?: boolean;
+  /** 为真时 text 是选中的回答，加成输入框里的一条引用（QuoteSelection） */
+  readonly quote?: boolean;
 }
 
 interface ComposerInbox {
@@ -70,6 +72,8 @@ interface ComposerInbox {
   readonly offer: (conversationId: string, text: string, send: boolean) => void;
   /** 插在这段对话输入框的光标处（不发） */
   readonly insert: (conversationId: string, text: string) => void;
+  /** 引用回答里的一段：输入框上多一条引用，随下一条消息发出去 */
+  readonly quote: (conversationId: string, text: string) => void;
   /** 认领了就清掉（同一句不认领两次） */
   readonly take: (id: number) => void;
 }
@@ -81,5 +85,7 @@ export const useComposerInbox = create<ComposerInbox>((set) => ({
   offer: (conversationId, text, send) => set({ request: { id: nextId++, conversationId, text, send } }),
   insert: (conversationId, text) =>
     set({ request: { id: nextId++, conversationId, text, send: false, caret: true } }),
+  quote: (conversationId, text) =>
+    set({ request: { id: nextId++, conversationId, text, send: false, quote: true } }),
   take: (id) => set((state) => (state.request?.id === id ? { request: null } : state)),
 }));

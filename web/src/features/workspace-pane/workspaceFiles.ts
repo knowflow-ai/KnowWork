@@ -1,7 +1,7 @@
 /**
  * 文件页的数据：按对话登记这段对话的文件来源（sources.ts 的 ConversationFiles，对话页登记），把官方文件页业务面
- * （@deepseek-ai/dsh-client-ui-sidebar-files 0.2.3-alpha.4 的 filesFace）要的三样换成来源的调用：
- * - 列一层（官方 createList 调远程 workspaceFiles.list）：官方按绝对路径列，我们换成相对工作文件夹交给来源；
+ * （@deepseek-ai/dsh-client-ui-sidebar-files 0.4.0-rc.1 的 filesFace）要的三样换成来源的调用：
+ * - 列一层（官方 createList 调远程 workspaceFiles.list）：官方按位置（绝对路径，另可带执行主机，我们只有一个、不带）列，我们换成相对工作文件夹交给来源；
  * - 搜索（官方 createSearch 调 workspaceFiles.search）：结果本来就是相对路径，原样交回；
  * - 跟着变化（官方 createWatch 跟 workspaceFiles.changes）：先报一次就绪（官方据此列第一次），之后来源说变了就报一次变化；
  *   来源跟不了时照官方的「不支持」错误码，官方只列一次、不报错。
@@ -156,7 +156,7 @@ function locate(sessionId: SessionId, path: string) {
   return { files: { ...files, list: files.list }, relative };
 }
 
-export const listDirectory: ListWorkspaceDirectory = async (sessionId, path) => {
+export const listDirectory: ListWorkspaceDirectory = async (sessionId, { path }) => {
   try {
     const { files, relative } = locate(sessionId, path);
     const listing = await files.list(sessionId, relative);
@@ -167,7 +167,8 @@ export const listDirectory: ListWorkspaceDirectory = async (sessionId, path) => 
   }
 };
 
-export const searchFiles: SearchWorkspace = async (sessionId, request) => {
+// 官方多给一个从哪个目录搜起，它只会是工作文件夹本身，来源本来就从那里搜
+export const searchFiles: SearchWorkspace = async (sessionId, _location, request) => {
   const search = sources.get(sessionId)?.search;
   if (search === undefined) return failure(new Error('这里不能搜索文件'));
   try {
@@ -185,7 +186,7 @@ function nextChange(state: { pending: number; wake?: () => void }, signal: Abort
   });
 }
 
-export const watchDirectory: WatchWorkspaceDirectory = async function* (sessionId, path, signal) {
+export const watchDirectory: WatchWorkspaceDirectory = async function* (sessionId, { path }, signal) {
   const { files, relative } = locate(sessionId, path);
   if (files.watch === undefined) {
     throw new RemoteError('workspace-file/watch-unsupported' as never, '这里不跟着文件变化', {} as never);

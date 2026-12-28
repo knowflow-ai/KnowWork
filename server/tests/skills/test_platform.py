@@ -21,6 +21,7 @@ class Bundled:
     name: str
     description: str
     user_invocable: bool = True
+    content: str = ""
 
 
 @pytest.fixture

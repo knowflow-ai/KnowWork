@@ -77,7 +77,7 @@ async def test_menu_narrows_to_the_scope_of_the_conversation():
         return [{"id": "builtin.kb1", "name": "财务制度"}, {"id": "builtin.kb2", "name": "员工手册"},
                 {"id": "other.kb9", "name": "别的来源"}]
 
-    async def skills(workspace_id, user_id):
+    async def skills(workspace_id, user_id, named=()):
         return [{"name": "经营周报"}, {"name": "写诗"}]
 
     async def services(workspace_id, user_id):

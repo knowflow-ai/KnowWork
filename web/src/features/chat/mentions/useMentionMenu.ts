@@ -147,8 +147,7 @@ export interface MentionMenu {
 
 export function useMentionMenu(
   trigger: Trigger | null,
-  /** 选中一项：open 是有界面的插件要同时打开的界面 */
-  onPick: (mention: Mention, open?: Candidate['open']) => void,
+  onPick: (mention: Mention) => void,
   onDismiss: () => void,
   /** 智能体模式：快速问答用不了技能和 MCP 工具，菜单里不列 */
   agent = true,
@@ -257,7 +256,7 @@ export function useMentionMenu(
         : null;
 
   const choose = (row: Row) => {
-    if (row.kind === 'item') onPick(row.candidate.mention, row.candidate.open);
+    if (row.kind === 'item') onPick(row.candidate.mention);
     else if (row.kind === 'file') files?.insert(row.file);
     else setGroup(row.group);
   };

@@ -1,7 +1,7 @@
 """上传的插件的接口。
 
 空间所有者和管理员（空间插件与管控）：
-- GET    /api/workspaces/{ws}/plugins/uploads          空间插件、成员安装的个人插件、管控开关
+- GET    /api/workspaces/{ws}/plugins/uploads          空间插件、成员自己装的个人插件、管控开关
 - POST   /api/workspaces/{ws}/plugins/uploads          上传一个空间插件（请求体是 .tgz 或 .zip）
 - POST   /api/workspaces/{ws}/plugins/uploads/npm      从 npm 添加一个空间插件（填包名和版本）
 - PUT    /api/workspaces/{ws}/plugins/uploads/{id}     改档、适用于、给谁用
@@ -33,8 +33,8 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Request, Res
 from pydantic import BaseModel, ConfigDict, Field
 
 from ..auth.principal import Principal
+from .api import PinBody
 from .archive import MAX_ARCHIVE_BYTES
-from .models import TARGET_DEVICE
 from .service import Forbidden, Invalid
 from .uploads import MAX_REJECT_REASON, SCOPE_PERSONAL, SCOPE_WORKSPACE, NotFound, PluginSettings, UploadService
 
@@ -58,7 +58,9 @@ class UpdateBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mode: Literal["off", "on", "optional"] | None = None
+    pinned: bool | None = None  # 给所有人固定到侧栏；固定了就是默认安装
     targets: list[Target] | None = Field(default=None, max_length=2)
+    category: str | None = Field(default=None, max_length=80)  # 市场里的分类，空串是不分类；字数由服务层判
     # 给谁用（带档位）：role:editor 是全体成员；否则是部门、用户组、个人这些授权对象。整体替换
     grants: list[GrantItem] | None = Field(default=None, max_length=200)
 
@@ -71,11 +73,17 @@ class NpmBody(BaseModel):
     targets: list[Target] | None = Field(default=None, max_length=2)
 
 
+class MyNpmBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(max_length=128)
+    version: str = Field(max_length=64)
+
+
 class SettingsBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     allow_personal: bool
-    allow_personal_device: bool
     blocked: list[Annotated[str, Field(max_length=128)]] = Field(default_factory=list, max_length=200)
 
 
@@ -83,6 +91,12 @@ class SwitchBody(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     enabled: bool
+
+
+class AdoptBody(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    default_install: bool | None = None  # 替成员装好；不给时新转的不默认安装，已有同名的保持原来的
 
 
 class RejectBody(BaseModel):
@@ -132,19 +146,18 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
     @router.get("/uploads")
     async def workspace_uploads(workspace_id: IdPath, who: Who) -> dict:
         """空间上传的插件
-        空间插件（带档、适用于、给谁用）、成员安装的个人插件，和管控开关。cloud_available：开了试装，空间插件能给云端对话用。
-        ui_network：部署开了插件界面联网，界面在清单里声明的地址才生效。"""
+        空间插件（带档、适用于、给谁用）、成员自己装的个人插件，和管控开关。cloud_available：开了试装，空间插件能给云端对话用。"""
         shared, personal = await _call(service.workspace_list(who.user_id, workspace_id), denied)
         return {"plugins": [asdict(item) for item in shared], "member_plugins": [asdict(item) for item in personal],
                 "settings": asdict(await service.settings(workspace_id)), "cloud_available": service.cloud,
-                "ui_network": service.ui_network, "npm_available": service.npm}
+                "npm_available": service.npm}
 
     @router.post("/uploads", status_code=201)
     async def upload_workspace_plugin(workspace_id: IdPath, request: Request, who: Who,
                                       targets: Targets = None) -> dict:
         """上传空间插件
         请求体是 .tgz 或 .zip（DSH 的插件包，依赖打在包里；.zip 收下时换成 .tgz）。只做静态检查，不执行包里的代码；同名再传是升级。
-        传完默认是关闭，定了档才生效。
+        传完默认未上架，定了状态成员才看得到。
         不能放进共享宿主的（起进程、写宿主的文件、带别的模块）只适用于本机对话，原因在 cloud_blockers 里。"""
         data = await _read_archive(request)
         return asdict(await _call(service.install(who.user_id, workspace_id, SCOPE_WORKSPACE, data, _split(targets)),
@@ -160,11 +173,12 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
 
     @router.put("/uploads/{plugin_id}")
     async def update_workspace_plugin(workspace_id: IdPath, plugin_id: PluginId, body: UpdateBody, who: Who) -> dict:
-        """改空间插件的档、适用于、给谁用
-        没给的项不动。给谁用带档位（使用、编辑、管理），整体替换；里面有全体成员（role:editor）就是全空间，否则只给选中的对象。"""
+        """改空间插件的状态、适用于、给谁用、分类、给不给所有人固定到侧栏
+        没给的项不动。给所有人固定的同时设成默认安装；取消默认安装、下架时不再固定。状态：off 未上架、optional 已上架、on 已上架并默认安装。给谁用带档位（使用、编辑、管理），整体替换；里面有全体成员（role:editor）就是全空间，否则只给选中的对象。"""
         grants = None if body.grants is None else {item.subject: item.action for item in body.grants}
         return asdict(await _call(service.update(who.user_id, workspace_id, plugin_id, mode=body.mode,
-                                                 targets=body.targets, grants=grants), denied))
+                                                 targets=body.targets, grants=grants,
+                                                 category=body.category, pinned=body.pinned), denied))
 
     @router.delete("/uploads/{plugin_id}", status_code=204)
     async def delete_workspace_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> Response:
@@ -173,10 +187,13 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
         return Response(status_code=204)
 
     @router.post("/uploads/{plugin_id}/adopt", status_code=201)
-    async def adopt_member_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> dict:
+    async def adopt_member_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who,
+                                  body: AdoptBody | None = None) -> dict:
         """把成员的个人插件转成空间插件
-        用同一份压缩包建一个空间插件，转完默认启用、给全体成员，之后可以再改档和给谁用。空间里已有同名的是升级。"""
-        return asdict(await _call(service.adopt(who.user_id, workspace_id, plugin_id), denied))
+        用同一份压缩包建一个空间插件，转完直接上架、给全体成员，之后可以再改状态和给谁用。空间里已有同名的是升级。
+        带 default_install 就当场定要不要替成员装好，升级时也按它改。"""
+        return asdict(await _call(service.adopt(
+            who.user_id, workspace_id, plugin_id, default_install=body.default_install if body else None), denied))
 
     @router.post("/uploads/{plugin_id}/reject")
     async def reject_member_plugin(workspace_id: IdPath, plugin_id: PluginId, body: RejectBody, who: Who) -> dict:
@@ -193,9 +210,8 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
     @router.put("/settings")
     async def set_plugin_settings(workspace_id: IdPath, body: SettingsBody, who: Who) -> dict:
         """改插件的管控开关
-        允许成员安装个人插件、允许给本机对话装个人插件、禁用清单（按包名，成员装了也不生效）。"""
-        settings = PluginSettings(allow_personal=body.allow_personal,
-                                  allow_personal_device=body.allow_personal_device, blocked=tuple(body.blocked))
+        允许成员安装个人插件、禁用清单（按包名，成员装了也不生效）。"""
+        settings = PluginSettings(allow_personal=body.allow_personal, blocked=tuple(body.blocked))
         return asdict(await _call(service.set_settings(who.user_id, workspace_id, settings), denied))
 
     return router
@@ -217,27 +233,39 @@ def build_my_uploads_router(service: UploadService,
         plugins = await _call(service.mine(who.user_id, workspace_id), denied)
         settings = await service.settings(workspace_id)
         return {"plugins": [asdict(item) for item in plugins], "can_install": settings.allow_personal,
-                "can_install_device": settings.allow_personal and settings.allow_personal_device,
-                "cloud_available": service.cloud, "ui_network": service.ui_network}
+                "cloud_available": service.cloud, "npm_available": service.npm}
 
     @router.post("/uploads", status_code=201)
-    async def upload_my_plugin(workspace_id: IdPath, request: Request, who: Who, targets: Targets = None) -> dict:
+    async def upload_my_plugin(workspace_id: IdPath, request: Request, who: Who) -> dict:
         """上传个人插件
         请求体是 .tgz 或 .zip。只有我自己在桌面端的本机对话里用，装完默认开着；同名再传是升级。空间管理员可以关掉这个入口。"""
         data = await _read_archive(request)
-        return asdict(await _call(service.install(who.user_id, workspace_id, SCOPE_PERSONAL, data, _split(targets)),
-                                  denied))
+        return asdict(await _call(service.install(who.user_id, workspace_id, SCOPE_PERSONAL, data), denied))
+
+    @router.post("/uploads/npm", status_code=202)
+    async def add_my_npm_plugin(workspace_id: IdPath, body: MyNpmBody, who: Who) -> dict:
+        """从 npm 添加个人插件
+        填包名和确切的版本。先核对空间开没开放、禁用清单、和空间插件重不重名，再在后台取包、补齐依赖、检查；取好没有看
+        「我的上传插件」里这一行的状态。自己装过的是升级，取好之前原来那一版照常。"""
+        return asdict(await _call(service.add_from_npm(who.user_id, workspace_id, body.name.strip(), body.version.strip(),
+                                                       scope=SCOPE_PERSONAL), denied))
 
     @router.put("/uploads/{plugin_id}")
     async def switch_my_upload(workspace_id: IdPath, plugin_id: PluginId, body: SwitchBody, who: Who) -> dict:
-        """开或关一个上传的插件
-        管理员设为默认启用的不能关。新开的对话生效。"""
+        """装或卸一个空间插件，开或关一个自己装的
+        管理员设了默认安装的也能卸。下一句话起生效。"""
         return asdict(await _call(service.switch(who.user_id, workspace_id, plugin_id, body.enabled), denied))
+
+    @router.put("/uploads/{plugin_id}/pin")
+    async def pin_my_upload(workspace_id: IdPath, plugin_id: PluginId, body: PinBody, who: Who) -> dict:
+        """把上传的插件固定到我的侧栏，或取消
+        只影响自己；管理员给所有人固定的也能取消。"""
+        return asdict(await _call(service.pin(who.user_id, workspace_id, plugin_id, body.pinned), denied))
 
     @router.get("/uploads/{plugin_id}/detail")
     async def my_plugin_detail(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> dict:
         """我的上传插件的说明文档
-        只能看「我的插件」里有的（给了我的空间插件、我自己装的）。"""
+        只能看插件页里有的（给了我的空间插件、我自己装的）。"""
         return {"detail": await _call(service.detail(who.user_id, workspace_id, plugin_id, as_admin=False), denied)}
 
     @router.post("/uploads/{plugin_id}/submit")
@@ -270,10 +298,10 @@ def build_my_uploads_router(service: UploadService,
     @router.get("/device")
     async def my_device_plugins(workspace_id: IdPath, who: Who) -> dict:
         """我的本机对话要装的插件
-        桌面端登录后取这份清单：上传插件按摘要下载缺的、卸掉不在清单里的；builtin 是在这个空间对我生效的预置插件键，
-        桌面端合并各空间的键，改写本机预设的定义。"""
-        plugins = await _call(service.effective_for(who.user_id, workspace_id, TARGET_DEVICE), denied)
-        builtin = list(await builtin_of(workspace_id, who.user_id)) if builtin_of is not None else []
-        return {"plugins": [asdict(item) for item in plugins], "builtin": builtin}
+        桌面端登录后取这份清单：上传插件按摘要下载缺的、卸掉不在清单里的；off 是我自己关掉的个人插件，
+        留着不加载；builtin 是在这个空间对我生效的预置插件键，桌面端合并各空间的键，改写本机预设的定义。"""
+        plugins, off = await _call(service.device_for(who.user_id, workspace_id), denied)
+        builtin = list(await builtin_of(workspace_id, who.user_id, True)) if builtin_of is not None else []
+        return {"plugins": [asdict(item) for item in plugins], "off": [asdict(item) for item in off], "builtin": builtin}
 
     return router

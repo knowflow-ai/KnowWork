@@ -26,12 +26,6 @@ export function trackCallers(ctx) {
   })
 }
 
-/** 以这段对话（智能体所在的根会话）的调用者跑 fn：界面调操作不带智能体执行时用（plugin-tools.mjs），插件数据照样按人存 */
-export function runAsCallerOf(agent, fn) {
-  const caller = callerOf(agent)
-  return caller === undefined ? fn() : store.run(caller, fn)
-}
-
 /**
  * 以某个属主为调用者跑 fn：业务服务替人管理属主级资源时用（schedule-admin.mjs 的定时任务管理接口），
  * 适配层的归属规则照常生效。没有发起它的对话，sessionId 为空串。

@@ -11,7 +11,8 @@
  * 真正的边界是人：令牌按人签，存的、读的都是令牌归属那个人的。
  *
  * 令牌：共享宿主里一个插件很多人用，按这次调用是谁的：多用户适配层在工具执行里设的调用者（multi-user/caller.mjs，
- * 界面调操作也带着这段会话的智能体执行），用他这段会话的工具令牌，业务服务按令牌里的空间和人存；不在任何对话里的调用
+ * 界面调操作也带着这段会话的智能体执行），用他这段会话的工具令牌，业务服务按令牌里的空间和人存；页面调插件后端没有对话，
+ * 用业务服务替这个人签的短期令牌（plugin-backend.mjs）；两样都没有的调用
  * （插件自己起的定时器之类）没有身份，报错说明。桌面端的本机宿主装着这个人各空间的插件，按插件从哪个空间同步来的换那个
  * 空间的令牌（setPluginDataTokens 交一个按包名取令牌的函数，主进程按受众 plugin-data 与空间换）。
  *
@@ -27,7 +28,7 @@
 import { Service } from '@deepseek-ai/cordis'
 import { currentCaller } from './multi-user/caller.mjs'
 import { getSession } from './state.mjs'
-import { isUiCall } from './ui-calls.mjs'
+import { isUiCall, pageToken } from './ui-calls.mjs'
 import { realPackage } from './upload-aliases.mjs'
 
 export const name = 'knowwork-plugin-data'
@@ -67,8 +68,10 @@ export function callerPackage(ctx) {
 
 export class PluginDataError extends Error {}
 
-/** 共享宿主：这次调用所在会话（根会话）的工具令牌 */
+/** 共享宿主：页面调后端时用业务服务替这个人签的令牌，其余用这次调用所在会话（根会话）的工具令牌 */
 function callerToken() {
+  const page = pageToken()
+  if (page !== undefined) return page
   const caller = currentCaller()
   return caller === undefined ? undefined : getSession(caller.sessionId)?.toolAccess?.token
 }
@@ -85,7 +88,7 @@ export default class PluginData extends Service {
     const plugin = callerPackage(this.ctx)
     if (plugin === undefined) throw new PluginDataError('认不出是哪个插件在用插件数据（只有装进来的插件能用）')
     const token = tokenOf === undefined ? callerToken() : await tokenOf(plugin)
-    if (token === undefined) throw new PluginDataError('插件数据只能在对话里用：这次调用不在任何对话里，认不出是谁的')
+    if (token === undefined) throw new PluginDataError('认不出是谁的数据：插件数据只能在页面调用或对话里用')
     const response = await this.fetch(`${this.baseUrl}/${op}`, {
       method: 'POST',
       headers: {

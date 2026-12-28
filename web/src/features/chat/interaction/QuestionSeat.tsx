@@ -1,5 +1,5 @@
 /**
- * 输入框位置上的提问卡片：直接用官方 QuestionComposer（@deepseek-ai/dsh-client-ui-user-questions 0.2.3-alpha.4），
+ * 输入框位置上的提问卡片：直接用官方 QuestionComposer（@deepseek-ai/dsh-client-ui-user-questions 0.4.0-rc.1），
  * 一题一页、推荐项预选、单选点了进下一题、Enter 提交、跳过、收起、草稿（官方草稿 store 自己存浏览器）都是官方的。
  * 这里只接线（照官方入口 apply 里登记 conversation.composer 那一项）：每段对话一份草稿 store、按 key 取卡片快照的钩子、文案。
  */
@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useSyncExternalStore } from 'react';
 import { QuestionComposer } from '@deepseek-ai/dsh-client-ui-user-questions/src/client/QuestionComposer.tsx';
 import { createQuestionDraftStore } from '@deepseek-ai/dsh-client-ui-user-questions/src/client/draft-store.ts';
 import { bindStore } from '../../../official/store';
+import { useComposerInbox } from '../editRequest';
 import { confirmOption, focusDefault, moveWithin, pageOf, turnPage } from './optionKeys';
 import { awaitingTiming, onTimingSettled, type PendingQuestion } from './questions';
 import { useInteractionStore } from './store';
@@ -90,6 +91,11 @@ export function QuestionSeat({
     actions: store.actions,
     useQuestionCard,
     renderSlot: () => null,
+    // 题没等到提交就结束了：选好填好的接在输入框草稿后面，等用户自己发
+    appendToDraft: (text: string) => {
+      useComposerInbox.getState().offer(conversationId, text, false);
+      return true;
+    },
   };
   return (
     <div

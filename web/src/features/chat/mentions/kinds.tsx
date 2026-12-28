@@ -62,7 +62,7 @@ export const MENTION_GROUPS: readonly {
     group: 'plugins',
     label: '插件',
     icon: <Plugin />,
-    effect: '这一轮优先用它的工具；有界面的同时在右边打开',
+    effect: '这一轮优先用它的工具；在对话里点名时，有右侧标签的同时打开',
   },
   { group: 'skills', label: '技能', icon: <Bolt />, effect: '按这个技能的做法来完成' },
 ];

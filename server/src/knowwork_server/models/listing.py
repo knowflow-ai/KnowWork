@@ -1,6 +1,6 @@
 """读厂商有哪些模型：GET {API 地址}/models（OpenAI 兼容接口的通行写法），给「添加模型」挑选用。
 
-解析规则照 DSH 官方的「获取可用模型」（@deepseek-ai/dsh-llm-pi-ai 0.2.3-alpha.4 的 src/discovery.ts）：认标准的 data 数组，也认
+解析规则照 DSH 官方的「获取可用模型」（@deepseek-ai/dsh-llm-pi-ai 0.4.0-rc.1 的 src/discovery.ts）：认标准的 data 数组，也认
 有的网关给的 models 对象（键是请求时用的名字）；缺编号的条目跳过，不让一行坏数据毁掉整份；回来的内容按实际读到的字节数
 封顶。上下文长度、最大输出各家字段不同，挨个认。比官方多认一个 max_model_len：自建的 vLLM 用它报上下文长度。
 

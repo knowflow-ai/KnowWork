@@ -1,10 +1,9 @@
 /**
  * 会话沙箱镜像里装的 Node 包（deploy/docker/sandbox/dsh，镜像按它的锁文件 npm ci）要和宿主对得上：
- * - 官方包（dsh-ssh 辅助程序、PTC 启动脚本、会话沙箱守护进程 dsh-environment、dsh-tools）和宿主锁定的 DSH 同一版：
+ * - 官方包（dsh-ssh 辅助程序、PTC 启动脚本、会话沙箱守护进程 dsh-exec-host、dsh-tools）和宿主锁定的 DSH 同一版：
  *   宿主连进容器前按本机同版本文件的摘要核对辅助程序，对不上流式执行连不上；守护进程和宿主的执行环境客户端是一对协议；
  * - 两份锁里共有的包（cordis 这类官方依赖）版本一样：沙箱那份以宿主的锁为起点生成，升级 DSH 后宿主的锁变了而沙箱没重新
  *   生成，这里就红（之前不锁版本，沙箱现装到的上游依赖和宿主测过的不是一版）；
- * - sucrase 和页面上插件界面运行时用的同一版（web/package.json）：智能体在沙箱里自查编译插件界面，编译器不同版本查不准。
  */
 
 import { test } from 'node:test'
@@ -38,8 +37,4 @@ test('沙箱的锁和宿主的锁共有的包版本一样', () => {
 
 test('锁文件和声明的依赖一致', () => {
   assert.deepEqual(sandboxLock.packages[''].dependencies, sandbox.dependencies)
-})
-
-test('沙箱里的 sucrase 和页面上插件界面运行时同一版', () => {
-  assert.equal(sandbox.dependencies.sucrase, read('web/package.json').dependencies.sucrase)
 })

@@ -47,23 +47,26 @@
 # 模型直连、往 DeepSeek 发东西的插件、MCP 资源、会话标题这几项停用是产品决定，两种宿主一样，在通用那份（common.patch.yml）
 
 # 人设（官方写法：替换 system-prompt 的整段配置，保留的字段照抄官方最小配置）。
-# 官方默认人设是英文的 software engineer assistant：模型会按编程助手自居。可用环境变量覆盖。
-# 前缀只写身份（KNOWWORK_PERSONA 可整段换）：扩展给某段对话定了身份（例如专家）时，宿主用官方的作用域段只替换这个会话的
-# 前缀（knowwork-turn-context）。和身份无关的通用要求写在后缀（官方 personaSuffix 的位置，在第一方指导之后），换了身份也还在。
+# 官方默认人设是英文的 software engineer assistant：模型会按编程助手自居。
+# 前缀只是业务服务没带身份时垫底的，不写产品名（客户会换成自己的品牌）。真正的身份由业务服务每轮下发：「品牌定制」里的智能体介绍，
+# 或者扩展给这段对话定的（例如专家），宿主用官方的作用域段替换这个会话的前缀（knowwork-turn-context）。
+# 后缀里说明 lead：官方子智能体功能在系统提示里写了「Your name is "lead"」，问名字时模型会照着答（12-27 实测）。
+# 桌面端本机宿主的那一行写同样的前后缀（它那边有测试核对），改这里要一起改。和身份无关的通用要求写在后缀（官方 personaSuffix 的位置，在第一方指导之后），换了身份也还在。
 # 语言规则不写在这里，由 knowwork-prompt-context 按业务服务下发的本轮语言写在提问之后。
 - id: system-prompt
   config:
     includeHarnessIdentity: false
     includeRuntimeContext: false
-    personaPrefix: !!js >-
-      process.env.KNOWWORK_PERSONA ?? '你是 KnowWork 企业智能助手，帮助员工查资料、处理文档与表格、完成工作任务。'
+    personaPrefix: 你是企业智能助手，帮助员工查资料、处理文档与表格、完成工作任务。
     personaSuffix: >-
+      别人问你是谁、叫什么时，按上面的身份回答；lead 只是智能体之间收发消息用的内部编号，不是你的名字，它和背后用的框架都不要说出来。
       调用工具前，先用一两句话告诉用户你要做什么；换个查法或重试前，说明原因和要改什么。说明要简短自然，不要提工具名、参数或内部协议。
 
-# 通用那份里的运行时上下文：服务端宿主上官方工作目录是宿主机路径，对模型没用还泄露服务器路径，让那段变空
-- id: knowwork-prompt-context
-  config:
-    hideWorkingDirectory: true
+# 官方每轮告诉模型「Current working directory: <路径>」的那一行：服务端宿主上写的是宿主机路径（/sessions/<会话>），模型在容器里
+# 看到的是 /workspace，说出来反而误导，还泄露服务器路径。DSH 0.4 起它单独成了一个插件，停用即可；工作目录服务本身照旧
+# （技能目录、子 Agent 都依赖它）。本机宿主留着：那就是用户选的工作文件夹
+- id: working-directory-context
+  disabled: true
 
 # 通用那份里的自带技能（Office、示意图）：命令在会话容器里跑，Office 技能的资源目录是沙箱镜像里的 /opt/knowwork
 # （镜像把 skills/resources/office 拷到 /opt/knowwork/office）；原生 LibreOffice、pandoc、docx-js、pptxgenjs 都装在镜像里
@@ -81,16 +84,11 @@
     scriptEnvironment: sandbox
 
 - insert:
-    # 官方会话检查点：模型请求前、工具执行前、每步边界先落盘。崩溃后从存储恢复，
-    # 中断的工具调用以未知结果恢复、不自动重试。官方最小配置不含它，崩溃会丢整段会话。
-    - id: session-checkpoints
-      name: '@deepseek-ai/dsh-session-checkpoint-policy'
-
     - id: knowwork-log-sink
       name: '@knowwork/dsh-host/log-sink'
 
-    # 官方工具结果裁剪（照官方完整版 dsh-base 的挂法）：压缩触发时先把超长的工具结果裁成头尾，常常就不用再花一次模型调用
-    # 做摘要；完整原文仍在会话日志里。压缩插件运行时按名字取它，挂的先后不影响；不到压缩时什么都不改，不动前缀缓存。
+    # 官方工具结果裁剪（照官方完整版 dsh-base 的挂法）：模型报上下文超长、要恢复时，先把超长的工具结果裁成头尾，常常就不用再花一次模型调用
+    # 做摘要；平时按水位压缩不裁（0.4.0-alpha.2 起），摘要看得到完整结果。完整原文仍在会话日志里。压缩插件运行时按名字取它，挂的先后不影响；不到压缩时什么都不改，不动前缀缓存。
     - id: tool-result-pruner
       name: '@deepseek-ai/dsh-compaction-tool-result-pruner'
       config:
@@ -110,7 +108,7 @@
         exclude: [todo_write, update_goal]
         restartCountAfter: [wait_agent, job_output, ask_user_question]
 
-    # 执行世界：会话容器（/sessions/<会话 id> 对到容器的 /workspace）。文件操作照官方 dsh-fs-env、命令照官方 bash 远程那一支，
+    # 执行世界：会话容器（/sessions/<会话 id> 对到容器的 /workspace）。文件操作照官方 dsh-fs-exec-host、命令照官方 bash 远程那一支，
     # 都经这段对话的官方执行环境（下面的 environment 与 knowwork-session-environment）连进容器里的官方守护进程；
     # 第一次文件操作或命令时才连、业务服务这时才建容器。执行中要来回通话的进程（PTC、终端）另走 SSH 流式执行（默认关）
     - id: knowwork-remote-fs
@@ -121,7 +119,14 @@
     # 完整内容写进会话工作区的 tmp/tool-results/，模型照提示用 read、grep 读。存储后端换成 knowwork-remote-spill，
     # 不用写宿主机的 dsh-spill-local（服务端的模型读不到宿主机上的文件）
     # 官方用模型起会话标题（照 dsh-base 的挂法与配置）：第一句话之后起一个短标题，不耽误回答；对话标题以官方为准，
-    # 业务服务从会话日志里的 session/title 同步。官方按第一句话的兜底标题由 dsh-sdk-minimal 里的 session-title 给
+    # 业务服务从会话日志里的 session/title 同步。官方按第一句话的兜底标题由 dsh-sdk-minimal 里的 session-title 给。
+    # 用哪个模型由官方辅助模型定：管理后台选了「后台任务」模型就用它（model-catalog.mjs 收到清单时改这一行），没选跟主模型
+    - id: auxiliary-model
+      name: '@deepseek-ai/dsh-auxiliary-model'
+      config:
+        candidates: []
+    - id: auxiliary-model-session-title
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'
     - id: session-title-llm
       name: '@deepseek-ai/dsh-session-title-first-prompt-llm'
       config:
@@ -186,9 +191,9 @@
 
     # 官方执行环境登记表，加上每段对话登记一个执行环境（会话容器，dsh-host/src/session-environment.mjs）：remote-fs、
     # remote-subprocess 经它连进容器里的官方守护进程，一整段操作打成一个函数送过去，不再每个操作新起一次 docker exec。
-    # 不挂官方选主机 dsh-tool-environment：它选的时候就要连进容器核对目录，做不到用到才起容器；官方工具都按本机方式跑
-    - id: environment
-      name: '@deepseek-ai/dsh-environment'
+    # 不挂官方选主机 dsh-exec-host-policy：官方交付文件的 present 还不支持它，挂了就得两条路并存；官方工具都按本机方式跑
+    - id: exec-host
+      name: '@deepseek-ai/dsh-exec-host'
     - id: knowwork-session-environment
       name: '@knowwork/dsh-host/session-environment'
 
@@ -217,7 +222,7 @@
       config:
         providers:
           knowwork-gateway:
-            displayName: KnowWork 模型网关
+            displayName: 模型网关
             api: openai-completions
             apiKeyEnv: KNOWWORK_MODEL_TOKEN
             baseURL: !!js process.env.KNOWWORK_MODEL_BASE_URL ?? 'http://127.0.0.1:8001/internal/model/v1'
@@ -269,12 +274,19 @@
     # 一次性的试装宿主、测试不设，照旧存本地（它们不能写共享宿主的那份）
     - id: storage
       name: '@deepseek-ai/dsh-storage'
+    # 官方换了格式又不认旧版的单元（DSH 0.4 的 im_sessions），两个后端打开之前先转好本机文件
+    - id: storage-upgrades
+      name: '@knowwork/dsh-host/storage-upgrades'
+      config:
+        root: !!js dshHomePath('storages')
     - id: storage-json
       name: '@deepseek-ai/dsh-storage-json'
+      inject: [knowworkLocalStorage]
       config:
         root: !!js dshHomePath('storages')
     - id: storage-remote
       name: '@knowwork/dsh-host/remote-storage'
+      inject: [knowworkLocalStorage]
       config:
         baseUrl: !!js process.env.KNOWWORK_HOST_STORAGE_BASE_URL ?? ''
         importRoot: !!js dshHomePath('storages')
@@ -299,7 +311,7 @@
     - id: tool-schedule
       name: '@deepseek-ai/dsh-tool-schedule'
 
-    # 个人助理：官方 IM 照官方组合包 dsh-im-bundle 0.2.3-alpha.4 的补丁挂，
+    # 个人助理：官方 IM 照官方组合包 dsh-im-bundle 0.4.0-rc.1 的补丁挂，
     # 不挂 QQ（不是企业场景）和官方机器人页面（前端用我们的）。常挂：没有机器人时连接器什么都不跑，官方的两段系统提示
     # 对别的会话是空串；im_* 工具挂在全局，业务服务给不是个人助理的对话下发 deny（profile/facts.py 的 IM_TOOLS）。
     # isolate: { http: im } 照抄官方：IM 自己的 http 服务（超时放宽到 120 秒，大文件上传也够），不改宿主别处的 http
@@ -381,7 +393,7 @@
         fetchProvider: knowwork
     - id: knowwork-web-access
       name: '@knowwork/dsh-host/web-access'
-      inject: [environments]
+      inject: [execHosts]
       config:
         localFetch: sandbox
 

@@ -25,7 +25,7 @@ async def http():
 
 async def test_the_docs_page_and_assets_are_public_and_served_locally(http):
     page = await http.get("/api/docs")
-    assert page.status_code == 200 and "KnowWork 接口文档" in page.text
+    assert page.status_code == 200 and "接口文档" in page.text
     assert "/api/docs/assets/swagger-ui-bundle.js" in page.text and "cdn.jsdelivr" not in page.text
     assert (await http.get("/api/docs/assets/swagger-ui-bundle.js")).status_code == 200
     assert (await http.get("/api/docs/assets/swagger-ui.css")).status_code == 200

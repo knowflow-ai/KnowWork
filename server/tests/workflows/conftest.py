@@ -180,7 +180,7 @@ class ScriptedKernel:
             if len(self._frames.get(session_id, [])) <= after:
                 await changed.wait()
 
-    async def cancel(self, session_id):
+    async def cancel(self, session_id, *, keep_queue=False):
         self.cancelled.append(session_id)
         return CancelResult(settled=True, status="idle")
 

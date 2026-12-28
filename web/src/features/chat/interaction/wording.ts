@@ -10,7 +10,7 @@ export const questionT = translator(questionZh as Record<string, string>, {
   'nav.close': '收起问题面板，可在对话里重新打开',
 });
 
-/** 我们的「始终允许」只到这段对话，照官方叫法会让人以为是永久的 */
+/** 我们记住的只有「允许」、只到这段对话，照官方「记住我的选择」会让人以为拒绝也记、而且是永久的 */
 export const approvalT = translator(approvalZh as Record<string, string>, {
-  allowAlways: '本对话内始终允许',
+  rememberChoice: '允许后，本对话内不再询问同类操作',
 });

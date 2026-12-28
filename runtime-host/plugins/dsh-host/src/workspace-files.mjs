@@ -1,12 +1,14 @@
 /**
  * 云端对话的文件页（业务服务转给本人）：按会话列目录、全工作区搜索，以及文件标签看文件变没变的版本号（stat）。直接调官方
- * 工作区文件服务（@deepseek-ai/dsh-api-workspace-files 0.2.3-alpha.4 的 workspaceFiles：scopeOf → list / search / stat），
+ * 工作区文件服务（@deepseek-ai/dsh-api-workspace-files 0.4.0-rc.1 的 workspaceFiles：scopeOf → list / search / stat），
  * 规则全在官方：
  * 目录只能在会话工作目录里列，搜索只在工作目录里找、结果是相对路径，条目、匹配、时长都有官方的上限。
  * 官方服务读的是 ctx.fs（会话容器），搜索的 ripgrep 经 ctx.subprocess 在会话容器里跑（remote-subprocess 换成容器里的 rg）。
  * 容器没起时不在这里起：业务服务先查容器在不在，不在就不来问。
  */
+import { posix } from 'node:path'
 import { HostError } from './intake.mjs'
+import { getSession } from './state.mjs'
 
 const MAX_PATH = 4096
 const MAX_QUERY = 500
@@ -21,6 +23,7 @@ const STATUS = new Map([
   ['workspace-file/not-regular-file', 400],
   ['workspace-file/not-found', 404],
   ['session/not-found', 404],
+  ['workspace-file/host-unavailable', 503],
   ['gateway/cancelled', 504],
   ['workspace-file/search-failed', 502],
 ])
@@ -65,9 +68,18 @@ export function createWorkspaceFiles(ctx) {
     return files
   }
   const scopeOf = async (files, sessionId, signal) => {
+    // 官方按磁盘上存着的会话也认得出工作目录，但没打开的会话（宿主重启过、空闲释放了）手上没有沙箱令牌，读不到容器：
+    // 照「会话不在」报，业务服务据此先恢复打开再来问
+    if (getSession(sessionId) === undefined) throw new HostError(404, 'session_not_found', `会话没有打开：${sessionId}`)
     const scope = await files.scopeOf(sessionId, signal)
     if (scope === undefined) throw new HostError(404, 'session_not_found', `会话不存在：${sessionId}`)
     return scope
+  }
+  /** 官方只收绝对路径（带在哪个执行主机上）：页面给的是相对会话工作目录的，按官方给的那个根补全；根目录是空串。
+   *  越出工作目录的（../）照样补全交过去，由官方与会话容器拦 */
+  const locationOf = (scope, path) => {
+    const [{ host, rootDir }] = scope.roots
+    return { path: posix.resolve(rootDir, path), ...(host.kind === 'exec-host' ? { hostId: host.id } : {}) }
   }
   return {
     async list(sessionId, path) {
@@ -75,8 +87,8 @@ export function createWorkspaceFiles(ctx) {
       const files = service()
       const signal = AbortSignal.timeout(60_000)
       try {
-        // 官方不收空串当根：根目录写成 .（按会话工作目录解析）
-        return await files.list(await scopeOf(files, sessionId, signal), path === '' ? '.' : path, signal)
+        const scope = await scopeOf(files, sessionId, signal)
+        return await files.list(scope, locationOf(scope, path), signal)
       } catch (error) {
         throw hostErrorOf(error)
       }
@@ -92,7 +104,8 @@ export function createWorkspaceFiles(ctx) {
       const files = service()
       const signal = AbortSignal.timeout(60_000)
       try {
-        const info = await files.stat(await scopeOf(files, sessionId, signal), path, signal)
+        const scope = await scopeOf(files, sessionId, signal)
+        const info = await files.stat(scope, locationOf(scope, path), signal)
         return { version: info.version, size: info.bytes ?? null }
       } catch (error) {
         throw hostErrorOf(error)
@@ -103,7 +116,8 @@ export function createWorkspaceFiles(ctx) {
       const files = service()
       const signal = AbortSignal.timeout(60_000)
       try {
-        return await files.search(await scopeOf(files, sessionId, signal), request, signal)
+        const scope = await scopeOf(files, sessionId, signal)
+        return await files.search(scope, locationOf(scope, ''), request, signal)
       } catch (error) {
         throw hostErrorOf(error)
       }

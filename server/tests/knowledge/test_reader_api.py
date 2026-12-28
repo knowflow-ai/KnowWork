@@ -110,7 +110,7 @@ async def test_mcp_checks_identity_on_every_request(served):
     assert denied.status_code == 401, "不带凭证连工具列表都拿不到"
     init = await rpc(client, "initialize", {"protocolVersion": mcp.types.LATEST_PROTOCOL_VERSION, "capabilities": {},
                                             "clientInfo": {"name": "测试", "version": "1"}})
-    assert init.status_code == 200 and init.json()["result"]["serverInfo"]["name"] == "KnowWork 知识检索"
+    assert init.status_code == 200 and init.json()["result"]["serverInfo"]["name"] == "知识检索"
     listed = (await rpc(client, "tools/list", rid=2)).json()["result"]["tools"]
     assert {t["name"] for t in listed} == {"knowledge_bases", "knowledge_search", "knowledge_read"}
 

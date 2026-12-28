@@ -28,7 +28,15 @@ export function Sheet({ title, extra, width = 720, onClose, flush, className, ch
     <Radix.Root open onOpenChange={(open) => (open ? undefined : onClose())}>
       <Radix.Portal>
         <Radix.Overlay className="kw-overlay kw-overlay-light" />
-        <Radix.Content className={cx('kw-sheet', className)} style={style} aria-describedby={undefined}>
+        <Radix.Content
+          className={cx('kw-sheet', className)}
+          style={style}
+          aria-describedby={undefined}
+          // 焦点在代码查看器的查找条里时，Esc 只关查找条（官方查看器自己处理），不关整个抽屉
+          onEscapeKeyDown={(event) => {
+            if (event.target instanceof Element && event.target.closest('.cm-search')) event.preventDefault();
+          }}
+        >
           <header className="kw-sheet-head">
             <Radix.Close asChild>
               <Button color="secondary" variant="ghost" size="sm" uniform aria-label="关闭">

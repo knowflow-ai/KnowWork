@@ -1,15 +1,10 @@
 /**
  * 「技能」页（使用端）的显示规则：状态只写文字不上色（界面规范 2.11），没生效的写明原因，提交到空间的进度。
  */
-import {
-  missingEnv,
-  type AvailableSkill,
-  type InactiveReason,
-  type Skill,
-  type SkillSource,
-} from '../../api/skills';
+import { missingEnv, type InactiveReason, type Skill } from '../../api/skills';
 
-const INACTIVE_TEXT: Record<InactiveReason, string> = {
+/** 装着却没生效的原因 */
+export const INACTIVE_TEXT: Record<InactiveReason, string> = {
   name_taken: '有同名的空间技能或企业技能，对话里用的是那一份',
   tool_claimed: '要解锁的工具已被空间技能或企业技能占用',
   limit: '能用的技能太多，超出了上限',
@@ -63,29 +58,12 @@ export function canSubmit(skill: Skill): boolean {
   return !(same && (submission.status === 'pending' || submission.status === 'approved'));
 }
 
-export const SOURCE_TEXT: Record<SkillSource, string> = {
-  platform: '企业',
-  workspace: '空间',
-  personal: '我的',
-  bundled: '内置',
-};
-
 /**
- * 卡片上写的版本：数字开头的加「v」（「v1.0」）；SKILL.md 没写版本时发布用内容摘要的前 12 位当版本号（skills/service.py
+ * 卡片、列表上写的版本：SKILL.md 没写版本时发布用内容摘要的前 12 位当版本号（skills/service.py
  * 的 _release_version，分得开每次发布），这串给人看没有意义，卡片上不写（2026-12-12 设计稿）。
  */
 export function versionText(version: string | null | undefined): string | undefined {
   const value = (version ?? '').trim();
   if (!value || /^[0-9a-f]{12}$/.test(value)) return undefined;
-  return /^\d/.test(value) ? `v${value}` : value;
-}
-
-/** 按名称或说明搜索。 */
-export function filterByKeyword<T extends Pick<AvailableSkill, 'name' | 'description'>>(
-  rows: readonly T[],
-  keyword: string,
-): readonly T[] {
-  const k = keyword.trim().toLowerCase();
-  if (!k) return rows;
-  return rows.filter((r) => r.name.toLowerCase().includes(k) || r.description.toLowerCase().includes(k));
+  return value;
 }

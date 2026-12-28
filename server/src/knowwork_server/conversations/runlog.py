@@ -11,10 +11,13 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..models.usage import REQUEST_HEADER, model_from_header
+from .events_v1 import ProjectionState, project
 from .models import RunEvent
 
 PAGE_SIZE = 500
 MAX_EVENTS = 20_000
+REPLAY_BATCH = 200
+ASSISTANT_MESSAGE = "assistant/message"
 
 
 @dataclass(frozen=True)
@@ -92,3 +95,19 @@ async def last_requested_model(sessionmaker: async_sessionmaker, conversation_id
                                         RunEvent.data["type"].astext == REQUEST_HEADER)
             .order_by(RunEvent.seq.desc()).limit(1))
     return model_from_header(REQUEST_HEADER, data.get("data")) if isinstance(data, dict) else None
+
+
+async def replayed_projection(sessionmaker: async_sessionmaker, conversation_id: str) -> ProjectionState:
+    """用库里存着的事件把投影状态算回来（哪些提问还开着、排队的消息、第几轮……），同官方会话投影：状态随时能从日志重算。
+    业务服务重启后内存里没有这份状态，从空的算起的话，之后到的「提问已中止」对不上题，卡片一直像还能答。
+    模型的回答（assistant/message）最占地方又不改变状态，不读。"""
+    state = ProjectionState()
+    rows = (select(RunEvent.kind, RunEvent.data, RunEvent.seq)
+            .where(RunEvent.conversation_id == conversation_id,
+                   func.coalesce(RunEvent.data["type"].astext, "") != ASSISTANT_MESSAGE)
+            .order_by(RunEvent.seq).execution_options(yield_per=REPLAY_BATCH))
+    async with sessionmaker() as session:
+        async for kind, data, seq in await session.stream(rows):
+            time = data.get("time") if isinstance(data, dict) else None
+            state, _ = project(state, kind, data, seq=seq, time=time if isinstance(time, int) else 0)
+    return state

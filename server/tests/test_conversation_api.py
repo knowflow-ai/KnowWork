@@ -28,7 +28,7 @@ class Failing(FakeKernel):
         super().__init__()
         self.error = error
 
-    async def cancel(self, session_id):
+    async def cancel(self, session_id, *, keep_queue=False):
         raise self.error
 
     async def pending_approvals(self, session_id):
@@ -52,7 +52,19 @@ class Failing(FakeKernel):
     async def update_queue(self, session_id, item_id, action, text=None):
         raise self.error
 
+    async def resume_queue(self, session_id):
+        raise self.error
+
     async def time_out_question(self, session_id, question_id):
+        raise self.error
+
+    async def list_work(self, session_id):
+        raise self.error
+
+    async def stop_work(self, session_id, work_id):
+        raise self.error
+
+    async def work_output(self, session_id, work_id):
         raise self.error
 
 
@@ -310,12 +322,17 @@ async def test_search_finds_my_conversations_by_title_or_question(sessionmaker):
             RunSummary(conversation_id="c_turns", turn=2, workspace_id="default", user_id="dev-user",
                        question="出差去上海的差旅报销能报多少，高铁一等座可以吗", status="completed",
                        started_at=now),
+            RunSummary(conversation_id="c_pct", turn=1, workspace_id="default", user_id="dev-user", question="为什么",
+                       answer="主要是华东区新签了三家客户", status="completed", started_at=now),
+            RunSummary(conversation_id="c_other", turn=1, workspace_id="default", user_id="someone", question="为什么",
+                       answer="华东区", status="completed", started_at=now),
         ])
         await session.commit()
     http, _ = api(FakeKernel(), sessionmaker)
     async with http:
         found = (await http.get(f"{CONV}/search", params={"q": "差旅报销"}, headers=AUTH)).json()["items"]
         percent = (await http.get(f"{CONV}/search", params={"q": "50%"}, headers=AUTH)).json()["items"]
+        answered = (await http.get(f"{CONV}/search", params={"q": "华东区"}, headers=AUTH)).json()["items"]
         wildcard = (await http.get(f"{CONV}/search", params={"q": "%"}, headers=AUTH)).json()["items"]
         empty = await http.get(f"{CONV}/search", params={"q": ""}, headers=AUTH)
     by_id = {item["id"]: item for item in found}
@@ -323,7 +340,17 @@ async def test_search_finds_my_conversations_by_title_or_question(sessionmaker):
     assert by_id["c_title"]["snippet"] == ""
     assert by_id["c_turns"]["snippet"] == "出差去上海的差旅报销能报多少，高铁一等座可以吗"
     assert [item["id"] for item in percent] == ["c_pct"] and [item["id"] for item in wildcard] == ["c_pct"]
+    assert [(item["id"], item["snippet"], item["field"]) for item in answered] == [
+        ("c_pct", "主要是华东区新签了三家客户", "response")], "回答正文也搜，别人的不出来"
+    assert (by_id["c_title"]["field"], by_id["c_turns"]["field"]) == ("title", "prompt")
     assert empty.status_code == 422
+
+
+def test_answers_are_searchable_without_markdown_marks():
+    from knowwork_server.conversations.search import searchable
+
+    assert searchable("## 结论\n\n差旅**报销**上限 `500` 元[1]，见[制度](https://x/y)[IMG:1:0]\n> C# 与 a > b") == (
+        "结论 差旅报销上限 500 元，见制度 C# 与 a > b")
 
 
 def test_search_snippet_keeps_a_little_context_around_the_hit():
@@ -469,10 +496,11 @@ async def test_queue_is_listed_and_changed_through_the_host(sessionmaker, conver
         blank = await client.patch(f"{base}/m1", json={"text": ""}, headers=AUTH)
         removed = await client.delete(f"{base}/m1", headers=AUTH)
         steered = await client.post(f"{base}/m1/steer", headers=AUTH)
+        resumed = await client.post(f"{base}/resume", headers=AUTH)
     assert listed.json() == [{"id": "m1", "text": "第二句"}]
-    assert [r.status_code for r in (edited, blank, removed, steered)] == [200, 422, 200, 200]
+    assert [r.status_code for r in (edited, blank, removed, steered, resumed)] == [200, 422, 200, 200, 200]
     assert kernel.queue_steps == [(conversation_id, "m1", "edit", "第二句（改）"), (conversation_id, "m1", "remove", None),
-                                  (conversation_id, "m1", "steer", None)]
+                                  (conversation_id, "m1", "steer", None), (conversation_id, "resume")]
     await pump.close()
 
 
@@ -491,4 +519,33 @@ async def test_queue_changes_map_host_errors(sessionmaker, conversation_id, erro
     assert "宿主内部细节" not in response.text
     if isinstance(error, SessionNotFound):
         assert listed.json() == [], "宿主上不开着这段会话就没有排着的"
+    await pump.close()
+
+
+async def test_running_work_is_listed_read_and_stopped_through_the_host(sessionmaker, conversation_id):
+    """正在进行的工作：此刻还在跑的编号、后台任务的输出、单独停一件，都由宿主答"""
+    kernel = FakeKernel()
+    kernel.work = ["bash-1"]
+    client, pump = api(kernel, sessionmaker)
+    base = f"{CONV}/{conversation_id}/work"
+    async with client:
+        listed = await client.get(base, headers=AUTH)
+        output = await client.get(f"{base}/bash-1/output", headers=AUTH)
+        stopped = await client.post(f"{base}/bash-1/stop", headers=AUTH)
+    assert listed.json() == [{"id": "bash-1"}]
+    assert output.json() == {"text": "已处理 10 行", "truncated": False}
+    assert (stopped.status_code, kernel.stopped_work) == (200, [(conversation_id, "bash-1")])
+    await pump.close()
+
+
+@pytest.mark.parametrize("error", [KernelError("work_not_found", "宿主内部细节", 404),
+                                   SessionNotFound("session_not_found", "宿主内部细节", 404)])
+async def test_finished_work_is_reported_as_gone(sessionmaker, conversation_id, error):
+    client, pump = api(Failing(error), sessionmaker)
+    async with client:
+        responses = [await client.post(f"{CONV}/{conversation_id}/work/x/stop", headers=AUTH),
+                     await client.get(f"{CONV}/{conversation_id}/work/x/output", headers=AUTH)]
+    for response in responses:
+        assert (response.status_code, response.json()["detail"]["code"]) == (404, "work_not_found")
+        assert "宿主内部细节" not in response.text
     await pump.close()

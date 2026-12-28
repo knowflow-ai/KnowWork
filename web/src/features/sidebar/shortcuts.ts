@@ -1,5 +1,5 @@
 /**
- * 左栏的快捷键，照官方默认键位（dsh-client-ui-workspace 0.2.3-alpha.4 的 shortcuts.ts；桌面端两种都认）：
+ * 左栏的快捷键，照官方默认键位（dsh-client-ui-workspace 0.4.0-rc.1 的 shortcuts.ts；桌面端两种都认）：
  * 搜索网页 ⌥⌘K、桌面端 ⌘K（展开区头的搜索框，侧栏收起时先展开）；重命名 ⌥⌘G；归档网页 ⌥⌘A、桌面端 ⇧⌘A；
  * 标已读或未读 ⇧⌘U。后三个作用在当前打开的对话上。Windows、Linux 上 ⌘ 换成 Ctrl、⌥ 换成 Alt。
  * 菜单项旁显示的键位见 sessionMenu.tsx 的 SIDEBAR_SHORTCUTS。

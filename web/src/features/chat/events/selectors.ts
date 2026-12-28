@@ -45,10 +45,18 @@ export function selectRunQuestions(state: ChatState, runId: string): readonly Qu
   return state.questions.filter((q) => q.runId === runId);
 }
 
+/** 时间线读的那几样，不含正在逐字输出的（live）：useTimeline 据此判断要不要重算 */
+export type TimelineSource = Pick<
+  ChatState,
+  'runOrder' | 'runs' | 'sent' | 'discarded' | 'queue' | 'commands' | 'localCommands' | 'compactions'
+>;
+
 /** 本页刚发出、事件流里还没回显的消息：回显到了就合并掉，不显示两遍。
  * 发送接口返回了消息 id 的按 id 认：回显的原话去掉了首尾空白、超长的只留前面一段，按原话认会认不出来。
  * 还没拿到 id 的（请求还在路上，回显可能先到）按去掉首尾空白的原话记数认，不算已被别的消息按 id 认走的。 */
-function unechoedSent(state: ChatState): readonly SentMessage[] {
+function unechoedSent(
+  state: Pick<TimelineSource, 'runOrder' | 'runs' | 'sent' | 'discarded'>,
+): readonly SentMessage[] {
   const asked = state.runOrder.flatMap((runId) => state.runs[runId]?.asked ?? []);
   const echoed = new Set(asked.map((m) => m.id));
   const claimed = new Set(state.sent.flatMap((m) => (m.messageId ? [m.messageId] : [])));
@@ -89,12 +97,19 @@ export function selectFileNames(state: ChatState): readonly string[] {
   return [...new Set([...asked, ...sent])];
 }
 
+const queuedIds = (state: Pick<ChatState, 'queue'>) => new Set(state.queue.map((item) => item.id));
+const isQueued = (message: SentMessage, queue: ReadonlySet<string>) =>
+  message.messageId !== undefined && queue.has(message.messageId);
+
 /**
  * 刚发出、这一轮还没开始：消息列表末尾先显示「思考中」，不等发送接口返回、宿主开始这一轮（冷的时候要两三秒）。
  * 有一轮正在跑（插话、排队的消息）时不显示，那一轮自己有进度；发送失败的已经从列表里拿掉了。
+ * 停止以后留在排队栏里的、还没被收下的插话也不算：没有人在答，等用户接着发。
  */
 export function selectAwaitingReply(state: ChatState): boolean {
-  return state.openRun === undefined && unechoedSent(state).length > 0;
+  if (state.openRun !== undefined) return false;
+  const queue = queuedIds(state);
+  return unechoedSent(state).some((m) => m.mode !== 'steer' && !isQueued(m, queue));
 }
 
 function askedEntry(index: number, asked: AskedMessage): TimelineEntry {
@@ -106,11 +121,13 @@ function askedEntry(index: number, asked: AskedMessage): TimelineEntry {
 }
 
 /** 用户消息与轮次按发生顺序交错：每条消息排在发送时已有的那些轮次之后。 */
-export function selectTimeline(state: ChatState): readonly TimelineEntry[] {
+export function selectTimeline(state: TimelineSource): readonly TimelineEntry[] {
   const entries: TimelineEntry[] = [];
   const placed = new Set<string>();
   // 排着的（回答过程中「完成后发送」的）在排队栏里，进对话（回显）之前不挂成气泡
-  const local = unechoedSent(state).filter((m) => m.queued !== true);
+  // （空闲时发的、第一步还没开始就停下的，也会回到排队栏）
+  const queue = queuedIds(state);
+  const local = unechoedSent(state).filter((m) => m.queued !== true && !isQueued(m, queue));
   const usersBefore = (count: number) =>
     local
       .filter((m) => m.afterRuns <= count && !placed.has(m.localId))
@@ -167,6 +184,14 @@ export function selectLastUserMessage(
     if (last) return { text: last.text, mentions: last.mentions ?? [] };
   }
   return undefined;
+}
+
+/** 这段对话里发过的话，按先后，连着重复的并成一条；没有字的（只带附件）不算。输入框按 ↑ 找回用 */
+export function promptsOf(timeline: readonly TimelineEntry[]): readonly string[] {
+  const texts = timeline.flatMap((entry) =>
+    entry.type === 'user' && entry.message.text.trim() ? [entry.message.text] : [],
+  );
+  return texts.filter((text, index) => text !== texts[index - 1]);
 }
 
 export function selectLastUserText(state: ChatState): string | undefined {
@@ -253,14 +278,12 @@ export function hasProcess(run: RunView): boolean {
  * 的 pendingSubmissions（placement queued），收下以后换成快照里那一行。
  */
 export function selectQueueSending(state: ChatState): readonly SentMessage[] {
-  const admitted = new Set(state.queue.map((item) => item.id));
-  return unechoedSent(state).filter(
-    (m) => m.queued === true && (m.messageId === undefined || !admitted.has(m.messageId)),
-  );
+  const queue = queuedIds(state);
+  return unechoedSent(state).filter((m) => m.queued === true && !isQueued(m, queue));
 }
 
 /**
- * 这段对话当前的计划（输入框上方的待办条）：照官方 dsh-tool-todo 0.2.3-alpha.4 的 todos 投影，只看最近这一轮写的整表——
+ * 这段对话当前的计划（输入框上方的待办条）：照官方 dsh-tool-todo 0.4.0-rc.1 的 todos 投影，只看最近这一轮写的整表——
  * 新一轮开始就清掉，这一轮结束后做完的清单仍留着；这一轮没写过是空的
  */
 export function selectCurrentTodos(state: ChatState): readonly TodoView[] {

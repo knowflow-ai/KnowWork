@@ -1,6 +1,6 @@
 {
   "$comment": "照抄的官方实现登记：官方哪个包的哪个文件（excerpt 是只比对文件里以它开头的那一行，加 block 是从那一行起的整个函数）、抄到我们哪里。宿主测试 tests/official-copies.test.mjs 按装着的官方包比对摘要，变了就报；对照同步后在仓库根跑 node runtime-host/scripts/official-copies.mjs --host runtime-host --update。说明见 scripts/official-copies.mjs",
-  "dsh": "0.2.3-alpha.4",
+  "dsh": "0.4.0-rc.1",
   "copies": [
     {
       "source": "@deepseek-ai/dsh-im/src/dispatcher.ts",
@@ -8,7 +8,7 @@
         "runtime-host/plugins/dsh-host/src/multi-user/im.mjs"
       ],
       "note": "分派会话的记录参数（ensure、DISPATCHER_OWNER，没导出）",
-      "sha256": "818df96d8c9f25afe54d650ea8042a05abb5ebdeec9d35e4fdad4f11d6d439a8"
+      "sha256": "5aa43696d59faf8e17c4ddc53652e6a170720f529c19c752c5bdc6200d7e4212"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-user-questions/src/client/QuestionComposer.tsx",
@@ -42,7 +42,7 @@
         "runtime-host/plugins/dsh-host/src/remote-storage.mjs"
       ],
       "note": "存储后端的注册写法（照 0.2.3-alpha.2 写，alpha.4 核对过没变）",
-      "sha256": "bae1a1c29859dea20d21c2730bbf3c5a30e31ed6cd7d872b8e1c726e65a33a63"
+      "sha256": "863a0594f2f0c2cbad20a62b8b14780c3bed54a864c7439a0b79df3e5e0efa6f"
     },
     {
       "source": "@deepseek-ai/dsh-api-session-controller/src/agent.ts",
@@ -88,17 +88,17 @@
       "copies": [
         "web/src/features/admin/plugins/PluginDetail.tsx"
       ],
-      "note": "插件详情的说明文档（照 0.2.2-rc.5 写，alpha.4 核对过没变）",
-      "sha256": "8bc7b4d36df10bf3614afab29cd4fd75657a790a1ff781fd683bd85f1c43e497"
+      "note": "插件详情的说明文档（照 0.2.2-rc.5 写；0.4 多了把单张图片的文档挪到头图，我们不显示图片，不跟）",
+      "sha256": "f4fccf2abe234173d51470fd6a24eb4b2968f9d8addb3c0d2bd075cb01875f51"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-plugin-manager/src/client/PluginManagerPage.tsx",
-      "excerpt": "/** The bundle's detail document section, shown first among the page's sections. */",
+      "excerpt": "<BundleDetailSection {...document} />",
       "copies": [
         "web/src/features/admin/plugins/PluginDetail.tsx"
       ],
-      "note": "详情页的排列：说明文档在最前（这个文件常改，只比对排列相关的几行）",
-      "sha256": "9a7d2d806d3b8382c39064a9100d0aa1121afbb9cba9173fb27187adceb1a305"
+      "note": "详情页的排列：说明文档在最前（官方 0.4 起分「概览」等标签页，说明文档是第一页；这个文件常改，只比对排列相关的几行）",
+      "sha256": "a0097d732e5692e468672ac253bda26cef402321d64413b38ad21495b0b1a7ac"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-plugin-manager/src/client/PluginManagerPage.tsx",
@@ -111,12 +111,12 @@
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-plugin-manager/src/client/PluginManagerPage.tsx",
-      "excerpt": "<section className={css.detailSection} data-plugin-source>",
+      "excerpt": "<section className={`${css.detailSection} ${css.versionInformation}`} data-plugin-versions>",
       "copies": [
         "web/src/features/admin/plugins/PluginDetail.tsx"
       ],
       "note": "详情页的来源、版本",
-      "sha256": "7f74f3fc4366d1bc93c0665fe8d71f54311df110a200bd1d45d2a5ddd5abdae3"
+      "sha256": "e6d6a65dbcdb5f526d63aa88707145300754d0aa8b1209b131d6040556814603"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-im-connector/src/client/QrCode.tsx",
@@ -127,14 +127,14 @@
       "sha256": "a6ed6ec0dc61d565e23ed443bd0a1226d4bb8c7599340567ab074ca9c8a0d186"
     },
     {
-      "source": "@deepseek-ai/dsh-tool-bash/src/environment.ts",
-      "excerpt": "async function environmentBash(",
+      "source": "@deepseek-ai/dsh-tool-bash/src/exec-host.ts",
+      "excerpt": "async function execHostBash(",
       "block": true,
       "copies": [
         "runtime-host/plugins/dsh-host/src/remote-subprocess.mjs"
       ],
       "note": "会话沙箱的命令经守护进程的 env.exec 跑（照官方 bash 远程执行那一支）",
-      "sha256": "0fd32e38cdf8b2b396887bbe01d27bf2a0393c09d89f349f5947b1f4b9280f33"
+      "sha256": "80ecc186be5866d515ebf117f85bedc1778957464eb30957436ea806330ce57b"
     },
     {
       "source": "@deepseek-ai/dsh-fs-local/src/index.ts",
@@ -153,7 +153,7 @@
       "copies": [
         "runtime-host/plugins/dsh-host/src/remote-fs.mjs"
       ],
-      "note": "区间读取：先核对是普通文件、只读那一段（官方 dsh-fs-env 没有这个操作）",
+      "note": "区间读取：先核对是普通文件、只读那一段（官方 dsh-fs-exec-host 没有这个操作）",
       "sha256": "4f2c4183b986468100616d7e3decc98c5ffd01d087710b78ff8d9952846db324"
     },
     {
@@ -202,7 +202,7 @@
         "web/src/features/workspace-pane/WorkspacePane.tsx"
       ],
       "note": "右侧栏的接线（登记表、控制器、每段会话的 store 交给控制器、标签菜单、外壳席位要的回调），去掉 cordis",
-      "sha256": "f17831e9d19f9e0da0174d4a3d2e63163306e6be6754bfe178a753c98f38efaf"
+      "sha256": "11376a77a34fb079d8597ea804df5f45269bb3b97dd1edd5a54e4d39b25fa9fa"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-sidebar-right/src/client/shortcuts.ts",
@@ -232,7 +232,7 @@
         "web/src/features/workspace-pane/workspaceFiles.ts"
       ],
       "note": "跟着一层目录的变化：先报就绪再逐次报变化，停下时收掉；我们的来源换掉远程流",
-      "sha256": "a133dd79ef34de67d6b661dd3b9c1de1fea31b3e351b6ea846d44604f18809b0"
+      "sha256": "7853a35c3f47b5a241385bf889aeb71f80a4657478bda7b9ca79b45c0502cbfc"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-session/src/client/index.ts",
@@ -262,7 +262,7 @@
         "web/src/features/chat/interaction/elect.ts"
       ],
       "note": "提问卡片的接线（优先级：计划审阅 2、提问 1；每段会话一份草稿 store；按 key 取卡片快照；对话里的答卷气泡）",
-      "sha256": "a42cfd0e102a0c666b5e2e70539feb2e447ad8d97c50489458010309958eac62"
+      "sha256": "f422577bb970c8034e0e0bdca13e84c721118f836a8267ffefc843585aa215e0"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css",
@@ -274,16 +274,6 @@
       "sha256": "54715b36b8167118f2edb20723eb6e771ac35d37e0b897d89b0e849c0e250db4"
     },
     {
-      "source": "@deepseek-ai/dsh-client-ui-approval/src/client/ApprovalPanel.module.css",
-      "excerpt": ".actionRow {",
-      "block": true,
-      "copies": [
-        "web/src/styles/chat.css"
-      ],
-      "note": "审批卡片按钮行：我们按类名片段 actionRow 补了放不下就换行（官方改名或自己会换行了就要跟着改）",
-      "sha256": "5334ddcd6924f92d245ebeb1daa66ca3f562671f1ada1b29b6427c9e0a6bbb16"
-    },
-    {
       "source": "@deepseek-ai/dsh-api-session-controller/src/commands.ts",
       "excerpt": "async updateQueue(request: SessionUpdateQueueRequest): Promise<SessionUpdateQueueValue> {",
       "block": true,
@@ -291,7 +281,17 @@
         "runtime-host/plugins/dsh-host/src/queue.mjs"
       ],
       "note": "排队的编辑、删除、插话规则与错误码（编辑只换原话、删除不回收官方上传，见 queue.mjs 开头）",
-      "sha256": "b892ffde18d185b72e566c3b989553d599ef618275477c06d0ef85afcd4db535"
+      "sha256": "8a3ba9eb2f353c24375e48bf7ee4c985c2d2122bd1b34e08da193b714e0249dc"
+    },
+    {
+      "source": "@deepseek-ai/dsh-api-session-controller/src/commands.ts",
+      "excerpt": "async resumeQueue(request: SessionResumeQueueRequest): Promise<SessionResumeQueueValue> {",
+      "block": true,
+      "copies": [
+        "runtime-host/plugins/dsh-host/src/queue.mjs"
+      ],
+      "note": "停止以后接着发排着的消息（没有排着的我们报找不到，官方照样叫醒）",
+      "sha256": "308b5202dbf2b920186c2217dcd9ec8cf8115d23249237e412fa15d37b63d37d"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css",
@@ -301,7 +301,7 @@
         "web/src/styles/chat.css"
       ],
       "note": "输入框上方停靠条（待办、排队）的几何：卡片最宽、左右留白、往里缩 8px，在 .kw-composer-fallback 上按我们输入框的宽度对应",
-      "sha256": "1ddbd7ddaf121df2e5edb493de16e07b844e5ddbee18407c24b15e63463ef8b3"
+      "sha256": "f5feb869908223cb26ff85b949190be679fdeb834a6d81411a1be2563188a269"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css",
@@ -330,7 +330,7 @@
         "web/src/layout/shell.css"
       ],
       "note": "左栏外壳展开时的内距与滚动条颜色（.kw-sidebar-app）",
-      "sha256": "013a9179c7700af5f0dd8542515e7cc42f1cb1d0bb96d89aef9666edc7f1ebbd"
+      "sha256": "aec6062967189a49b500d91444a5a408e6d98fe947ce4f8893b3c3ba8ebc419b"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-sidebar/src/client/SidebarRoot.module.css",
@@ -341,15 +341,6 @@
       ],
       "note": "56px 窄栏的内距",
       "sha256": "d77d9a1c049312218387d6fc7b27ee7d55a7cbe4cb65251dc0d21e26362d61a6"
-    },
-    {
-      "source": "@deepseek-ai/dsh-client-ui-sidebar/src/client/SidebarRoot.module.css",
-      "excerpt": "--dsh-scrollbar-thumb 200ms linear 500ms,",
-      "copies": [
-        "web/src/layout/shell.css"
-      ],
-      "note": "指针不在栏里时滚动条淡出（停 0.5 秒、淡 0.2 秒）",
-      "sha256": "f77a8fe76bcc17bc51b38d92bb459af72f6852e5d2b08d0253593d1f0422df84"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-sidebar/src/client/SidebarRoot.module.css",
@@ -418,8 +409,8 @@
       "copies": [
         "web/src/layout/Sidebar.tsx"
       ],
-      "note": "指针在不在栏里按方框算（usePointerInside）",
-      "sha256": "d8577ff534182192a0b5fc0c5c0ba25d89f7134f73d3c4098122868b79643d4e"
+      "note": "指针在不在栏里按方框算（trackPointer）",
+      "sha256": "0b06d299b39a41db11723fc3d81bfaac57d9c904e402bf24adcbdb47b088b315"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-layout/src/client/AppFrame.module.css",
@@ -814,7 +805,45 @@
         "server/src/knowwork_server/models/listing.py"
       ],
       "note": "读模型列表的解析规则（data 数组、models 对象、各家的长度字段）",
-      "sha256": "fa642251cdff56349902b47ed5eebb88090019e29fa9dcb8ffc4a7bb125bd019"
+      "sha256": "e77fcc0cd0f2545a54eaf9d94a5c13a93b04593e693150b973192d917026f498"
+    },
+    {
+      "source": "@deepseek-ai/dsh-client-ui-code-viewer/src/client/index.ts",
+      "copies": [
+        "web/src/features/preview/CodeView.tsx"
+      ],
+      "note": "代码查看器的键盘与配色接线（官方经快捷键服务转发，我们在编辑器上直接听）",
+      "sha256": "05474e27ddca1595494978a085281a25455786d4d8041b4490e8338ad80fc4c6"
+    },
+    {
+      "source": "@deepseek-ai/dsh-client-ui-chat/src/client/chat/AssistantMarkdown.module.css",
+      "excerpt": ".body > :where(:not(.reasoning)) :global(.md-table-wide) {",
+      "block": true,
+      "copies": [
+        "web/src/styles/chat.css"
+      ],
+      "note": "多列表格的宽度与横向滚动",
+      "sha256": "7ad54b012aaf9cb524cacab1f2592bd3d4cc0b161e0a02d6f92e0caffa0e727d"
+    },
+    {
+      "source": "@deepseek-ai/dsh-client-ui-chat/src/client/chat/AssistantMarkdown.module.css",
+      "excerpt": ".body > :where(:not(.reasoning)) :global(.md-table-wide) > table {",
+      "block": true,
+      "copies": [
+        "web/src/styles/chat.css"
+      ],
+      "note": "多列表格的宽度与横向滚动",
+      "sha256": "931f4e1f02e1c9db40ceadfda5e2d278194497eec345cea33da658529a5ce58a"
+    },
+    {
+      "source": "@deepseek-ai/dsh-client-ui-chat/src/client/chat/AssistantMarkdown.module.css",
+      "excerpt": ".body > :where(:not(.reasoning)) :global(.md-table-wide) > table th:last-child {",
+      "block": true,
+      "copies": [
+        "web/src/styles/chat.css"
+      ],
+      "note": "多列表格的宽度与横向滚动",
+      "sha256": "c5034383cfa480d86f7f991d2488635700b2f59c338f0d5367a538faedea9b3a"
     }
   ]
 }

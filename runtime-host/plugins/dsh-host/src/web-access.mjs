@@ -93,7 +93,7 @@ function parsed(schema, value) {
   return checked.data
 }
 
-/** localFetch 是 sandbox 时还要官方执行环境登记表，由那一端的配置行自己声明（inject: [environments]）：本机宿主不要它 */
+/** localFetch 是 sandbox 时还要官方执行环境登记表，由那一端的配置行自己声明（inject: [execHosts]）：本机宿主不要它 */
 export const inject = ['web', 'agents']
 
 /**
@@ -136,13 +136,13 @@ export function apply(ctx, config) {
   }
 
   const official = config.localFetch === 'process' ? new HttpFetchProvider(FetchConfig({})) : undefined
-  const sandboxFetch = config.localFetch === 'sandbox' ? ctx.environments.define(fetchInSandbox, { result: SANDBOX_RESULT }) : undefined
+  const sandboxFetch = config.localFetch === 'sandbox' ? ctx.execHosts.define(fetchInSandbox, { result: SANDBOX_RESULT }) : undefined
 
   async function readInSandbox(root, url, signal) {
     const request = { script: FETCH_SCRIPT, modules, url, output: `/tmp/kw-web-${randomUUID()}.json` }
     let ran
     try {
-      ran = await withSession(ctx.environments, root.id, (handle) =>
+      ran = await withSession(ctx.execHosts, root.id, (handle) =>
         sandboxFetch(handle, request, { signal: signal ?? AbortSignal.timeout(TIMEOUT_MS['/fetch']), awaitStop: true }))
     } catch (error) {
       if (signal?.aborted) throw new WebError('web fetch aborted', 'WEB_ABORTED', { cause: error })

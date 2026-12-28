@@ -1,6 +1,6 @@
 /**
  * 使用端侧栏收起与否：收起后是一条只有图标的窄栏。只记在本浏览器里，取不到（隐私模式、存储被禁）时展开。
- * 窗口窄于 768px 时左栏是抽屉（照官方 dsh-client-ui-layout 0.2.3-alpha.4 的 SIDEBAR_DRAWER_BREAKPOINT）：平时整列藏起来，
+ * 窗口窄于 768px 时左栏是抽屉（照官方 dsh-client-ui-layout 0.4.0-rc.1 的 SIDEBAR_DRAWER_BREAKPOINT）：平时整列藏起来，
  * 打开时盖在页面上；抽屉开没开单独记（官方的 narrowExpanded），不记进浏览器，也不改宽屏时的收起选择，变宽了就关。
  */
 import { create } from 'zustand';

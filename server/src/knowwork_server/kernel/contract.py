@@ -35,6 +35,9 @@ class SessionPolicy(_Frozen):
     deny: tuple[str, ...] = ()
     # 这段对话里没有的 / 命令（官方命令的稳定编号 definitionId）：列不出来，敲了按没有这个命令处理
     deny_commands: tuple[str, ...] = ()
+    # 这段对话放行的上传插件（包名）。只有设备上的对话带：本机宿主装着这个人各空间插件的并集，不在里面的由宿主收掉它的工具
+    # 和命令（按哪个插件登记的认，业务服务不一定知道社区插件有哪些工具）。None 是不限；云端宿主按会话装插件，用不着
+    allow_plugins: tuple[str, ...] | None = None
     gate: SkillGate | None = None
 
 
@@ -318,7 +321,8 @@ class HostModel(_Frozen):
     """推给宿主的一个可选对话模型：宿主据此声明官方模型适配器的路由（id 就是模型网关认的别名）。
 
     context_window、max_output 是管理后台填的上下文长度与最大输出：官方按它们算余量、快满时先压缩，没填时宿主用自己的默认值。
-    default 标出宿主请求 default 时实际落到的那个：宿主的 default 路由也按它的上下文长度与最大输出。"""
+    default 标出宿主请求 default 时实际落到的那个：宿主的 default 路由也按它的上下文长度与最大输出。
+    background 标出管理员选的后台任务模型：宿主拿它起会话标题；都没标就跟这段对话的模型。"""
 
     id: str = Field(pattern=MODEL_ALIAS_PATTERN)
     name: str = Field(min_length=1, max_length=200)
@@ -326,14 +330,16 @@ class HostModel(_Frozen):
     context_window: int | None = Field(default=None, ge=1)
     max_output: int | None = Field(default=None, ge=1)
     default: bool = False
+    background: bool = False
 
 
 class BundledSkill(_Frozen):
-    """宿主内置的技能（KnowWork 随宿主发的 Word、Excel、PPT 这类）：只给名字与说明，「技能」页与 @ 菜单列出来用。"""
+    """宿主内置的技能（KnowWork 随宿主发的 Word、Excel、PPT 这类）：「技能」页与 @ 菜单列出来用；content 是 SKILL.md 正文，市场里点开看。"""
 
     name: str = Field(pattern=r"^[a-z0-9]+(?:-[a-z0-9]+)*$", max_length=64)
     description: str = Field(min_length=1, max_length=2000)
     user_invocable: bool = True
+    content: str = ""
 
 
 class CancelResult(_Frozen):
@@ -355,6 +361,13 @@ class SessionActivity(_Frozen):
 
     kind: str = Field(pattern=r"^[a-z][a-z0-9_-]{0,31}$")
     items: tuple[ActivityItem, ...] = ()
+
+
+class WorkOutput(_Frozen):
+    """一件后台任务最近的输出；truncated 是前面还有、没给的。"""
+
+    text: str
+    truncated: bool = False
 
 
 class WorkspaceEntry(_Frozen):
@@ -421,14 +434,6 @@ class CommandOutcome(_Frozen):
     text: str | None = Field(default=None, max_length=20000)
 
 
-class PluginToolResult(_Frozen):
-    """界面调插件操作的结果：MCP 的 CallToolResult（文字块、是否出错，成功且值是对象时的 structuredContent）。"""
-
-    content: tuple[dict[str, Any], ...] = ()
-    is_error: bool = False
-    structured_content: dict[str, Any] | None = None
-
-
 class KernelError(Exception):
     """宿主返回的错误。code 是宿主的稳定错误码，业务服务据此决定怎么处理。"""
 
@@ -480,6 +485,23 @@ class ImConflict(KernelError):
 class ImOwner(_Frozen):
     workspace_id: str = Field(min_length=1, max_length=128)
     user_id: str = Field(min_length=1, max_length=128)
+
+
+class PluginPageCall(_Frozen):
+    """插件页面调自己的后端（没有对话）：哪一份插件、哪个方法、替谁调。token 是替这个人签的短期插件数据令牌。"""
+
+    plugin: UploadRef
+    method: str
+    args: tuple[Any, ...] = ()
+    owner: ImOwner
+    token: str = Field(repr=False)
+
+
+class PluginPageResult(_Frozen):
+    """error 是方法自己报的错（给页面显示）；为空就是成功，结果在 value。"""
+
+    value: Any = None
+    error: str | None = None
 
 
 class ImProvision(_Frozen):
@@ -590,7 +612,8 @@ class AgentKernel(Protocol):
 
     async def send(self, session_id: str, turn: TurnInput) -> str: ...
 
-    async def cancel(self, session_id: str) -> CancelResult: ...
+    # 停止正在跑的一轮。keep_queue：用户在页面上点的停止照官方留着排队的消息，等他「继续发送」；内部停止不给，一起取消
+    async def cancel(self, session_id: str, *, keep_queue: bool = False) -> CancelResult: ...
 
     # 用户改了对话标题：写进宿主的官方会话标题（来源是用户，之后官方不再自动改）。会话不在宿主上时抛 SessionNotFound
     async def retitle(self, session_id: str, title: str) -> None: ...
@@ -630,7 +653,17 @@ class AgentKernel(Protocol):
 
     async def update_queue(self, session_id: str, item_id: str, action: QueueAction, text: str | None = None) -> None: ...
 
+    # 停止以后接着发排着的消息；没有排着的按 queue_item_not_found 报
+    async def resume_queue(self, session_id: str) -> None: ...
+
     async def time_out_question(self, session_id: str, question_id: str) -> None: ...
+
+    # 正在进行的工作（子智能体、后台任务）：此刻还在跑的编号、停一件、后台任务最近的输出；不在了按 work_not_found 报
+    async def list_work(self, session_id: str) -> tuple[str, ...]: ...
+
+    async def stop_work(self, session_id: str, work_id: str) -> None: ...
+
+    async def work_output(self, session_id: str, work_id: str) -> WorkOutput: ...
 
     async def rotate_model_credential(self, token: str) -> None: ...
 
@@ -646,10 +679,8 @@ class AgentKernel(Protocol):
 
     async def run_command(self, session_id: str, line: str) -> CommandOutcome: ...
 
-    # 界面调插件的操作（插件对这个人生效、工具在插件清单里由调用方核对过）：宿主带这段会话的智能体执行（空间插件按会话
-    # 装在共享宿主里），不进对话记录。会话不在抛 SessionNotFound，这段会话里没有这个工具抛 PluginsUnavailable
-    async def call_plugin_tool(self, session_id: str, plugin: str, tool: str,
-                               arguments: dict[str, Any]) -> PluginToolResult: ...
+    # 插件页面调后端（插件对这个人生效由调用方核对过）：没有对话，宿主按包的摘要装一份。后端没起来、没有这个方法抛 PluginsUnavailable
+    async def call_plugin_page(self, call: PluginPageCall) -> PluginPageResult: ...
 
     # 长任务目标的自动续跑此刻开着没有（官方 dsh-goal 只记在宿主内存里、不进会话日志）；没有目标时 False
     async def goal_armed(self, session_id: str) -> bool: ...

@@ -133,7 +133,7 @@ test('容器里：只问答不连管道；写读改、bash、present 都经守�
       .find(text => text.includes('第二行') && !text.includes('/workspace'))
     assert.ok(childRead !== undefined, '子智能体没读到父会话改过的文件')
     assert.equal(env.pipes().length, 1, '整段对话（含子智能体）只开一次管道')
-    const lib = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-environment')))
+    const lib = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-exec-host')))
     const digest = createHash('sha256').update(readFileSync(join(lib, 'daemon.js'))).digest('hex')
     assert.equal(env.pipes()[0].body.digest, digest, '连管道带上宿主这份守护进程的摘要')
   } catch (error) {

@@ -5,12 +5,13 @@
   本包以外的模块（本机跑命令、自带连接的官方插件），就绕开了会话沙箱和业务服务；读全部会话的会把别人的对话给用的人看到，都不能放；
 - 本机宿主（桌面端）：机器归用户一人，DSH 社区插件按「一个宿主一个主人」写的都符合前提。
 
-运行条件从登记表已有的列推出（用到的能力、组件清单、官方客户端界面），不另存一份，规则改了老插件的说明跟着变；新加的
+运行条件从登记表已有的列推出（用到的能力、组件清单、页面声明），不另存一份，规则改了老插件的说明跟着变；新加的
 扫描项例外，能力是添加时扫好存下的，老插件要重新添加才算得上。能力是按关键字扫的，会漏，所以这里不是安全边界：能放共享宿主的，仍要管理员审核、试装通过。只读文件的不拦：多数是读自己包里的资源。
 """
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
+from typing import Any
 
 from .models import TARGET_CLOUD, TARGET_DEVICE
 
@@ -41,17 +42,18 @@ def foreign_modules(name: str, modules: Iterable[str]) -> tuple[str, ...]:
 
 
 def placement_of(name: str, capabilities: Iterable[str], modules: Iterable[str], *,
-                 official_client: bool = False) -> Placement:
+                 page: Mapping[str, Any] | None = None) -> Placement:
+    """page 是登记表的 page（page_manifest.PageManifest.to_json）。"""
     found = set(capabilities)
     blockers = [reason for key, reason in _CLOUD_BLOCKERS.items() if key in found]
     foreign = foreign_modules(name, modules)
     if foreign:
         blockers.append("会加载本插件以外的模块：" + "、".join(foreign[:MAX_LISTED]))
     notes: tuple[str, ...] = ()
-    own = [label for key, label in (("official-page", "页面"), ("official-config", "配置页")) if key in found]
-    if official_client and own:
-        notes = (f"插件自带的{'、'.join(own)}在桌面端的插件页里打开；它在 DSH 官方客户端别处加的界面不显示",)
-    elif official_client:
-        notes = ("带的是 DSH 官方客户端的界面，这里不显示；只改界面的插件装上没有效果",)
+    client = (page or {}).get("client")
+    if client and "official-config" in found:
+        notes = ("插件自带的配置页在桌面端的插件页里打开",)
+    elif client and not client.get("places"):
+        notes = ("它的界面不在左栏菜单、整页或对话右侧，这里不显示；只改界面的插件装上没有效果",)
     return Placement(targets=(TARGET_DEVICE,) if blockers else (TARGET_CLOUD, TARGET_DEVICE),
                      cloud_blockers=tuple(blockers), notes=notes)

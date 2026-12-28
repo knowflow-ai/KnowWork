@@ -5,12 +5,12 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { JsonStorageBackend } from '@deepseek-ai/dsh-storage-json'
 import { RemoteStorageBackend } from '../plugins/dsh-host/src/remote-storage.mjs'
-import { startHost, collectEvents, isTurnEnd } from './support/harness.mjs'
+import { startHost, collectEvents, freshDshHome, isTurnEnd } from './support/harness.mjs'
 import { startOpenAiStub } from './support/openai-stub.mjs'
 import { startToolsStub } from './support/tools-stub.mjs'
 import { startStorageStub } from './support/storage-stub.mjs'
@@ -50,6 +50,50 @@ test('业务服务存的版本这个宿主不认：拒绝打开（version-mismat
     await assert.rejects(backend.kv.open(SCHEDULE), error => error.code === 'version-mismatch')
   } finally {
     await backend.close()
+    await stub.close()
+  }
+})
+
+// DSH 0.4 之前存下来的会话记录（官方 im_sessions 第 1 版的字段）
+const OLD_IM_KEY = 'im:dispatcher:im-connector:bot-1'
+const oldImSessions = () => ({
+  version: 1,
+  global: null,
+  tables: {
+    sessions: {
+      [OLD_IM_KEY]: {
+        key: OLD_IM_KEY, owner: 'dispatcher', sessionId: 'im-old', generation: 2, output: 'none',
+        composition: { agentPreset: 'kw-unregistered', cwd: '/tmp/im', provider: 'p', model: 'm' },
+        bindings: [{ chat: 'bot-1|c1', writable: true }, { chat: 'bot-1|c2', writable: true, home: true }],
+        createdAt: 1, lastActiveAt: 2,
+      },
+      fresh: {
+        key: 'fresh', owner: 'dispatcher', sessionId: 'im-fresh', generation: 0,
+        composition: { agentPreset: 'kw-unregistered', cwd: '/tmp/im', provider: 'p', model: 'm' },
+        bindings: [], createdAt: 1, lastActiveAt: 1,
+      },
+    },
+    resets: { [`${OLD_IM_KEY}|op`]: { replaced: 'im-older', fromGeneration: 1, createdAt: 1 } },
+  },
+})
+
+test('旧版的 IM 会话记录：打开时转成新版整份换掉，会话 id、代数照旧；再打开不重复转', async () => {
+  const stub = await startStorageStub({ token: TOKEN })
+  stub.units.set('im_sessions', oldImSessions())
+  const descriptor = { name: 'im_sessions', version: 2, tables: ['sessions', 'deliveries', 'resets'], hasGlobal: false }
+  try {
+    for (let round = 0; round < 2; round += 1) {
+      const backend = backendOn(stub)
+      const { tables } = await (await backend.kv.open(descriptor)).loadAll()
+      const record = tables.sessions[OLD_IM_KEY]
+      assert.deepEqual([record.chat, record.sessionId, record.generation, record.output], ['bot-1|c2', 'im-old', 2, 'none'])
+      assert.ok(!('bindings' in record) && !('chat' in tables.sessions.fresh), '旧字段还在，或没绑过聊天的填了聊天')
+      assert.deepEqual(tables.resets, oldImSessions().tables.resets)
+      await backend.close()
+    }
+    assert.equal(stub.units.get('im_sessions').version, 2)
+    assert.equal(stub.requests.filter(r => r.path.includes('replaces=')).length, 1)
+  } finally {
     await stub.close()
   }
 })
@@ -162,5 +206,45 @@ test('共享宿主：定时任务与属主账本存在业务服务；宿主换�
     await gateway.close()
     await tools.close()
     await storage.close()
+  }
+})
+
+test('从旧版升级：业务服务里存着旧格式的 IM 会话记录，真实宿主照样起得来、官方 IM 可用', async () => {
+  const gateway = await startOpenAiStub({ pick: scripted })
+  const tools = await startToolsStub({ toolsByToken: { [TOOLS.a]: [] } })
+  const storage = await startStorageStub({ token: TOKEN })
+  storage.units.set('im_sessions', oldImSessions())
+  const host = await sharedHost(gateway, tools, storage)
+  try {
+    assert.deepEqual(await host.call('GET', '/v1/im/bots?workspaceId=w1'), { status: 200, body: [] })
+    assert.equal(storage.units.get('im_sessions').version, 2)
+    assert.equal(storage.units.get('im_sessions').tables.sessions[OLD_IM_KEY].sessionId, 'im-old')
+  } finally {
+    await host.stop()
+    await gateway.close()
+    await tools.close()
+    await storage.close()
+  }
+})
+
+test('从旧版升级（单机部署，存在本机文件里）：旧格式的 IM 会话记录启动时转好、原文件留底，官方 IM 可用', async () => {
+  const gateway = await startOpenAiStub({ pick: scripted })
+  const tools = await startToolsStub({ toolsByToken: { [TOOLS.a]: [] } })
+  const home = freshDshHome()
+  const root = join(home, 'storages')
+  mkdirSync(root, { recursive: true })
+  const { version, ...rest } = oldImSessions()
+  const before = JSON.stringify({ unit: { name: 'im_sessions', version }, ...rest })
+  writeFileSync(join(root, 'im_sessions.json'), before)
+  const host = await sharedHost(gateway, tools, { baseUrl: '' }, home)
+  try {
+    assert.deepEqual(await host.call('GET', '/v1/im/bots?workspaceId=w1'), { status: 200, body: [] })
+    const document = JSON.parse(readFileSync(join(root, 'im_sessions.json'), 'utf8'))
+    assert.deepEqual([document.unit.version, document.tables.sessions[OLD_IM_KEY].chat], [2, 'bot-1|c2'])
+    assert.equal(readFileSync(join(root, 'im_sessions.json.v1'), 'utf8'), before)
+  } finally {
+    await host.stop()
+    await gateway.close()
+    await tools.close()
   }
 })

@@ -145,7 +145,7 @@ test('插件经 ctx.pluginData 存取：插件名按配置条目认，带这段�
   }
 })
 
-test('数据表、SQL、档位：同一套令牌发到业务服务；界面发起的带 x-knowwork-ui，模型发起的不带', async () => {
+test('数据表、SQL、档位：同一套令牌发到业务服务；模型发起的不带 x-knowwork-ui（页面调后端带，见 plugin-backend.test.mjs）', async () => {
   const env = await boot('notes_table')
   try {
     const byModel = await roundtrip(env.host, 'pd-t1', { workspaceId: 'ws1', userId: 'u1' })
@@ -161,11 +161,6 @@ test('数据表、SQL、档位：同一套令牌发到业务服务；界面发�
     }
     assert.deepEqual(env.data.requests.find(r => r.op === 'records/update').body,
       { plugin: NAME, table: 'items', id: 'rec_1', values: { title: 'b' }, revision: 1 })
-
-    env.data.requests.length = 0
-    const ui = await env.host.call('POST', '/v1/sessions/pd-t1/plugin-tools', { plugin: NAME, tool: 'notes_table', arguments: {} })
-    assert.equal(ui.status, 200, JSON.stringify(ui.body))
-    assert.ok(env.data.requests.length === 8 && env.data.requests.every(r => r.ui === '1'), '界面发起的带标记')
   } finally {
     await env.stop()
   }

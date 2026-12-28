@@ -10,16 +10,21 @@
  * 上下文长度、最大输出用管理后台填的（推来的 contextWindow、maxTokens，官方模型条目的同名字段）：官方按它们算余量、快满时
  * 先压缩。配置档里「工作空间默认模型」那一条也换成 default 实际落到的那个模型的这两个值；以前它固定 131072，32K 的模型
  * 一轮里读多了资料会在压缩之前撞上模型服务的上限（12-08 飞书里问一句就失败）。
+ *
+ * 管理后台选的「后台任务」模型（推来的 background）交给官方辅助模型（dsh-auxiliary-model）那一行：官方起会话标题这类小活
+ * 按它走，没选就跟这段对话的主模型。
  */
 
 export const MODEL_ID = /^[A-Za-z0-9_.:-]{1,64}$/
 const MAX_MODELS = 200
 const MAX_NAME = 200
+const AUXILIARY_ENTRY = 'auxiliary-model' // 官方 dsh-base 里的行 id，服务端环境层照着挂
 
 /**
- * 校验推来的清单：[{ id, name, contextWindow?, maxTokens?, vision, default? }]。default 标出宿主请求 default 时实际落到的那个。
+ * 校验推来的清单：[{ id, name, contextWindow?, maxTokens?, vision, default?, background? }]。default 标出宿主请求 default 时实际落到的那个，
+ * background 标出后台任务用的那个。
  * @param {unknown} value
- * @returns {{ id: string, name: string, contextWindow?: number, maxTokens?: number, vision: boolean, default: boolean }[]}
+ * @returns {{ id: string, name: string, contextWindow?: number, maxTokens?: number, vision: boolean, default: boolean, background: boolean }[]}
  */
 export function modelListOf(value) {
   if (!Array.isArray(value) || value.length > MAX_MODELS) throw new Error(`models 必须是数组，最多 ${MAX_MODELS} 个`)
@@ -44,6 +49,7 @@ export function modelListOf(value) {
       ...(maxTokens === undefined ? {} : { maxTokens }),
       vision: vision === true,
       default: item.default === true,
+      background: item.background === true,
     }
   })
 }
@@ -84,11 +90,17 @@ function limitsOf(model) {
   }
 }
 
+/** 辅助模型那一行的 model：后台任务选了哪个就是哪个；没选是 automatic，官方候选都不在（我们不直连厂商）就跟主模型 */
+export function auxiliaryModelOf(provider, models) {
+  const picked = models.find((m) => m.background)
+  return picked === undefined ? 'automatic' : { provider, model: picked.id }
+}
+
 /**
- * 按配置里的 id 找模型适配器的实例。配置档按包（bundle）组装，条目嵌在包的分组里，loader.resolve 只认带分组路径的 id，
+ * 按配置里的 id 找一行插件的实例。配置档按包（bundle）组装，条目嵌在包的分组里，loader.resolve 只认带分组路径的 id，
  * 所以把整棵树（含嵌套的分组）走一遍按 id 找。
  */
-function adapterFiber(loader, entryId) {
+function entryFiber(loader, entryId) {
   if (loader === undefined) return undefined
   for (const entry of loader.entries()) {
     if (entry.options?.id === entryId) return entry.fiber
@@ -110,7 +122,7 @@ export function createModelCatalog(ctx, { entryId, provider, defaultModel }) {
     /** @param {unknown} value 推来的清单 */
     async sync(value) {
       const models = modelListOf(value)
-      const fiber = adapterFiber(ctx.get('loader'), entryId)
+      const fiber = entryFiber(ctx.get('loader'), entryId)
       if (fiber === undefined) throw new Error(`没有找到模型适配器 ${entryId}`)
       // 生效配置里 providers 是可在运行时换值的引用（Volatile，.get() 取当前值）：只换它，cordis 把新值提交进运行中的引用，
       // 不重启适配器。用求过值的当前配置拼新配置——原始配置里配置档写的 !!js 还是表达式，fiber.update 不求值
@@ -119,6 +131,12 @@ export function createModelCatalog(ctx, { entryId, provider, defaultModel }) {
       const fallbackWindow = Number(process.env.KNOWWORK_MODEL_CONTEXT_WINDOW ?? 131072)
       await fiber.update(withModels({ providers }, provider, defaultModel, models, fallbackWindow), true)
       known = new Set([defaultModel, ...models.map((m) => m.id)])
+      // 先有路由、再指过去。这一行没挂（最小组合）就都跟主模型
+      const auxiliary = entryFiber(ctx.get('loader'), AUXILIARY_ENTRY)
+      if (auxiliary !== undefined) {
+        const { candidates } = auxiliary.effectiveConfig
+        await auxiliary.update({ candidates, model: auxiliaryModelOf(provider, models) }, true)
+      }
       return { models: known.size }
     },
   }

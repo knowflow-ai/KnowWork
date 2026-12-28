@@ -14,7 +14,7 @@
  *   经官方 `userQuestions.answer` 以 `user-question-reply` 消息送回，会话空闲时会开新一轮；
  * - 模型传了 -1（不限时）的调用到本插件的等待上限按超时关闭：官方 `ask()` 只会返回回答或报错，没有 pending 可走；
  *
- * 限时（timed）的前台等待照官方 `dsh-user-questions` 0.2.3-alpha.4 的 TimedQuestionWait（2026-12-18 起）：截止时间
+ * 限时（timed）的前台等待照官方 `dsh-user-questions` 0.4.0-rc.1 的 TimedQuestionWait（2026-12-18 起）：截止时间
  * 由官方算（调用开始 + 工具的 timeout），本插件不另外计时。官方的规则是「有客户端认领时宿主不自己到期，由客户端倒数、
  * 到时以 ASK_TIMED_OUT 结束；客户端断开就松开，宿主按原截止时间接着计」。我们的页面和宿主之间隔着业务服务，没有那条
  * 长连接，认领做成租约：页面开着这段对话、题还在等时每隔一会儿续一次（hold），续约经官方 `attachWait` 认领；过了
@@ -29,13 +29,16 @@
  * 请求不带工具调用 id：照审批应答者「没有 callId 时取最近那条」，从会话日志里找这个会话最近一条题目对得上、还没有结果的
  * ask_user_question 调用，用它的 id。legacy 的问题不进官方投影，宿主重启后就答不了（同上，官方的限制）。
  *
- * 不是经宿主打开的根会话、或认不出是哪次调用（程序化提问）时交给下一个应答者，
- * 没有下一个就按官方的「无人应答」失败关闭。子 Agent 不能提问是官方规则（DELEGATED_CALLER），到不了这里。
+ * 认不出是哪次调用的是插件用程序发起的提问（例如电脑操作问能不能操作某个应用）：没有工具调用、官方不记日志，由本插件给编号、
+ * 记两条会话日志（问、结果），页面照样是一张提问卡片（program-questions.mjs）。
+ *
+ * 不是经宿主打开的根会话、或官方计划评审时交给下一个应答者，没有下一个就按官方的「无人应答」失败关闭。子 Agent 不能提问是官方规则（DELEGATED_CALLER），到不了这里。
  */
 
 import { setImmediate as nextTurn } from 'node:timers/promises'
 import { UserQuestionError } from '@deepseek-ai/dsh-user-questions'
-import { getSession } from './state.mjs'
+import { ASKED, SETTLED, isProgramQuestion, programQuestion } from './program-questions.mjs'
+import { getSession, recordFact } from './state.mjs'
 
 export const name = 'knowwork-question-broker'
 export const inject = ['userQuestions']
@@ -124,9 +127,10 @@ export function apply(ctx, config) {
     // 官方先记日志再执行工具；日志事件要是晚一拍才到，等一轮事件循环再找
     const callId = req.wait?.callId
       ?? legacyCall(sessionId, req.questions) ?? await nextTurn().then(() => legacyCall(sessionId, req.questions))
-    if (callId === undefined) return next()
+    if (callId === undefined && !isProgramQuestion(req.questions)) return next()
     if (req.signal?.aborted) throw req.signal.reason
-    const id = String(callId)
+    const program = callId === undefined ? programQuestion(req.questions) : undefined
+    const id = program?.id ?? String(callId)
     const timed = req.wait?.timed === true
     const remaining = timed ? await remainingOf(req.agent, callId) : undefined
     const deadline = remaining === undefined ? undefined : Date.now() + remaining
@@ -154,7 +158,10 @@ export function apply(ctx, config) {
         if (state.questions.get(id) === entry) state.questions.delete(id)
         settle()
       }
-      const close = error => finish(() => reject(error))
+      const close = error => finish(() => {
+        if (program !== undefined) recordFact(state, SETTLED, { id, reason: codeOf(error) === TIMED_OUT ? 'timeout' : 'cancelled' })
+        reject(error)
+      })
       // 前台等待结束：timed 调用会返回 pending（问题仍可答），不限时的调用就此超时关闭——两样都由官方记进日志
       const expire = error => close(error)
       // 中止原因：官方期限到了是 ASK_TIMED_OUT；官方问答服务被释放（宿主正在关闭）是 ASK_ABORTED；回合取消是回合自己的原因
@@ -169,10 +176,13 @@ export function apply(ctx, config) {
       const entry = {
         id,
         sessionId,
-        questions: req.questions,
+        questions: program?.questions ?? req.questions,
         timed,
         deadline,
-        answer: answer => finish(() => resolve(answer)),
+        answer: answer => finish(() => {
+          if (program !== undefined) recordFact(state, SETTLED, { id, answers: answer.answers })
+          resolve(program?.original(answer) ?? answer)
+        }),
         cancel: () => close(new UserQuestionError('ask_user_question was aborted before the user answered', 'ASK_ABORTED')),
         /** 页面续约认领（只对限时的有意义）：第一次经官方 attachWait 认领，之后只延长租约 */
         hold: () => {
@@ -195,6 +205,7 @@ export function apply(ctx, config) {
       }
       req.signal?.addEventListener('abort', onAbort, { once: true })
       state.questions.set(id, entry)
+      if (program !== undefined) recordFact(state, ASKED, { id, questions: program.questions })
     })
   })
 }

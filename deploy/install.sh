@@ -333,6 +333,7 @@ main() {
 
   compose config --quiet || die "编排配置校验失败"
   [ "$skip_pull" -eq 1 ] || pull_images
+  mkdir -p "$SCRIPT_DIR/brand"  # 放品牌包的目录（可选）：不先建好，Docker 会建成 root 的，之后放不进文件
   log "启动服务"
   compose up -d --remove-orphans
   wait_ready

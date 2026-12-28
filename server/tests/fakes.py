@@ -10,6 +10,7 @@ from knowwork_server.kernel.contract import (
     PendingQuestion,
     Question,
     QuestionOption,
+    WorkOutput,
     WorkspaceFileStat,
     WorkspaceListing,
     WorkspaceSearchResult,
@@ -71,11 +72,11 @@ class FakeKernel:
         self.cancelled: list[str] = []
         self.answered: list[tuple[str, str, object]] = []
         self.question_steps: list[tuple[str, str, str]] = []  # 限时提问的认领与到时：（动作, 会话, 题）
+        self.work: list[str] = []  # 此刻还在跑的子智能体与后台任务
+        self.stopped_work: list[tuple[str, str]] = []
         self.queued: list = []  # 排在下一轮的消息（QueuedMessage）
         self.queue_steps: list[tuple] = []  # 改排队：（会话, 消息, 动作, 原话）
         self.answer_effects: list = []  # 依次作用于 answer_question：异常则抛出
-        self.plugin_tool_effects: list = []  # 依次作用于 call_plugin_tool：异常则抛出
-        self.plugin_calls: list[tuple] = []
         self.goals_armed: dict[str, bool | BaseException] = {}  # 各会话目标的自动续跑开着没有；异常则抛出
 
     async def subscribe(self, session_id, *, positions=None):
@@ -113,7 +114,7 @@ class FakeKernel:
         self.sent.append(turn)
         return f"m{len(self.sent)}"
 
-    async def cancel(self, session_id):
+    async def cancel(self, session_id, *, keep_queue=False):
         self.cancelled.append(session_id)
         return CancelResult(settled=True, status="idle")
 
@@ -164,15 +165,6 @@ class FakeKernel:
         question = Question(id="fmt", question="格式？", options=(QuestionOption(label="PDF"),))
         return [PendingQuestion(id="call_1", state="open", questions=(question,))]
 
-    async def call_plugin_tool(self, session_id, plugin, tool, arguments):
-        effect = self.plugin_tool_effects.pop(0) if self.plugin_tool_effects else None
-        await asyncio.sleep(0)
-        if isinstance(effect, BaseException):
-            raise effect
-        self.plugin_calls.append((session_id, plugin, tool, arguments))
-        from knowwork_server.kernel.contract import PluginToolResult
-        return PluginToolResult(content=({"type": "text", "text": "ok"},))
-
     async def answer_question(self, session_id, question_id, answer):
         effect = self.answer_effects.pop(0) if self.answer_effects else None
         await asyncio.sleep(0)
@@ -185,6 +177,18 @@ class FakeKernel:
 
     async def update_queue(self, session_id, item_id, action, text=None):
         self.queue_steps.append((session_id, item_id, action, text))
+
+    async def resume_queue(self, session_id):
+        self.queue_steps.append((session_id, "resume"))
+
+    async def list_work(self, session_id):
+        return tuple(self.work)
+
+    async def stop_work(self, session_id, work_id):
+        self.stopped_work.append((session_id, work_id))
+
+    async def work_output(self, session_id, work_id):
+        return WorkOutput(text="已处理 10 行", truncated=False)
 
     async def hold_question(self, session_id, question_id):
         self.question_steps.append(("hold", session_id, question_id))

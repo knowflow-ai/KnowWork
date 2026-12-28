@@ -1,9 +1,11 @@
+import { useEffect, useState, type ReactElement } from 'react';
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, screen, waitFor } from '@testing-library/react';
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '../../../test/user';
 import { renderWithApp } from '../../../test/render';
 import { initialChatState } from '../events/reducer';
 import type { ApprovalView, ChatState, QuestionView } from '../events/types';
+import { useComposerInbox } from '../editRequest';
 import { ComposerSeat } from './ComposerSeat';
 import { InteractionProvider } from './context';
 import { electPending, PRECEDENCE } from './elect';
@@ -35,6 +37,22 @@ const approval = (id: string, patch: Partial<ApprovalView> = {}): ApprovalView =
   ...patch,
 });
 
+// 换一份对话状态重画：外面包着路由等一整层，直接 rerender 会把它们丢掉，所以状态放在里面
+let setSeat: (state: Partial<ChatState>) => void = () => undefined;
+function Seat({
+  tree,
+  state,
+}: {
+  readonly tree: (full: ChatState) => ReactElement;
+  readonly state: Partial<ChatState>;
+}) {
+  const [current, setCurrent] = useState(state);
+  useEffect(() => {
+    setSeat = setCurrent;
+  }, []);
+  return tree({ ...initialChatState, ...current });
+}
+
 function seat(
   conversationId: string,
   state: Partial<ChatState>,
@@ -47,8 +65,7 @@ function seat(
 ) {
   const onAnswer = vi.fn(options.answer ?? (async () => true));
   const decide = vi.fn(async () => undefined);
-  const full = { ...initialChatState, ...state };
-  const view = renderWithApp(
+  const tree = (full: ChatState) => (
     <InteractionProvider value={{ conversationId, interactive: options.interactive ?? true }}>
       {full.questions.map((item) => (
         <QuestionInStream key={item.id} question={item} />
@@ -64,10 +81,14 @@ function seat(
       >
         <textarea aria-label="消息" />
       </ComposerSeat>
-    </InteractionProvider>,
+    </InteractionProvider>
   );
-  return { onAnswer, decide, view };
+  const view = renderWithApp(<Seat tree={tree} state={state} />);
+  const rerender = (next: Partial<ChatState>) => act(() => setSeat(next));
+  return { onAnswer, decide, view, rerender };
 }
+
+const REMEMBER = '允许后，本对话内不再询问同类操作';
 
 describe('输入框位置上的待交互（照官方选出规则与接管）', () => {
   it('选出规则同官方：优先级高的接管，同级时后来的接管', () => {
@@ -236,20 +257,44 @@ describe('输入框位置上的待交互（照官方选出规则与接管）', (
     await waitFor(() => expect(onAnswer).toHaveBeenCalledWith('q5', [{ id: 'fmt', selected: ['Excel'] }]));
   });
 
-  it('审批卡片：提问优先；只有审批时它接管，允许一次、本对话内始终允许、拒绝分别交给业务服务', async () => {
+  it('审批卡片：提问优先；只有审批时它接管，勾了「本对话内不再询问」再允许才记授权，勾了再拒绝只拒绝这一次', async () => {
     const both = seat('ia-6', { questions: [question('q6')], approvals: [approval('ap1')] });
     expect(screen.queryByText('需要写入文件')).toBeNull();
     both.view.unmount();
     const { decide } = seat('ia-7', { approvals: [approval('ap2')] });
     expect(screen.getByText('需要写入文件')).toBeInTheDocument();
     expect(screen.getByText(/^工具：/)).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: '本对话内始终允许' }));
+    await userEvent.click(screen.getByRole('checkbox', { name: REMEMBER }));
+    await userEvent.click(screen.getByRole('button', { name: '允许' }));
     expect(decide).toHaveBeenCalledWith('ap2', true, true);
+    const again = seat('ia-7b', { approvals: [approval('ap4')] });
+    const card = within(again.view.container);
+    await userEvent.click(card.getByRole('checkbox', { name: REMEMBER }));
+    await userEvent.click(card.getByRole('button', { name: '拒绝' }));
+    expect(again.decide).toHaveBeenCalledWith('ap4', false, false);
   });
 
-  it('审批卡片的键盘：详情区里 Enter 允许一次；执行方记不住授权时没有「始终允许」', async () => {
+  it('题没提交就结束了（停止了回答）：选好填好的退回输入框；本页提交后结束的不退', async () => {
+    const gone = seat('ia-11', { questions: [question('q11')] });
+    await userEvent.click(screen.getByRole('radio', { name: 'PDF' }));
+    gone.rerender({ questions: [question('q11', { status: 'closed' })] });
+    await waitFor(() =>
+      expect(useComposerInbox.getState().request).toMatchObject({ conversationId: 'ia-11', send: false }),
+    );
+    expect(useComposerInbox.getState().request?.text).toContain('PDF');
+    useComposerInbox.setState({ request: null });
+    gone.view.unmount();
+
+    const done = seat('ia-12', { questions: [question('q12')] });
+    await userEvent.click(screen.getByRole('button', { name: '提交' }));
+    done.rerender({ questions: [question('q12', { status: 'answered' })] });
+    await waitFor(() => expect(screen.queryByRole('button', { name: '提交' })).toBeNull());
+    expect(useComposerInbox.getState().request).toBeNull();
+  });
+
+  it('审批卡片的键盘：详情区里 Enter 允许一次；执行方记不住授权时没有勾选框', async () => {
     const { decide } = seat('ia-8', { approvals: [approval('ap3')] }, { rememberable: false });
-    expect(screen.queryByRole('button', { name: '本对话内始终允许' })).toBeNull();
+    expect(screen.queryByRole('checkbox', { name: REMEMBER })).toBeNull();
     const detail = screen.getByRole('group', { name: '审批详情' });
     detail.focus();
     fireEvent.keyDown(detail, { key: 'Enter' });

@@ -28,7 +28,7 @@ x-logging: &logging
     max-file: "5"
 
 x-server-image: &server-image
-  image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-server:${KNOWWORK_VERSION:-v0.2.2}
+  image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-server:${KNOWWORK_VERSION:-v0.2.3}
   pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
 
 x-hardening: &hardening
@@ -46,9 +46,6 @@ x-server-env: &server-env
   KNOWWORK_MODEL_UPSTREAM_API_KEY: ${KNOWWORK_MODEL_UPSTREAM_API_KEY:-}
   # 从 npm 添加插件用的软件源（在会话沙箱里取）
   KNOWWORK_PLUGIN_NPM_REGISTRY: ${KNOWWORK_PLUGIN_NPM_REGISTRY:-https://registry.npmjs.org}
-  # 插件界面联网（默认关，见 .env.example）：列插件界面时按它筛插件声明的地址
-  KNOWWORK_PLUGIN_UI_NETWORK: ${KNOWWORK_PLUGIN_UI_NETWORK:-off}
-  KNOWWORK_PLUGIN_UI_DOMAINS: ${KNOWWORK_PLUGIN_UI_DOMAINS:-}
   KNOWWORK_MODEL_UPSTREAM_MODEL: ${KNOWWORK_MODEL_UPSTREAM_MODEL:-deepseek-chat}
   KNOWWORK_HOST_MODEL_ALIAS: ${KNOWWORK_HOST_MODEL_ALIAS:-default}
   KNOWWORK_PUBLIC_BASE_URL: ${KNOWWORK_PUBLIC_BASE_URL:-http://localhost:8080}
@@ -77,7 +74,7 @@ x-server-env: &server-env
 # 并把含 ca.pem、cert.pem、key.pem 的证书目录挂进来、填到 TLS_CERT_PATH。
 x-sandbox-env: &sandbox-env
   KNOWWORK_SANDBOX_DOCKER_ENABLED: ${KNOWWORK_SANDBOX_DOCKER_ENABLED:-false}
-  KNOWWORK_SANDBOX_IMAGE: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.2}}
+  KNOWWORK_SANDBOX_IMAGE: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.3}}
   KNOWWORK_SANDBOX_DOCKER_HOST: ${KNOWWORK_SANDBOX_DOCKER_HOST:-}
   KNOWWORK_SANDBOX_DOCKER_TLS_CERT_PATH: ${KNOWWORK_SANDBOX_DOCKER_TLS_CERT_PATH:-}
   KNOWWORK_SANDBOX_ALLOW_INTERNET: ${KNOWWORK_SANDBOX_ALLOW_INTERNET:-true}
@@ -167,7 +164,7 @@ services:
     logging: *logging
 
   runtime-host:
-    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.2}
+    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.3}
     pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
     <<: *hardening
     restart: unless-stopped
@@ -243,6 +240,7 @@ services:
       <<: [*server-env, *sandbox-env]
       # 启动时用库所有者 knowwork_owner 把库升级到最新迁移，并给运行账号 knowwork_app 授权；
       # 业务连接只用 knowwork_app（两者都非超级用户、无 BYPASSRLS，口令都在 pgpass 里）
+      KNOWWORK_BRAND_DIR: /run/knowwork/brand
       KNOWWORK_AUTO_MIGRATE: "true"
       KNOWWORK_MIGRATION_DATABASE_URL: postgresql+asyncpg://knowwork_owner@postgres:5432/knowwork
       KNOWWORK_APP_DB_ROLE: knowwork_app
@@ -253,6 +251,8 @@ services:
       KNOWWORK_INTERNAL_PORT: "8001"
     volumes:
       - secrets:/run/knowwork/secrets:ro
+      # 品牌包：首次启动前把「品牌定制」导出的 zip 放进 brand/，打开就是自己的品牌；没放就用默认的
+      - ./brand:/run/knowwork/brand:ro
       # 本机 Docker 沙箱的 docker.sock 挂载在 docker-compose.sandbox.yml 里
       # 连远端 daemon 时挂证书目录（并设 KNOWWORK_SANDBOX_DOCKER_TLS_CERT_PATH=/run/knowwork/docker-certs）：
       # - ./docker-certs:/run/knowwork/docker-certs:ro
@@ -348,7 +348,7 @@ services:
     logging: *logging
 
   gateway:
-    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-gateway:${KNOWWORK_VERSION:-v0.2.2}
+    image: ${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-gateway:${KNOWWORK_VERSION:-v0.2.3}
     pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
     <<: *hardening
     restart: unless-stopped

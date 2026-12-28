@@ -84,7 +84,7 @@ function PreviewSection({ webKey, identified }: { readonly webKey: string; reado
       </div>
       <p className="kw-secondary">
         {identified
-          ? '一张示意网页，右下角是访客看到的悬浮窗。认证访问：你登录着 KnowWork 时点开会按你本人打开、能直接问；客户拿到链接没登录，只能看样子。'
+          ? '一张示意网页，右下角是访客看到的悬浮窗。认证访问：你登录着平台时点开会按你本人打开、能直接问；客户拿到链接没登录，只能看样子。'
           : '一张示意网页，右下角是访客看到的悬浮窗，点开就能问、能传附件。链接不用登录，可以直接发给客户看效果。'}
       </p>
     </section>

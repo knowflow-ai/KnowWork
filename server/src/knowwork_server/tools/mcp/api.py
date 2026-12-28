@@ -208,7 +208,7 @@ def build_oauth_router(login: McpOAuthLogin, current_principal: Callable[..., Aw
         try:
             principal = await current_principal(request)
         except HTTPException:
-            return _back(FALLBACK_PAGE, error="登录已过期，请先登录 KnowWork，再到「设置 → 连接」重新连接")
+            return _back(FALLBACK_PAGE, error="登录已过期，请先登录，再到「设置 → 连接」重新连接")
         if principal.is_api_key:
             return _back(FALLBACK_PAGE, error="连接只能本人在页面上操作")
         annotate(actor_id=principal.user_id)

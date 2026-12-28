@@ -1,7 +1,7 @@
 /**
  * 定时任务的管理接口（宿主 HTTP 的 /v1/schedules/…，http-host.mjs 转过来，宿主令牌）：业务服务替人看自己的任务、立即运行、
  * 暂停、恢复、删除（使用端「定时任务」页，2026-12-11 起）。照个人助理（im-admin.mjs）的做法：宿主按业务服务传来的属主，
- * 以这个人为调用者（caller.mjs 的 runAsOwner）调官方 ScheduleService（@deepseek-ai/dsh-schedule 0.2.3-alpha.4 的
+ * 以这个人为调用者（caller.mjs 的 runAsOwner）调官方 ScheduleService（@deepseek-ai/dsh-schedule 0.4.0-rc.1 的
  * list、run、edit），多用户适配层（schedule.mjs）的归属规则照常生效：列表只有他的，别人的按官方「找不到」。官方逻辑不改；
  * 谁能看谁的由业务服务判（只给本人），宿主不判。新建、改规则不在这里：在对话里让智能体做。
  *

@@ -146,18 +146,21 @@ export function unarchiveConversation(conversationId: string): Promise<unknown> 
   return organize(conversationId, 'archive', false);
 }
 
-/** 搜索命中的对话：snippet 是命中的那句问话的一段，只有标题命中时为空。 */
+/** 搜索命中的对话：snippet 是命中的那句话的一段（field 说是问的话还是回答），只有标题命中时为空。 */
 export interface ConversationHit extends ConversationSummary {
   readonly snippet: string;
+  readonly field: 'title' | 'prompt' | 'response';
 }
 
-/** 侧栏的搜索：标题与每轮问的话里有 query 的对话，最近有动静的在前（回答正文不搜）。 */
+/** 侧栏的搜索：标题、每轮问的话和回答正文里有 query 的对话，最近有动静的在前。 */
 export async function searchConversations(query: string): Promise<readonly ConversationHit[]> {
   const body = await request<unknown>(workspacePath('/conversations/search'), { query: { q: query } });
   const record = isRecord(body) ? body : {};
   return listOf(record.items, (value) => {
     const summary = parseSummary(value);
-    return summary && isRecord(value) ? { ...summary, snippet: str(value.snippet) ?? '' } : undefined;
+    if (!summary || !isRecord(value)) return undefined;
+    const field = value.field === 'prompt' || value.field === 'response' ? value.field : 'title';
+    return { ...summary, snippet: str(value.snippet) ?? '', field };
   });
 }
 
@@ -460,6 +463,51 @@ export function removeQueued(conversationId: string, itemId: string): Promise<un
 /** 排队栏：把一条排着的消息插话发送（交给正在跑的这一轮）；这一轮结束了报 409 */
 export function steerQueued(conversationId: string, itemId: string): Promise<unknown> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/queue/${seg(itemId)}/steer`), {
+    method: 'POST',
+  });
+}
+
+/** 停止以后接着发排着的消息；没有排着的报 404 */
+export function resumeQueue(conversationId: string): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/queue/resume`), { method: 'POST' });
+}
+
+/** 一件后台任务最近的输出；truncated 是前面还有、没给的 */
+export interface WorkOutput {
+  readonly text: string;
+  readonly truncated: boolean;
+}
+
+export function parseWorkOutput(value: unknown): WorkOutput {
+  const { text, truncated } = (value ?? {}) as { text?: unknown; truncated?: unknown };
+  return { text: typeof text === 'string' ? text : '', truncated: truncated === true };
+}
+
+export function parseRunningWork(value: unknown): readonly string[] {
+  return Array.isArray(value)
+    ? value.flatMap((item: unknown) => {
+        const id = (item as { id?: unknown } | null)?.id;
+        return typeof id === 'string' ? [id] : [];
+      })
+    : [];
+}
+
+/** 正在进行的工作：此刻还在跑的子智能体与后台任务的编号 */
+export async function runningWork(conversationId: string): Promise<readonly string[]> {
+  return parseRunningWork(
+    await request<unknown>(workspacePath(`/conversations/${seg(conversationId)}/work`)),
+  );
+}
+
+export async function workOutput(conversationId: string, workId: string): Promise<WorkOutput> {
+  return parseWorkOutput(
+    await request<unknown>(workspacePath(`/conversations/${seg(conversationId)}/work/${seg(workId)}/output`)),
+  );
+}
+
+/** 单独停一个子智能体或后台任务；已经结束的报 404 */
+export function stopWork(conversationId: string, workId: string): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/work/${seg(workId)}/stop`), {
     method: 'POST',
   });
 }

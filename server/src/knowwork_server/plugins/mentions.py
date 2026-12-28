@@ -9,7 +9,7 @@ from collections.abc import Awaitable, Callable
 from .catalog import CATALOG, CatalogPlugin
 from .hooks import PresetPluginHooks
 
-EffectiveOf = Callable[[str, str], Awaitable[tuple[str, ...]]]
+EffectiveOf = Callable[[str, str, bool], Awaitable[tuple[str, ...]]]
 
 
 class PresetMentions:
@@ -21,10 +21,10 @@ class PresetMentions:
 
     async def usable(self, workspace_id: str, user_id: str, device: bool) -> dict[str, tuple[str, tuple[str, ...]]]:
         """这个人在云端或本机对话里能 @ 的：键 →（显示的名字，此刻能用的工具名）。发消息时按它核对。"""
-        return await self._usable(await self._enabled(workspace_id, user_id), workspace_id, user_id, device)
+        return await self._usable(await self._enabled(workspace_id, user_id, device), workspace_id, user_id, device)
 
-    async def _enabled(self, workspace_id: str, user_id: str) -> frozenset[str]:
-        return frozenset(await self._effective(workspace_id, user_id)) if self._catalog else frozenset()
+    async def _enabled(self, workspace_id: str, user_id: str, device: bool) -> frozenset[str]:
+        return frozenset(await self._effective(workspace_id, user_id, device)) if self._catalog else frozenset()
 
     async def _usable(self, on: frozenset[str], workspace_id: str, user_id: str,
                       device: bool) -> dict[str, tuple[str, tuple[str, ...]]]:
@@ -40,9 +40,8 @@ class PresetMentions:
 
     async def listing(self, workspace_id: str, user_id: str) -> list[dict]:
         """@ 菜单的候选。菜单不分云端、本机（新对话页还没定在哪执行），有一端能用就列；发消息时再按那段对话核对。"""
-        on = await self._enabled(workspace_id, user_id)
-        cloud = await self._usable(on, workspace_id, user_id, False)
-        device = await self._usable(on, workspace_id, user_id, True)
+        cloud = await self.usable(workspace_id, user_id, False)
+        device = await self.usable(workspace_id, user_id, True)
         listed = []
         for plugin in self._catalog:
             tools = {tool for side in (cloud, device) for tool in side.get(plugin.key, ("", ()))[1]}

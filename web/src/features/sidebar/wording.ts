@@ -1,7 +1,7 @@
 /**
  * 左栏用官方会话区的中文词典（dsh-client-ui-workspace 的 zh），换成我们产品的说法：官方说「会话」，我们一直说「对话」
  * （新对话、搜索对话、删除对话）；网页端的对话都在云端，官方的「未分组」叫「云端对话」；区头叫「最近」。
- * 另外是提示条的文案与按钮，照官方（@deepseek-ai/dsh-client-ui-workspace 0.2.3-alpha.4 src/client/toast/register.ts）。
+ * 另外是提示条的文案与按钮，照官方（@deepseek-ai/dsh-client-ui-workspace 0.4.0-rc.1 src/client/toast/register.ts）。
  */
 import { zh } from '@deepseek-ai/dsh-client-ui-workspace/src/client/locales.ts';
 import { translator, type Translate } from '../../official/locale';

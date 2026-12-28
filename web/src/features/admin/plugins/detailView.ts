@@ -1,7 +1,7 @@
 /** 插件详情抽屉（PluginDetail.tsx）要显示的东西，和预置、上传两种插件拼成它的办法。 */
 import type { PluginComponent, WorkspacePlugin } from '../../../api/plugins';
 import { EVERYONE } from '../grants/users';
-import { pluginTitle } from '../../plugin-ui/surface';
+import { pluginTitle } from '../../plugins/title';
 import type { DescriptionItem } from '../../../ui/DescriptionList';
 
 export interface PluginDetailView {
@@ -40,13 +40,12 @@ export function builtinDetailView(
   };
 }
 
-/** 上传的插件（空间插件、个人插件）的详情：标题照 pluginTitle（作者写的，没写用界面名，再没有用包名）；标题下写包名和版本 */
+/** 上传的插件（空间插件、个人插件）的详情：标题照 pluginTitle（作者写的，没写用包名）；标题下写包名和版本 */
 export function uploadDetailView(
   plugin: {
     readonly id: string;
     readonly name: string;
     readonly title: string;
-    readonly ui: readonly { readonly title: string }[];
     readonly version: string;
     readonly description: string;
     readonly components: readonly PluginComponent[];
@@ -55,7 +54,7 @@ export function uploadDetailView(
   admin: boolean,
 ): PluginDetailView {
   return {
-    title: pluginTitle(plugin, plugin.ui[0]?.title),
+    title: pluginTitle(plugin),
     subtitle: plugin.version ? `${plugin.name} ${plugin.version}` : plugin.name,
     description: plugin.description,
     components: plugin.components,

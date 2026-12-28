@@ -1,21 +1,24 @@
 /**
  * 插件（server/src/knowwork_server/plugins/api.py）：DSH 宿主里的官方能力，按空间、按人开关。
- * 管理员给每个插件定档：关闭、全员启用、可选（成员自己决定开不开）；成员在可选的里面自己开关。
+ * 管理员给每个插件定状态：未上架、已上架（成员在市场里自己装、自己卸）、已上架并默认安装（替成员装好，自己能卸）。
  * 改完以后新开的对话和下一次恢复的对话生效。
  */
 import { parseCommands, type ConversationCommand } from './conversations';
 import { request } from './http';
-import { parsePluginUi, type PluginUi } from './pluginUis';
 import { bool, isRecord, listOf as parseList, str, strings } from './parse';
 import { workspacePath, type Action } from './workspace';
 
 export type PluginMode = 'off' | 'on' | 'optional';
 
+/** 状态的写法；怎么改状态见管理后台的 modeActions.ts */
 export const PLUGIN_MODES: readonly { readonly value: PluginMode; readonly label: string }[] = [
-  { value: 'off', label: '关闭' },
-  { value: 'on', label: '全员启用' },
-  { value: 'optional', label: '可选' },
+  { value: 'off', label: '未上架' },
+  { value: 'optional', label: '已上架' },
+  { value: 'on', label: '已上架 · 默认安装' },
 ];
+
+export const modeLabel = (mode: PluginMode): string =>
+  PLUGIN_MODES.find((item) => item.value === mode)?.label ?? mode;
 
 /**
  * 插件详情里组件清单的一行（照 DSH 官方插件页）：插件包里装的一个插件。预置的是它用到的官方包，标题和说明照抄官方的
@@ -49,19 +52,40 @@ export interface WorkspacePlugin {
   /** 「给谁用」收窄了没有；给了谁（和空间插件同一套资源授权，预置插件只有使用一档；没收窄时含「全体成员 使用」） */
   readonly narrowed: boolean;
   readonly grants: readonly { readonly subject: string; readonly action: Action }[];
+  /** 适用于哪一端：云端对话 cloud、本机对话 device */
+  readonly targets: readonly PluginTarget[];
+  readonly category: string;
+  /** 给所有人固定到侧栏 */
+  readonly pinned: boolean;
+  /** 系统级的：管整套部署的事，不进对话、不分空间，只有启用（on）和停用（off）；只有系统管理员看得到 */
+  readonly system: boolean;
 }
 
-/** 成员看到的一行：locked 是管理员定了全员启用，自己不能关 */
-export interface MyPlugin {
+/** 侧栏固定：本人侧栏里有没有（管理员给所有人固定的，或自己固定的）、是不是管理员给所有人固定的 */
+interface Pinning {
+  readonly pinned: boolean;
+  readonly pinnedForAll: boolean;
+}
+
+const pinningOf = (r: Record<string, unknown>): Pinning => ({
+  pinned: bool(r.pinned),
+  pinnedForAll: bool(r.pinned_for_all),
+});
+
+/** 成员看到的一行：enabled 是装了没有（默认安装的、没自己卸过的也算装了） */
+export interface MyPlugin extends Pinning {
   readonly key: string;
   readonly name: string;
   readonly description: string;
   readonly enabled: boolean;
-  readonly locked: boolean;
   /** 这个插件带的 / 命令（还没建对话的新对话页靠它列命令） */
   readonly commands: readonly ConversationCommand[];
   readonly detail: string;
   readonly components: readonly PluginComponent[];
+  readonly targets: readonly PluginTarget[];
+  /** 有自己的设置页（在桌面端打开） */
+  readonly ownSettings: boolean;
+  readonly category: string;
 }
 
 const modeOf = (value: unknown): PluginMode =>
@@ -87,6 +111,10 @@ function workspacePluginOf(r: Record<string, unknown>): WorkspacePlugin | undefi
     components: componentsOf(r.components),
     narrowed: bool(r.narrowed),
     grants: parseList(r.grants, grantOf),
+    targets: targetsOf(r.targets),
+    category: str(r.category) ?? '',
+    pinned: bool(r.pinned),
+    system: r.scope === 'system',
   };
 }
 
@@ -98,10 +126,13 @@ function myPluginOf(r: Record<string, unknown>): MyPlugin | undefined {
     name: str(r.name) || key,
     description: str(r.description) ?? '',
     enabled: bool(r.enabled),
-    locked: bool(r.locked),
     commands: parseCommands(r.commands),
     detail: str(r.detail) ?? '',
     components: componentsOf(r.components),
+    targets: targetsOf(r.targets),
+    ownSettings: bool(r.own_settings),
+    category: str(r.category) ?? '',
+    ...pinningOf(r),
   };
 }
 
@@ -109,15 +140,12 @@ export async function listWorkspacePlugins(): Promise<readonly WorkspacePlugin[]
   return listOf(await request<unknown>(workspacePath('/plugins')), workspacePluginOf);
 }
 
-export async function setPluginMode(key: string, mode: PluginMode): Promise<void> {
-  await updateBuiltinPlugin(key, { mode });
-}
-
-/** 改预置插件的档、给谁用（没给的项不动；给谁用整体替换，只有使用一档） */
+/** 改预置插件的档、给谁用、给不给所有人固定到侧栏（没给的项不动；固定了就是默认安装；给谁用整体替换，只有使用一档） */
 export async function updateBuiltinPlugin(
   key: string,
   changes: {
     readonly mode?: PluginMode;
+    readonly pinned?: boolean;
     readonly grants?: readonly { readonly subject: string; readonly action: Action }[];
   },
 ): Promise<void> {
@@ -147,19 +175,10 @@ export const PLUGIN_TARGETS: readonly { readonly value: PluginTarget; readonly l
   { value: 'device', label: '本机对话' },
 ];
 
-/** 空间插件的档：传完默认关闭 */
-export const UPLOAD_MODES: readonly { readonly value: PluginMode; readonly label: string }[] = [
-  { value: 'off', label: '关闭' },
-  { value: 'on', label: '默认启用' },
-  { value: 'optional', label: '可选' },
-];
-
-/** 静态扫描出的能力（只提示）：键 → 给人看的说法 */
-/** 能力里的一项：插件在官方客户端里有自己的一页（桌面端能嵌进来打开，插槽 plugins.page） */
-export const OFFICIAL_PAGE = 'official-page';
-/** 能力里的一项：插件带了自己的配置页（同样在桌面端打开） */
+/** 能力里的一项：插件带了自己的配置页（在桌面端打开，插槽 plugins.page） */
 export const OFFICIAL_CONFIG = 'official-config';
 
+/** 静态扫描出的能力（只提示）：键 → 给人看的说法 */
 export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   fs: '用到文件接口',
   'fs-write': '写文件',
@@ -171,9 +190,6 @@ export const CAPABILITY_LABELS: Readonly<Record<string, string>> = {
   'llm-stream': '监听模型调用',
   'agent-tools': '调对话里的工具（知识库、MCP）',
   subagents: '派子智能体',
-  // 界面在清单里声明了能连、能加载资源的外部地址（宿主代码的「联网」是上面那项）
-  'ui-network': '界面联网',
-  [OFFICIAL_PAGE]: '有自己的页面',
   [OFFICIAL_CONFIG]: '有配置页',
 };
 
@@ -185,8 +201,36 @@ export type UploadStatus = 'checking' | 'ready' | 'failed';
 const statusOf = (value: unknown): UploadStatus =>
   value === 'checking' || value === 'failed' ? value : 'ready';
 
+/** 插件的页面占我们界面的哪些位置：左栏菜单和整页 page、对话右侧 pane */
+export type PluginPlace = 'page' | 'pane';
+
+export interface PluginPageInfo {
+  readonly places: readonly PluginPlace[];
+  /** 还登记了官方客户端的别的位置，这里不显示 */
+  readonly ignored: readonly string[];
+  /** 后端开放给页面调的方法（试装时读出来的） */
+  readonly methods: readonly string[];
+  /** 页面代码里写着的外部地址 */
+  readonly hosts: readonly string[];
+}
+
+function pageOf(value: unknown): PluginPageInfo | undefined {
+  if (!isRecord(value) || !isRecord(value.client)) return undefined;
+  const { client } = value;
+  return {
+    places: strings(client.places).filter(
+      (place): place is PluginPlace => place === 'page' || place === 'pane',
+    ),
+    ignored: strings(client.ignored),
+    methods: strings(value.methods),
+    hosts: strings(client.hosts),
+  };
+}
+
 export interface UploadedPlugin {
   readonly id: string;
+  /** 市场里按它筛；没填为空 */
+  readonly category: string;
   /** 包名 */
   readonly name: string;
   /** 作者在语言文件里写的标题；没写为空，界面上显示包名 */
@@ -214,12 +258,8 @@ export interface UploadedPlugin {
   readonly submitted: boolean;
   /** 个人插件：管理员退回了最近一次提交，这是原因；没退回为空 */
   readonly rejection: string;
-  /** 界面清单（package.json 的 knowwork.ui）：界面放在哪、对话卡片绑哪些工具 */
-  readonly ui: readonly PluginUi[];
-  /** 只给界面调的工具（智能体看不到） */
-  readonly appOnlyTools: readonly string[];
-  /** 包里带了官方客户端的界面：我们的页面不显示，工具和技能照常 */
-  readonly officialClient: boolean;
+  /** 它的页面：上架的人看它占哪些位置、能做什么；没有页面为 undefined */
+  readonly page?: PluginPageInfo;
   /** 从哪来：upload 上传的、npm 从 npm 添加的 */
   readonly source: 'upload' | 'npm';
   /** 正在从 npm 取这一版（还没有压缩包） */
@@ -230,11 +270,12 @@ export interface UploadedPlugin {
   readonly cloudBlockers: readonly string[];
   /** 装上以后要知道的（只改官方界面的装上没有效果这类） */
   readonly notes: readonly string[];
+  /** 给所有人固定到侧栏 */
+  readonly pinned: boolean;
 }
 
 export interface PluginSettings {
   readonly allowPersonal: boolean;
-  readonly allowPersonalDevice: boolean;
   readonly blocked: readonly string[];
 }
 
@@ -244,15 +285,15 @@ export interface WorkspaceUploads {
   readonly settings: PluginSettings;
   /** 这个部署开没开试装：开了空间插件试装通过才给云端对话用（进共享宿主），没开只在本机对话（桌面端）里生效 */
   readonly cloudAvailable: boolean;
-  /** 部署开没开插件界面联网：没开时界面在清单里声明的地址不生效 */
-  readonly uiNetwork: boolean;
   /** 能不能从 npm 添加（取包在会话沙箱里做，部署没开沙箱就不行） */
   readonly npmAvailable: boolean;
 }
 
-/** 「我的插件」里上传的一行 */
-export interface MyUpload {
+/** 上传的插件里我看得到的一行：管理员给我的空间插件、我自己装的 */
+export interface MyUpload extends Pinning {
   readonly id: string;
+  /** 市场里按它筛；没填为空 */
+  readonly category: string;
   readonly name: string;
   readonly title: string;
   readonly version: string;
@@ -265,18 +306,13 @@ export interface MyUpload {
   readonly reason: string;
   readonly tools: readonly string[];
   readonly enabled: boolean;
-  readonly locked: boolean;
   readonly blocked: boolean;
   /** 自己装的：已经提交给管理员 */
   readonly submitted: boolean;
   /** 自己装的：管理员退回了最近一次提交，这是原因；没退回为空 */
   readonly rejection: string;
-  /** 界面清单（package.json 的 knowwork.ui）：界面放在哪、对话卡片绑哪些工具 */
-  readonly ui: readonly PluginUi[];
-  /** 只给界面调的工具（智能体看不到） */
-  readonly appOnlyTools: readonly string[];
-  /** 包里带了官方客户端的界面：我们的页面不显示，工具和技能照常 */
-  readonly officialClient: boolean;
+  /** 它的页面：占哪些位置、能做什么；没有页面为 undefined */
+  readonly page?: PluginPageInfo;
   /** 待生效的新版本（同名再传、原来那一版能用时单独试装，通过了才换上）；没有为 undefined */
   readonly update?: PluginUpdate;
 }
@@ -296,11 +332,10 @@ const updateOf = (value: unknown): PluginUpdate | undefined =>
 export interface MyUploads {
   readonly plugins: readonly MyUpload[];
   readonly canInstall: boolean;
-  readonly canInstallDevice: boolean;
   /** 部署开没开试装：开了，管理员给我的空间插件能在云端对话里用（个人插件只给本机） */
   readonly cloudAvailable: boolean;
-  /** 部署开没开插件界面联网 */
-  readonly uiNetwork: boolean;
+  /** 能不能从 npm 装（取包在会话沙箱里做，部署没开沙箱就不行） */
+  readonly npmAvailable: boolean;
 }
 
 const targetsOf = (value: unknown): readonly PluginTarget[] =>
@@ -314,6 +349,7 @@ function uploadedOf(value: unknown): UploadedPlugin | undefined {
   return {
     id,
     name,
+    category: str(value.category) ?? '',
     title: str(value.title) ?? '',
     version: str(value.version) ?? '',
     description: str(value.description) ?? '',
@@ -331,14 +367,13 @@ function uploadedOf(value: unknown): UploadedPlugin | undefined {
     blocked: bool(value.blocked),
     submitted: bool(value.submitted),
     rejection: str(value.rejection) ?? '',
-    ui: parseList(value.ui, parsePluginUi),
-    appOnlyTools: strings(value.app_only_tools),
-    officialClient: bool(value.official_client),
+    page: pageOf(value.page),
     source: value.source === 'npm' ? 'npm' : 'upload',
     fetching: bool(value.fetching),
     update: updateOf(value.update),
     cloudBlockers: strings(value.cloud_blockers),
     notes: strings(value.notes),
+    pinned: bool(value.pinned),
   };
 }
 
@@ -350,6 +385,7 @@ function myUploadOf(value: unknown): MyUpload | undefined {
   return {
     id,
     name,
+    category: str(value.category) ?? '',
     title: str(value.title) ?? '',
     version: str(value.version) ?? '',
     description: str(value.description) ?? '',
@@ -361,13 +397,11 @@ function myUploadOf(value: unknown): MyUpload | undefined {
     reason: str(value.reason) ?? '',
     tools: strings(value.tools),
     enabled: bool(value.enabled),
-    locked: bool(value.locked),
     blocked: bool(value.blocked),
     submitted: bool(value.submitted),
     rejection: str(value.rejection) ?? '',
-    ui: parseList(value.ui, parsePluginUi),
-    appOnlyTools: strings(value.app_only_tools),
-    officialClient: bool(value.official_client),
+    page: pageOf(value.page),
+    ...pinningOf(value),
     ...(updateOf(value.update) ? { update: updateOf(value.update) } : {}),
   };
 }
@@ -376,7 +410,6 @@ function settingsOf(value: unknown): PluginSettings {
   const r = isRecord(value) ? value : {};
   return {
     allowPersonal: bool(r.allow_personal, true),
-    allowPersonalDevice: bool(r.allow_personal_device, true),
     blocked: strings(r.blocked),
   };
 }
@@ -391,7 +424,6 @@ export async function listWorkspaceUploads(): Promise<WorkspaceUploads> {
     memberPlugins: parseList(r.member_plugins, uploadedOf),
     settings: settingsOf(r.settings),
     cloudAvailable: bool(r.cloud_available),
-    uiNetwork: bool(r.ui_network),
     npmAvailable: bool(r.npm_available),
   };
 }
@@ -427,7 +459,10 @@ export async function updateWorkspacePlugin(
   id: string,
   changes: {
     readonly mode?: PluginMode;
+    /** 给所有人固定到侧栏；固定了就是默认安装 */
+    readonly pinned?: boolean;
     readonly targets?: readonly PluginTarget[];
+    readonly category?: string;
     /** 给谁用（带档位），整体替换 */
     readonly grants?: readonly { readonly subject: string; readonly action: Action }[];
   },
@@ -447,7 +482,6 @@ export async function savePluginSettings(settings: PluginSettings): Promise<void
     method: 'PUT',
     body: {
       allow_personal: settings.allowPersonal,
-      allow_personal_device: settings.allowPersonalDevice,
       blocked: settings.blocked,
     },
   });
@@ -459,17 +493,40 @@ export async function listMyUploads(): Promise<MyUploads> {
   return {
     plugins: parseList(r.plugins, myUploadOf),
     canInstall: bool(r.can_install, true),
-    canInstallDevice: bool(r.can_install_device, true),
     cloudAvailable: bool(r.cloud_available),
-    uiNetwork: bool(r.ui_network),
+    npmAvailable: bool(r.npm_available),
   };
 }
 
-export async function uploadMyPlugin(archive: Blob, targets: readonly PluginTarget[]): Promise<void> {
-  await request<unknown>(workspacePath(`/me/plugins/uploads${targetQuery(targets)}`), {
+export async function uploadMyPlugin(archive: Blob): Promise<void> {
+  await request<unknown>(workspacePath('/me/plugins/uploads'), {
     method: 'POST',
     raw: archive,
     contentType: 'application/octet-stream', // .tgz、.zip 都收，格式由业务服务看内容认
+  });
+}
+
+/** 从 npm 装给自己用：先登记，后台取包、检查，好了桌面端照清单装上；装过的是升级 */
+export async function addMyNpmPlugin(name: string, version: string): Promise<void> {
+  await request<unknown>(workspacePath('/me/plugins/uploads/npm'), {
+    method: 'POST',
+    body: { name, version },
+  });
+}
+
+/** 固定到我的侧栏，或取消；管理员给所有人固定的也能取消，只影响自己 */
+export async function pinMyPlugin(key: string, pinned: boolean): Promise<void> {
+  await request<unknown>(workspacePath(`/me/plugins/${encodeURIComponent(key)}/pin`), {
+    method: 'PUT',
+    body: { pinned },
+  });
+}
+
+/** 上传的插件，同 pinMyPlugin */
+export async function pinMyUpload(id: string, pinned: boolean): Promise<void> {
+  await request<unknown>(workspacePath(`/me/plugins/uploads/${encodeURIComponent(id)}/pin`), {
+    method: 'PUT',
+    body: { pinned },
   });
 }
 
@@ -486,7 +543,7 @@ export async function deleteMyPlugin(id: string): Promise<void> {
   });
 }
 
-/** 把我装的个人插件提交给管理员：管理员可以把它转成空间插件、授权给别人 */
+/** 把我装的个人插件提交给管理员：管理员通过后上架 */
 export async function submitMyPlugin(id: string): Promise<void> {
   await request<unknown>(workspacePath(`/me/plugins/uploads/${encodeURIComponent(id)}/submit`), {
     method: 'POST',
@@ -502,7 +559,7 @@ export async function withdrawMyPlugin(id: string): Promise<void> {
 
 /**
  * 上传插件的说明文档（上传时从包里读的 Markdown）。admin：插件管理页，能看空间里的任何一个；
- * 否则走「我的插件」，只能看给了我的和我自己装的。
+ * 否则只能看给了我的和我自己装的。
  */
 export async function fetchUploadDetail(id: string, admin: boolean): Promise<string> {
   const base = admin ? '/plugins/uploads' : '/me/plugins/uploads';
@@ -518,10 +575,11 @@ export async function rejectMemberPlugin(id: string, reason: string): Promise<vo
   });
 }
 
-/** 管理员把成员的个人插件转成空间插件（同一份压缩包，转完默认启用、给全体成员） */
-export async function adoptMemberPlugin(id: string): Promise<void> {
+/** 管理员通过成员提交的插件（同一份压缩包变成空间插件，直接上架、给全体成员；已有同名的是升级），一并定要不要默认安装 */
+export async function adoptMemberPlugin(id: string, defaultInstall: boolean): Promise<void> {
   await request<unknown>(workspacePath(`/plugins/uploads/${encodeURIComponent(id)}/adopt`), {
     method: 'POST',
+    body: { default_install: defaultInstall },
   });
 }
 

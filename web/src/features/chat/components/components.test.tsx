@@ -303,6 +303,19 @@ describe('Composer', () => {
     expect(onSteerQueue).toHaveBeenCalledTimes(1);
   });
 
+  it('停止以后还有排着的消息：输入框空着时发送按钮是「继续发送队列」；打了字就还是发送', async () => {
+    const onSend = vi.fn(async () => undefined);
+    const onResumeQueue = vi.fn(async () => undefined);
+    renderWithApp(<Composer running={false} queued={1} onResumeQueue={onResumeQueue} onSend={onSend} />);
+    await userEvent.click(screen.getByRole('button', { name: '继续发送队列' }));
+    expect(onResumeQueue).toHaveBeenCalledTimes(1);
+    expect(onSend).not.toHaveBeenCalled();
+    await userEvent.type(screen.getByRole('textbox'), '先看这个');
+    await userEvent.click(screen.getByRole('button', { name: '发送' }));
+    await waitFor(() => expect(onSend).toHaveBeenCalledWith('先看这个', 'followup', [], []));
+    expect(onResumeQueue).toHaveBeenCalledTimes(1);
+  });
+
   it('附件：选文件后马上传上去、显示在输入框上方，可以移除（服务端那份也删），随消息发出后清空；超过 20 MiB 的不加入', async () => {
     let uploaded = 0;
     const { calls, fetchMock } = routeFetch({

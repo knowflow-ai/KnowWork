@@ -49,7 +49,7 @@ afterEach(() => vi.unstubAllGlobals());
 
 // 后台自动拉的不算：同 ChatPage 的测试，另有输入框上面「别的对话在等你」读的会话列表、看着的对话标已读
 const own = (url: string) =>
-  !/\/(artifacts|mention-options|feedback|answer-modes|plugin-uis|read)$/.test(url) &&
+  !/\/(artifacts|mention-options|feedback|answer-modes|conversations\/[^/]+\/plugins|read)$/.test(url) &&
   !url.includes('/conversations?');
 
 describe('EmbeddedChat', () => {

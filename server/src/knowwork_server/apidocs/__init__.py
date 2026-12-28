@@ -27,7 +27,7 @@ OPENAPI_PATH = "/api/openapi.json"
 STATIC = Path(__file__).with_name("static")
 WORKSPACE = "/api/workspaces/{workspace_id}/"
 
-DESCRIPTION = """KnowWork 的全部接口。
+DESCRIPTION = """平台的全部接口。
 
 - **认证**：浏览器登录后带 Cookie（`kw_session`）；程序调用用 API Key，放在请求头 `Authorization: Bearer ak_…`。
   API Key 在「个人设置 → API Key」新建，建的时候选权限范围，只能调范围内的接口。
@@ -76,13 +76,14 @@ TAGS: tuple[tuple[str, str], ...] = (
     ("成员与权限", "成员、部门、用户组、邀请、授权"),
     ("模型", "模型厂商、模型与文档解析服务（系统管理员）"),
     ("空间管理", "多个工作空间（系统管理员）"),
+    ("左栏菜单", "使用端左栏显示哪些菜单、什么顺序：成员读，空间管理员改"),
     ("系统设置", "品牌、系统信息"),
     ("用量", "用量统计"),
     ("问答大盘", "问答数据汇总"),
     ("运行记录", "管理员看各会话的运行详情"),
     ("后台任务", "任务队列的运行面板（系统管理员）"),
     ("内容安全", "敏感词：员工发给模型的内容、模型的回答与工具参数命中就拦下"),
-    ("插件", "DSH 宿主里的官方能力：管理员给空间定档，成员自己开关"),
+    ("插件", "DSH 宿主里的官方能力：管理员上架，成员自己装、自己卸"),
     ("审计", "审计日志"),
     ("账号与登录", "登录、单点登录、邀请、API Key"),
     ("初始化", "首次部署时创建第一个管理员"),
@@ -92,9 +93,9 @@ TAGS: tuple[tuple[str, str], ...] = (
 _SEGMENTS = {
     "conversations": "对话", "attachments": "对话", "answer-modes": "对话", "chat-models": "对话", "runs": "运行记录", "usage": "用量", "insights": "问答大盘", "channels": "渠道", "assistant": "渠道",
     "knowledge-sources": "知识源", "knowledge-bases": "知识源", "mcp-servers": "工具（MCP）", "enterprise-mcp": "工具（MCP）", "skills": "技能",
-    "skill-submissions": "技能", "platform-skills": "技能", "workflow-runs": "工作流", "jobs": "后台任务", "audit-logs": "审计", "content-safety": "内容安全", "plugins": "插件", "plugin-uis": "插件", "web-search": "插件", "members": "成员与权限",
+    "skill-submissions": "技能", "platform-skills": "技能", "workflow-runs": "工作流", "jobs": "后台任务", "audit-logs": "审计", "content-safety": "内容安全", "plugins": "插件", "plugin-pages": "插件", "web-search": "插件", "members": "成员与权限",
     "departments": "成员与权限", "groups": "成员与权限", "grants": "成员与权限", "invitations": "成员与权限",
-    "users": "成员与权限", "org-departments": "成员与权限", "member-rules": "成员与权限",
+    "users": "成员与权限", "org-departments": "成员与权限", "member-rules": "成员与权限", "menu": "左栏菜单",
 }
 
 # 不用认证就能调的
@@ -165,7 +166,7 @@ def _operation(path: str, operation: dict[str, Any]) -> None:
 
 
 def build_schema(app: FastAPI, mcp: Sequence[McpServer] = ()) -> dict[str, Any]:
-    schema = get_openapi(title="KnowWork 接口文档", version=app.version, description=DESCRIPTION + mcp_description(mcp),
+    schema = get_openapi(title="接口文档", version=app.version, description=DESCRIPTION + mcp_description(mcp),
                          routes=app.routes)
     for path, item in schema.get("paths", {}).items():
         for method, operation in item.items():
@@ -205,7 +206,7 @@ def install(app: FastAPI, mcp: Sequence[McpServer] = ()) -> None:
     @app.get(DOCS_PATH, include_in_schema=False)
     async def docs() -> HTMLResponse:
         return get_swagger_ui_html(
-            openapi_url=OPENAPI_PATH, title="KnowWork 接口文档",
+            openapi_url=OPENAPI_PATH, title="接口文档",
             swagger_js_url=f"{DOCS_PATH}/assets/swagger-ui-bundle.js",
             swagger_css_url=f"{DOCS_PATH}/assets/swagger-ui.css", swagger_favicon_url="/favicon.ico",
             swagger_ui_parameters={"docExpansion": "none", "persistAuthorization": True, "filter": True,

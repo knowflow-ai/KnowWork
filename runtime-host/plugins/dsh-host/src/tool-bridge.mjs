@@ -71,7 +71,7 @@ export function apply(ctx, config) {
   function definitionOf(tool) {
     const definition = {
       // 在宿主进程里经业务服务执行，不碰会话沙箱（官方 ToolDefinition.environment 的说法）
-      environment: 'independent',
+      host: 'independent',
       name: tool.name,
       description: tool.description,
       parameters: tool.inputSchema,

@@ -1,5 +1,5 @@
 /**
- * 回答正文渲染：直接用官方 MarkdownText（@deepseek-ai/dsh-client-ui-primitives 0.2.3-alpha.4 的 markdown/：增量流式解析、
+ * 回答正文渲染：直接用官方 MarkdownText（@deepseek-ai/dsh-client-ui-primitives 0.4.0-rc.1 的 markdown/：增量流式解析、
  * 中文加粗、代码高亮、公式、表格、文件链接、图片，排版都是官方的）。
  * 我们的协议经官方留的口子接进去，不改官方组件：
  * - 引用 [n]、知识库图片 [IMG:n:j]：先改写成官方认的链接与图片（citations.ts）；引用链接的点击在外层接住，弹我们的
@@ -159,7 +159,14 @@ export function Markdown({ text, sources, streaming = false, files = NO_FILES }:
       onAuxClickCapture={stayOnCitation}
     >
       <MarkdownDelegateProvider openFile={openFile} renderCode={renderCode}>
-        <MarkdownText text={marked} streaming={streaming} labels={LABELS} fileMentions={fileMentions} />
+        {/* 写完的正文能选中引用（QuoteSelection）；还在写的文字会变，不给选 */}
+        <MarkdownText
+          text={marked}
+          streaming={streaming}
+          labels={LABELS}
+          fileMentions={fileMentions}
+          textInteractionSource={!streaming}
+        />
       </MarkdownDelegateProvider>
       {cited ? (
         <Citation

@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, UniqueConstraint, func
+from sqlalchemy import BigInteger, Boolean, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
@@ -86,6 +86,8 @@ class RunSummary(Base):
     facts: Mapped[dict] = mapped_column(JSONB, default=dict)
     # 这一轮停下来在等人：approval（审批）| input（提问）；不在等为空。侧栏「等你」读它（summaries.RunSummaries.projected 写）
     waiting: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    # 最后一条回答的文字，去掉了 Markdown 记号（search.searchable）：侧栏搜索用。可能很长，列表读汇总时不带出来
+    answer: Mapped[str] = mapped_column(Text, default="", server_default="", deferred=True)
 
 
 class ConversationRead(Base):

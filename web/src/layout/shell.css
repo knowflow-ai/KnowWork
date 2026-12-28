@@ -1,5 +1,5 @@
 /*
- * 使用端左栏外壳（layout/Sidebar.tsx、AppLayout.tsx）的几何与行为，照官方：左栏外壳 dsh-client-ui-sidebar 0.2.3-alpha.4
+ * 使用端左栏外壳（layout/Sidebar.tsx、AppLayout.tsx）的几何与行为，照官方：左栏外壳 dsh-client-ui-sidebar 0.4.0-rc.1
  * 的 SidebarRoot.module.css，布局 dsh-client-ui-layout 的 AppFrame.module.css（抽屉），主题 dsh-client-ui-theme 的
  * styles/scrollbar.css（滚动条）。照抄的几段登记在 runtime-host/official-copies.json，升级 DSH 后对照同步。
  * 管理后台的侧栏也用 .kw-sidebar，这里的规则都挂在 .kw-sidebar-app 上，不碰它。
@@ -38,6 +38,54 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+/* 入口下面固定的几项（SidebarPins）：比入口缩进一格，图标块和入口图标差不多大 */
+.kw-sidebar-pins {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.kw-sidebar.kw-sidebar-app .kw-sidebar-pin {
+  padding-inline-start: 20px;
+}
+
+.kw-sidebar-pin-mark {
+  width: 20px;
+  height: 20px;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-text-xs-size);
+}
+
+.kw-sidebar-pins-more {
+  color: var(--color-text-tertiary);
+}
+
+/* 「更多」里的菜单（弹层在侧栏外面，行高、图标同侧栏入口；侧栏菜单设置页的预览也用它） */
+.kw-sidebar-more {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 60vh;
+  overflow-y: auto;
+  padding: 6px;
+}
+
+.kw-sidebar-more .kw-sidebar-link {
+  min-height: 32px;
+  padding: 5px 10px;
+  line-height: 22px;
+}
+
+.kw-sidebar-more .kw-sidebar-link > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
+.kw-sidebar-more .kw-sidebar-pin {
+  padding-inline-start: 24px;
 }
 
 /* 新对话的快捷键：平时不显示，悬停或键盘聚焦时出现在右边（官方 .newSessionShortcut） */
@@ -129,7 +177,7 @@
 /*
  * 滚动条：官方主题的滚动条皮肤（styles/scrollbar.css）只用在左栏里，全站其他地方还是浏览器自己的。
  * 官方会话列表的内距是按 5px 细滚动条算的，浏览器自带的（Windows 上约 15px）会把排版挤歪。
- * 指针不在栏里时颜色换成透明、停 0.5 秒再淡出（官方 .quietBars）；颜色登记成可过渡的属性才淡得出来。
+ * 指针不在栏里时会话列表的滚动条淡出，样式在官方会话区里；这两个颜色登记成可过渡的属性才淡得出来。
  */
 @property --dsh-scrollbar-thumb {
   syntax: '<color>';
@@ -141,15 +189,6 @@
   syntax: '<color>';
   inherits: true;
   initial-value: transparent;
-}
-
-.kw-sidebar.kw-sidebar-app.is-quiet-bars {
-  --dsh-scrollbar-thumb: transparent;
-  --dsh-scrollbar-thumb-hover: transparent;
-  transition:
-    --dsh-scrollbar-thumb 200ms linear 500ms,
-    --dsh-scrollbar-thumb-hover 200ms linear 500ms,
-    width 160ms ease;
 }
 
 @supports not selector(::-webkit-scrollbar) {
@@ -366,10 +405,5 @@
   .kw-shell.is-drawer:not(.is-drawer-open) .kw-sidebar-app,
   .kw-drawer-mask {
     transition: none;
-  }
-
-  /* 停顿不算动效：留着停顿，只去掉淡出 */
-  .kw-sidebar.kw-sidebar-app.is-quiet-bars {
-    transition-duration: 0s;
   }
 }

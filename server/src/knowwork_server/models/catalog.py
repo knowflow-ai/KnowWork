@@ -15,7 +15,8 @@ from .tables import Model, ModelProvider
 # 宿主请求模型时用的名字，落到「对话默认模型」：管理员在「管理 → 模型」里选的那个（defaults.py）；没选或选的不能用时，
 # 别名正好叫 default 的，再没有就用平台里最早添加、已启用的对话模型，这样管理员加完模型不用知道这个名字。
 DEFAULT_ALIAS = "default"
-CHAT_DEFAULT = "chat"  # 默认模型的用途：对话默认（另一个 background 见 defaults.py）
+CHAT_DEFAULT = "chat"  # 默认模型的两种用途：对话默认、后台任务（各管什么见 defaults.py）
+BACKGROUND_DEFAULT = "background"
 
 
 def _lookup(snapshot: CatalogSnapshot, alias: str) -> tuple[ModelEntry, ProviderEntry] | None:
@@ -27,6 +28,13 @@ def _lookup(snapshot: CatalogSnapshot, alias: str) -> tuple[ModelEntry, Provider
     if found is None and alias == DEFAULT_ALIAS:
         found = snapshot.first_enabled_chat()
     return found
+
+
+def _background(snapshot: CatalogSnapshot) -> tuple[ModelEntry, ProviderEntry] | None:
+    """后台任务选的、能用、又换得过去的那个：别名正好叫 default 的换不过去（请求名 default 落到的是对话默认），
+    跟对话默认一样，算没选。"""
+    found = snapshot.picked(BACKGROUND_DEFAULT)
+    return None if found is None or found[0].alias == DEFAULT_ALIAS else found
 
 
 class ProviderMixin(CatalogCore):
@@ -208,8 +216,10 @@ class ModelMixin(ProviderMixin):
         snapshot = await self._snapshot.get()
         default = _lookup(snapshot, DEFAULT_ALIAS)
         default_id = default[0].id if default is not None and default[0].enabled and default[1].enabled else None
+        background = _background(snapshot)
+        background_id = None if background is None else background[0].id
         return tuple(ChatModel(alias=m.alias, name=m.name, vision="vision" in m.capabilities, default=m.id == default_id,
-                               context_length=m.context_length, max_output_tokens=m.max_output_tokens)
+                               background=m.id == background_id, context_length=m.context_length, max_output_tokens=m.max_output_tokens)
                      for m in snapshot.models
                      if m.enabled and "chat" in m.capabilities
                      and (p := snapshot.providers.get(m.provider_id)) is not None and p.enabled

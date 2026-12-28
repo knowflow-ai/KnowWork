@@ -14,7 +14,7 @@
 
 import { createServer } from 'node:http'
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
-import { createPluginTools } from './plugin-tools.mjs'
+import { callBackend, pageMethods } from './plugin-backend.mjs'
 import { UnknownPlugin, createPluginPresets } from './plugin-presets.mjs'
 import { UploadUnavailable, createUploadedPlugins } from './uploaded-plugins.mjs'
 import { createCommands } from './commands.mjs'
@@ -24,6 +24,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { credentialRef } from '@deepseek-ai/dsh-credentials'
 import { createAnswers } from './answers.mjs'
 import { createQueue } from './queue.mjs'
+import { createWork } from './work.mjs'
 import { sessionActivity, stopSessionActivity } from './session-activity.mjs'
 import { createWorkspaceFiles } from './workspace-files.mjs'
 import { createImAdmin } from './multi-user/im-admin.mjs'
@@ -31,14 +32,14 @@ import { createScheduleAdmin } from './multi-user/schedule-admin.mjs'
 import { hostMount } from './workpath.mjs'
 import { EPOCH, LIVE_SOURCE, ROOT_SOURCE, childIdOfKey, childSessionsOf, deliver, dropSession, getSession, mergeByTime, publish, publishLive, resolveRootSession, sourceOf } from './state.mjs'
 import { createIdleTracker, idleMsOf, releasable, sweepMsOf } from './idle-sessions.mjs'
-import { bundledCandidates } from './bundled-skills.mjs'
+import { bundledCandidates, bundledContents } from './bundled-skills.mjs'
 import { readLog, restoreLog } from './session-log-restore.mjs'
 
 import { deploymentTimeZone } from './message-source.mjs'
 import { liveFrame } from './live-frame.mjs'
 import { createModelCatalog, modelListOf } from './model-catalog.mjs'
 import { createTurnImages } from './turn-images.mjs'
-import { HostError as HttpError, checkSessionId, createTurnIntake, provision, requireString, sessionContractOf, toolTokenOf } from './intake.mjs'
+import { HostError as HttpError, checkSessionId, createTurnIntake, provision, requireString, sessionContractOf, toolTokenOf, uploadsOf } from './intake.mjs'
 
 // DSH 版本号随 /health 一起报给业务服务，系统信息页显示（所有 @deepseek-ai 包锁在同一版本）
 const DSH_VERSION = createRequire(import.meta.url)('@deepseek-ai/dsh/package.json').version
@@ -178,7 +179,6 @@ export function apply(ctx, config) {
   // 用户的 / 命令（commands.mjs，官方 dsh-commands，环境层里挂着）
   const commands = createCommands(() => ctx.get('commands'))
   const workspaceFiles = createWorkspaceFiles(ctx)
-  const pluginTools = createPluginTools(ctx)
 
   // 官方会话日志里的事件（根会话的，和它的子 Agent 的）推给这段会话的订阅方：游标是官方序号，按来源各记各的
   ctx.on('session/event', (session, event) => {
@@ -334,9 +334,13 @@ export function apply(ctx, config) {
     return { goal: { goalId: String(goal.id), revision: goal.revision, phase: goal.phase, armed: goal.activation === 'armed' } }
   }
 
-  async function cancel(sessionId) {
+  /**
+   * 停止正在跑的一轮。keepQueue：用户在页面上点的停止照官方（dsh-api-session-controller 的 cancel）留着排队的消息，等用户
+   * 「继续发送」（queue.mjs 的 resumeQueue）；归档、收回凭据这类内部停止不给，排着的一起取消
+   */
+  async function cancel(sessionId, { keepQueue = false } = {}) {
     const agent = liveAgent(sessionId)
-    agent.cancel({ kind: 'user' })
+    agent.cancel({ kind: 'user' }, { keepInbox: keepQueue === true })
     let timer
     const settled = await Promise.race([
       agent.whenIdle().then(() => true),
@@ -385,9 +389,10 @@ export function apply(ctx, config) {
    * 宿主重启后位置照旧有效。开头先给一帧 host/instance（宿主的实例号）：业务服务只用它判断要不要补发令牌；积压之后给一帧此刻的 Agent 状态。
    * 进程内的帧（来源 live）不带序号、不补积压。
    */
-  function streamEvents(sessionId, url, req, res) {
+  async function streamEvents(sessionId, url, req, res) {
     const state = getSession(sessionId)
-    if (state === undefined || closing.has(sessionId)) throw new HttpError(404, 'session_not_found', `会话不存在：${sessionId}`)
+    if (state === undefined) return await replayStored(sessionId, url, res)
+    if (closing.has(sessionId)) throw new HttpError(404, 'session_not_found', `会话不存在：${sessionId}`)
     if (state.subscribers.size >= MAX_SUBSCRIBERS_PER_SESSION) throw new HttpError(429, 'too_many_subscribers', '订阅过多')
     const positions = positionsOf(url.searchParams.getAll('after'))
 
@@ -420,6 +425,40 @@ export function apply(ctx, config) {
     const heartbeat = setInterval(() => { if (!res.write('\n')) subscriber.end() }, HEARTBEAT_MS)
     state.subscribers.add(subscriber)
     req.on('close', () => subscriber.end())
+  }
+
+  /**
+   * 会话没开着（宿主重启过、空闲释放了）时读它存着的日志：把位置之后的给完就结束，不启动 Agent、不把会话打开。照官方会话控制器
+   * 看旧会话的做法（ctx.sessionQuery.observeSession）：最后一轮没结束的，官方读的时候补上收尾（中断），恢复打开时写进日志的
+   * 是同样序号的同一份，接着聊不会重复。位置之后没有了照「会话不存在」回，业务服务的事件泵据此退出。
+   */
+  async function replayStored(sessionId, url, res) {
+    const positions = positionsOf(url.searchParams.getAll('after'))
+    const missing = () => new HttpError(404, 'session_not_found', `会话不存在：${sessionId}`)
+    let observation
+    try {
+      observation = await ctx.get('sessionQuery')?.observeSession(brandString(sessionId), { projectionMode: 'none' })
+    } catch (error) {
+      if (error?.code === 'SESSION_QUERY_SESSION_NOT_FOUND') throw missing()
+      // 日志坏了再读多少次也一样：照「会话不在」回，报 500 的话业务服务会一直重试
+      if (error?.code === 'SESSION_QUERY_CORRUPT_SESSION') {
+        ctx.logger.warn('stored session %s cannot be read: %s', sessionId, error.message)
+        throw missing()
+      }
+      throw error
+    }
+    // 读的这会儿被打开了（source 是 live）：下次来走上面的实时流
+    if (observation === undefined) throw missing()
+    using lease = observation
+    if (lease.source !== 'prepared') throw missing()
+    const from = positions.get(ROOT_SOURCE) ?? -1
+    const rest = lease.events.filter(event => event.seq > from)
+    if (rest.length === 0) throw missing()
+    res.writeHead(200, { 'content-type': 'application/x-ndjson; charset=utf-8', 'cache-control': 'no-store' })
+    for (const event of rest) res.write(`${JSON.stringify(durableFrame({ id: sessionId }, sessionId, event))}\n`)
+    // 同实时流：积压之后给一帧状态。没开着就是没在跑，业务服务据此清掉逐字输出到一半的那段
+    res.write(`${JSON.stringify({ epoch: LIVE_SOURCE, cursor: 0, kind: 'agent/status', time: Date.now(), data: { status: 'idle' } })}\n`)
+    res.end()
   }
 
   /**
@@ -470,6 +509,7 @@ export function apply(ctx, config) {
   // 审批与提问的决定经业务服务交来，收法和本机宿主经主进程收的是同一份（answers.mjs）
   const answers = createAnswers(ctx, { agentOf: liveAgent })
   const queue = createQueue({ agentOf: liveAgent })
+  const work = createWork(ctx)
   // 个人助理的机器人管理（官方 IM 接入服务，按业务服务给的属主记账，multi-user/im-admin.mjs）
   const imAdmin = createImAdmin(ctx)
   // 定时任务的管理（官方 ScheduleService，按业务服务给的属主调，multi-user/schedule-admin.mjs）
@@ -483,14 +523,27 @@ export function apply(ctx, config) {
    * 宿主里的插件和登记了的工具：业务服务试装上传的插件时读（hosts/trial.py）。插件状态用官方插件清单的读法
    * （@deepseek-ai/dsh-host-plugin-inventory 的 readPluginInventory，每次直接读加载器：激活了、失败了带原因）；
    * 工具是全局登记处里此刻看得到的名字（官方登记处不记是谁登记的，业务服务拿不带插件的宿主当基线比出新增的）。
+   * service 是插件后端的服务名：给了就一并交回它给页面用的方法，宿主里没有这个服务就不带 methods。
    */
-  async function pluginInventory() {
+  async function pluginInventory(service) {
     const { entries } = await readPluginInventory(ctx, (specifier, parentURL) => ctx.get('pluginPackages')?.metaOf(specifier, parentURL))
     const tools = ctx.get('tools')?.getAll().map(definition => definition.name) ?? []
     return {
       entries: entries.map(({ entryId, moduleName, enabled, fiberPhase, diagnostic }) =>
         ({ entryId, moduleName, enabled, fiberPhase, ...diagnostic === undefined ? {} : { diagnostic } })),
       tools: [...new Set(tools)].sort(),
+      ...service ? { methods: pageMethods(ctx.get(service)) } : {},
+    }
+  }
+
+  /** 页面调空间插件的后端（plugin-backend.mjs）：没有对话也行，插件没装过的先装上 */
+  async function pluginRemote(body) {
+    const [ref] = uploadsOf([body.plugin])
+    try {
+      return await uploaded.using(ref, upload => callBackend(ctx, upload, body))
+    } catch (error) {
+      if (!(error instanceof UploadUnavailable)) throw error
+      throw new HttpError(503, 'backend_unavailable', error.message)
     }
   }
 
@@ -500,6 +553,7 @@ export function apply(ctx, config) {
         name: skill.name,
         description: skill.description,
         userInvocable: skill.invocation.userInvocable,
+        content: bundledContents().get(skill.name) ?? '',
       })),
     }
   }
@@ -514,7 +568,8 @@ export function apply(ctx, config) {
     if (req.method === 'PUT' && path === '/v1/model-credential') return send(res, 200, await rotateModelCredential(await readJson(req)))
     if (req.method === 'PUT' && path === '/v1/models') return send(res, 200, await syncModels(await readJson(req)))
     if (req.method === 'GET' && path === '/v1/skills/bundled') return send(res, 200, bundledSkills())
-    if (req.method === 'GET' && path === '/v1/plugins') return send(res, 200, await pluginInventory())
+    if (req.method === 'GET' && path === '/v1/plugins') return send(res, 200, await pluginInventory(url.searchParams.get('service')))
+    if (req.method === 'POST' && path === '/v1/plugin-remote') return send(res, 200, await pluginRemote(await readJson(req)))
     if (path === '/v1/schedules' || path.startsWith('/v1/schedules/')) {
       const [status, body] = await scheduleAdmin.handle(req.method, path, url.searchParams, () => readJson(req))
       return send(res, status, body)
@@ -530,8 +585,8 @@ export function apply(ctx, config) {
     const action = match[2]
     const sub = match[3]
     const verb = match[4]
-    // 第四段只给提问的倒计时动作用（hold、timeout）；别的路由带了第四段照旧是不存在的路径
-    if (verb !== undefined && action !== 'questions') throw new HttpError(404, 'not_found', '路径不存在')
+    // 第四段只给提问的倒计时动作（hold、timeout）与正在进行的工作（stop、output）用；别的路由带了第四段照旧是不存在的路径
+    if (verb !== undefined && action !== 'questions' && action !== 'work') throw new HttpError(404, 'not_found', '路径不存在')
     // 业务服务定期续签令牌、查状态不算活动：否则会话永远不空闲
     if (handles.has(sessionId) && !CREDENTIAL_ACTIONS.has(action) && !(req.method === 'GET' && action === undefined)) {
       idle.touch(sessionId)
@@ -556,13 +611,9 @@ export function apply(ctx, config) {
     }
     if (req.method === 'GET' && action === undefined) return send(res, 200, { sessionId, status: liveAgent(sessionId).status })
     if (req.method === 'POST' && action === 'messages') return send(res, 202, await sendMessage(sessionId, await readJson(req)))
-    if (req.method === 'POST' && action === 'cancel') return send(res, 200, await cancel(sessionId))
+    if (req.method === 'POST' && action === 'cancel') return send(res, 200, await cancel(sessionId, await readJson(req)))
     if (req.method === 'PUT' && action === 'title') return send(res, 200, retitle(sessionId, await readJson(req)))
     if (req.method === 'GET' && action === 'goal') return send(res, 200, goalState(sessionId))
-    // 界面调插件的操作，按对话：带这段会话的智能体执行（共享宿主里空间插件按会话装，plugin-tools.mjs 的 callIn）
-    if (req.method === 'POST' && action === 'plugin-tools') {
-      return send(res, 200, await pluginTools.callIn(liveAgent(sessionId), await readJson(req)))
-    }
     if (req.method === 'PUT' && action === 'tool-credential') return send(res, 200, rotateAccess(sessionId, await readJson(req), 'toolAccess'))
     if (req.method === 'PUT' && action === 'skill-credential') return send(res, 200, rotateAccess(sessionId, await readJson(req), 'skillAccess'))
     if (req.method === 'GET' && action === 'events') return streamEvents(sessionId, url, req, res)
@@ -579,10 +630,19 @@ export function apply(ctx, config) {
     if (req.method === 'POST' && action === 'questions' && sub !== undefined && verb === undefined) {
       return send(res, 200, answers.answerQuestion(sessionId, segmentOf(sub), await readJson(req)))
     }
-    // 排队（queue.mjs）：一轮还在跑时「完成后发送」的消息，页面的排队栏列出、编辑、删除、插话
+    // 排队（queue.mjs）：一轮还在跑时「完成后发送」的消息，页面的排队栏列出、编辑、删除、插话；停止以后接着发
     if (req.method === 'GET' && action === 'queue' && sub === undefined) return send(res, 200, queue.listQueue(sessionId))
+    if (req.method === 'POST' && action === 'queue' && sub === undefined) return send(res, 200, queue.resumeQueue(sessionId))
     if (req.method === 'POST' && action === 'queue' && sub !== undefined && verb === undefined) {
       return send(res, 200, queue.updateQueue(sessionId, segmentOf(sub), await readJson(req)))
+    }
+    // 正在进行的工作（work.mjs）：此刻还在跑的、停一件、看后台任务的输出
+    if (req.method === 'GET' && action === 'work' && sub === undefined) return send(res, 200, await work.list(sessionId))
+    if (req.method === 'POST' && action === 'work' && sub !== undefined && verb === 'stop') {
+      return send(res, 200, work.stop(sessionId, segmentOf(sub)))
+    }
+    if (req.method === 'GET' && action === 'work' && sub !== undefined && verb === 'output') {
+      return send(res, 200, work.output(sessionId, segmentOf(sub)))
     }
     // 提问的倒计时（question-broker.mjs）：页面开着这题时续约认领、倒数到零时结束前台等待
     if (req.method === 'POST' && action === 'questions' && sub !== undefined && verb === 'hold') {
@@ -642,7 +702,7 @@ export function apply(ctx, config) {
     if (shuttingDown || opening.size > 0) return
     const keep = await presets.retire(new Set(presetOfSession.values()), uploadsIdleMs)
     if (opening.size > 0) return
-    await uploaded.collect(keep)
+    await uploaded.collect(keep, uploadsIdleMs)
   }
 
   ctx.effect(() => {

@@ -2,6 +2,7 @@
 
 - GET  /internal/host/v1/storage/{unit}          整个单元 {name, version, global, tables}；没有 404
 - PUT  /internal/host/v1/storage/{unit}          整份导入（宿主本地的老数据）：已有 409，不覆盖
+- PUT  /internal/host/v1/storage/{unit}?replaces=N  整份换掉（宿主升级，旧格式转成新的）：库里不是第 N 版就 409
 - PUT  /internal/host/v1/storage/{unit}/record   写一条（按键覆盖）
 - POST /internal/host/v1/storage/{unit}/delete   按键删一批；删了才盖版本戳（官方约定：删不存在的不算改动）
 - PUT  /internal/host/v1/storage/{unit}/global   写全局值
@@ -11,7 +12,7 @@
 
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Response
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select
 from sqlalchemy.dialects.postgresql import insert
@@ -76,11 +77,20 @@ def build_host_storage_router(sessionmaker: async_sessionmaker, host_token: str)
         return {"name": unit, "version": found.version, "global": found.global_value, "tables": tables}
 
     @router.put("/{unit}", status_code=201, response_class=Response)
-    async def import_unit(unit: UnitName, body: UnitBody) -> Response:
-        """整份导入宿主本地的老数据（已有不覆盖）"""
+    async def import_unit(unit: UnitName, body: UnitBody,
+                          replaces: Annotated[int | None, Query(ge=0)] = None) -> Response:
+        """整份导入宿主本地的老数据（已有不覆盖），或把旧版的单元整份换成新版"""
         async with sessionmaker() as session:
-            if await session.get(HostStorageUnit, unit) is not None:
-                raise HTTPException(status_code=409, detail="已经有这个单元")
+            found = await session.get(HostStorageUnit, unit, with_for_update=True)
+            if found is None and replaces is not None:
+                raise HTTPException(status_code=409, detail="没有要换的单元")
+            if found is not None:
+                if replaces is None:
+                    raise HTTPException(status_code=409, detail="已经有这个单元")
+                if found.version != replaces:
+                    raise HTTPException(status_code=409, detail="单元的版本已经变了")
+                await session.delete(found)  # 记录跟着级联删；和下面的新内容同一个事务，中途失败还是旧的一整份
+                await session.flush()
             session.add(HostStorageUnit(name=unit, version=body.version, global_value=body.global_))
             try:
                 await session.flush()  # 先有单元再有记录（两表没声明关系，ORM 不知道先后）

@@ -12,10 +12,10 @@ import { listSkills, skillTitle } from '../../../api/skills';
 import { RESOURCE_TYPES } from '../../../api/workspace';
 import { slotItems, type GrantTreeNode } from '../../../slots/registry';
 import { currentWorkspaceId } from '../../../stores/workspace';
-import { pluginTitle } from '../../plugin-ui/surface';
+import { pluginTitle } from '../../plugins/title';
 import { builtinKey, uploadsKey } from '../plugins/queries';
 import { KEYS, useDepartments, useGroups, useMembers, useOrgDepartments } from '../queries';
-import { SOURCE_TEXT } from '../skills/here';
+import { UPPER_SOURCE_TEXT } from '../skills/skillsModel';
 import { SKILL_KEYS, useUpperSkills } from '../skills/queries';
 import { useEnterpriseHere } from '../tools/queries';
 import type { Directory } from './labels';
@@ -94,10 +94,10 @@ export function useDirectory(): Directory {
     for (const s of skills.data ?? [])
       resources[`skill:${s.id}`] = s.kindLabel ? `${skillTitle(s)}（${s.kindLabel}）` : s.name;
     for (const p of builtins.data ?? []) resources[`plugin:${p.key}`] = `${p.name}（预置）`;
-    for (const p of plugins.data?.plugins ?? []) resources[`plugin:${p.id}`] = pluginTitle(p, p.ui[0]?.title);
+    for (const p of plugins.data?.plugins ?? []) resources[`plugin:${p.id}`] = pluginTitle(p);
     for (const s of upper.data ?? [])
       resources[s.resource] =
-        `${s.title || s.name}（${[s.kindLabel, SOURCE_TEXT[s.source]].filter(Boolean).join('，')}）`;
+        `${s.title || s.name}（${[s.kindLabel, UPPER_SOURCE_TEXT[s.source]].filter(Boolean).join('，')}）`;
     for (const s of enterpriseMcp.data ?? []) resources[s.resource] = `${s.title}（企业，全部工具）`;
     // MCP 工具：按服务授权（前缀通配，覆盖它以后新增的工具）排在前面，再列单个工具
     for (const server of mcpServers.data ?? []) {

@@ -1,5 +1,7 @@
 /** 技能列表的显示规则：状态（同一含义全站同一颜色）与搜索。 */
-import { missingEnv, type Skill, type SkillEnv } from '../../../api/skills';
+import { missingEnv, type Skill, type SkillEnv, type UpperSkill } from '../../../api/skills';
+import type { Mode } from '../../capabilities/modeActions';
+import { versionText } from '../../skills/model';
 
 export type SkillState = 'published' | 'draft' | 'disabled';
 
@@ -19,11 +21,29 @@ export function skillState(skill: Skill): SkillState {
 /** 草稿里有还没发布的改动（包括从没发布过）。 */
 export const canPublish = (skill: Skill): boolean => skill.status === 'draft' || skill.hasUnpublishedChanges;
 
-/** 按名称或说明搜索。 */
-export function filterSkills(rows: readonly Skill[], keyword: string): readonly Skill[] {
-  const k = keyword.trim().toLowerCase();
-  if (!k) return rows;
-  return rows.filter((r) => r.name.toLowerCase().includes(k) || r.description.toLowerCase().includes(k));
+/** 空间技能上没上架：发布过、启用着就是上架；要不要默认安装是上架的一个选项 */
+export function modeOf(skill: Skill): Mode {
+  if (skillState(skill) !== 'published') return 'off';
+  return skill.defaultInstall ? 'on' : 'optional';
+}
+
+/** 上层技能的来源 */
+export const UPPER_SOURCE_TEXT = { platform: '企业', bundled: '内置' } as const;
+
+/** 企业技能、内置技能在本空间上没上架 */
+export function upperModeOf(skill: UpperSkill): Mode {
+  if (skill.off) return 'off';
+  return skill.defaultInstall ? 'on' : 'optional';
+}
+
+const MODE_TEXT: Record<Mode, string> = { off: '未上架', optional: '已上架', on: '已上架，默认安装' };
+export const modeText = (skill: Skill): string => MODE_TEXT[modeOf(skill)];
+
+/** 已经上架、又有新的一版没发布 */
+export function newVersionText(skill: Skill): string | undefined {
+  if (modeOf(skill) === 'off' || !skill.hasUnpublishedChanges) return undefined;
+  const version = versionText(skill.draft?.version);
+  return version && version !== skill.publishedVersion ? `有新版本 ${version}` : '有新版本';
 }
 
 /** 发布时默认用技能包里写的版本号，没写就让服务端自动编号。 */

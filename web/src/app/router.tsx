@@ -22,12 +22,14 @@ const EmbedPreviewPage = lazy(() => import('../features/embed/PreviewPage'));
 const SettingsPage = lazy(() => import('../features/settings/SettingsPage'));
 const MySkillsPage = lazy(() => import('../features/skills/SkillsPage'));
 const MyPluginsPage = lazy(() => import('../features/plugins/PluginsPage'));
+const PluginPage = lazy(() => import('../features/plugin-pages/PluginPage'));
 const SchedulesPage = lazy(() => import('../features/schedules/SchedulesPage'));
 const SkillsPage = lazy(() => import('../features/admin/skills/SkillsPage'));
 const ChannelsPage = lazy(() => import('../features/admin/channels/ChannelsPage'));
 const MembersPage = lazy(() => import('../features/admin/members/MembersPage'));
 const OrgPage = lazy(() => import('../features/admin/org/OrgPage'));
 const GrantsPage = lazy(() => import('../features/admin/grants/GrantsPage'));
+const SidebarMenuPage = lazy(() => import('../features/admin/sidebarMenu/SidebarMenuPage'));
 const ModelsPage = lazy(() => import('../features/admin/models/ModelsPage'));
 const KnowledgePage = lazy(() => import('../features/admin/knowledge/KnowledgePage'));
 const UsagePage = lazy(() => import('../features/admin/UsagePage'));
@@ -53,6 +55,7 @@ const adminRoutes = (): RouteObject[] => [
   { path: 'members', element: page(<MembersPage />) },
   { path: 'org', element: page(<OrgPage />) },
   { path: 'grants', element: page(<GrantsPage />) },
+  { path: 'sidebar-menu', element: page(<SidebarMenuPage />) },
   { path: 'models', element: page(<ModelsPage />) },
   { path: 'knowledge', element: page(<KnowledgePage />) },
   { path: 'insights', element: page(<InsightsPage />) },
@@ -101,6 +104,7 @@ export const buildRoutes = (): RouteObject[] => [
           { path: 'settings', element: page(<SettingsPage />) },
           { path: 'skills', element: page(<MySkillsPage />) },
           { path: 'plugins', element: page(<MyPluginsPage />) },
+          { path: 'p/:id', element: page(<PluginPage />) },
           { path: 'schedules', element: page(<SchedulesPage />) },
           ...slotItems('app.routes'),
           { path: '*', element: <Navigate to="/chat" replace /> },

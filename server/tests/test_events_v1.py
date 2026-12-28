@@ -26,7 +26,7 @@ def test_every_event_has_the_envelope():
 
 def test_turn_start_remembers_turn_for_plugin_frames():
     state, _ = one(S0, "session/event", session("turn/start", {"turn": 2}))
-    _, events = one(state, "subagent/started", {"parentSessionId": "p", "childSessionId": "child"})
+    _, events = one(state, "skill-gate/failed", {"requiredTool": "kw_x"})
     assert events[0]["run_id"] == "run-2", "插件帧不带轮次，用最近一次 turn/start 的"
 
 
@@ -58,6 +58,23 @@ def test_auto_approval_marker_labels_the_decided_card():
     assert other[0]["data"] == {"outcome": "allowed-once"}, "人批的不标"
 
 
+def test_a_question_asked_by_a_plugin_is_an_ordinary_question_card():
+    """插件用程序发起的提问（电脑操作问能不能操作某个应用）没有工具调用：宿主记两条插件记录，出的卡片和模型提问一样。"""
+    asked = {"id": "ask_1", "questions": [{"id": "cua-app-access", "question": "文本编辑：允许吗？",
+                                           "options": [{"label": "本会话允许"}, {"label": "拒绝"}]}]}
+    state, started = one(S0, "session/event", session("plugin:knowwork/question/asked", asked))
+    assert [(e["type"], e["item_id"], e["kind"]) for e in started] == \
+        [("item.started", "ask_1", "input_request"), ("run.waiting", "ask_1", None)]
+    assert started[0]["data"]["questions"][0]["options"][0]["label"] == "本会话允许"
+    answers = [{"id": "cua-app-access", "selected": ["本会话允许"]}]
+    settled, done = one(state, "question/settled", {"id": "ask_1", "answers": answers})
+    assert (done[0]["type"], done[0]["data"]) == ("item.completed", {"answers": answers, "late": False})
+    assert settled.questions == frozenset()
+    _, failed = one(state, "question/settled", {"id": "ask_1", "reason": "timeout"})
+    assert (failed[0]["type"], failed[0]["data"]) == ("item.failed", {"reason": "timeout"})
+    assert one(S0, "question/settled", {"id": "other", "answers": []})[1] == []
+
+
 def test_subagent_approvals_show_up_on_the_root_conversation():
     """子 Agent 的审批记在它自己的会话日志里，宿主（或设备）转成 subagent/event 送来：卡片出在根会话上，编号同样是官方的。"""
     asked = {"sessionId": "child", "event": session("approval/asked", {"id": "ap9", "toolName": "bash", "callId": "c9"}, time=42)}
@@ -65,8 +82,8 @@ def test_subagent_approvals_show_up_on_the_root_conversation():
     assert [(e["type"], e["item_id"], e["time"]) for e in started] == [("item.started", "ap9", 42), ("run.waiting", "ap9", 42)]
     decided = {"sessionId": "child", "event": session("approval/decided", {"id": "ap9", "outcome": "allowed-once"})}
     assert one(S0, "subagent/event", decided)[1][0]["data"] == {"outcome": "allowed-once"}
-    other = {"sessionId": "child", "event": session("tool/call", {"callId": "c9"})}
-    assert one(S0, "subagent/event", other)[1] == [], "子 Agent 的其他事件照旧不转"
+    other = {"sessionId": "child", "event": session("assistant/message", {"message": {"content": "x"}})}
+    assert one(S0, "subagent/event", other)[1] == [], "子 Agent 说的话不转"
 
 
 @pytest.mark.parametrize(("reason", "expected", "data"), [
@@ -200,11 +217,58 @@ def test_grouped_search_results_are_summarised_and_listed_documents_are_not():
                          None, {"documents": [], "conditions": [], "removed": []}]
 
 
-def test_subagent_started_and_finished():
-    _, started = one(S0, "subagent/started", {"parentSessionId": "p", "childSessionId": "child"})
-    _, finished = one(S0, "subagent/finished", {"childSessionId": "child", "status": "completed"})
-    assert (started[0]["type"], started[0]["kind"], started[0]["item_id"]) == ("item.started", "subagent", "child")
-    assert finished[0]["data"] == {"status": "completed"}
+def child(type_, data, time=100):
+    return {"sessionId": "child", "event": {"type": type_, "seq": 1, "time": time, "data": data}}
+
+
+def test_subagent_name_comes_from_the_parent_and_progress_from_its_own_log():
+    """名字在父会话的 subagent/catalog 里，开始、在做什么、结束看它自己那边的一轮；写文件的正文这类长参数不带"""
+    _, [named] = one(S0, "session/event", session("subagent/catalog", {"childId": "child", "label": "看合同", "mode": "continuable"}))
+    _, [started] = one(S0, "subagent/event", child("turn/start", {"turn": 1}))
+    call = {"callId": "c", "name": "write", "arguments": json.dumps({"file_path": "a.md", "content": "长" * 500})}
+    _, [step] = one(S0, "subagent/event", child("tool/call", call))
+    _, [ended] = one(S0, "subagent/event", child("turn/end", {"turn": 1, "reason": {"kind": "aborted"}}))
+    assert [(e["type"], e["kind"], e["item_id"]) for e in (named, started, step, ended)] == [
+        ("item.updated", "subagent", "child"), ("item.started", "subagent", "child"),
+        ("item.updated", "subagent", "child"), ("item.completed", "subagent", "child")]
+    assert named["data"] == {"label": "看合同"} and ended["data"] == {"status": "stopped"}
+    assert step["data"] == {"step": {"name": "write", "arguments": '{"file_path": "a.md"}'}}
+
+
+def job(type_, call="c1", **more):
+    tool_call = {"toolCall": {"callId": call, "rootCallId": call}} if call else {}
+    return session(type_, {"jobId": "bash-1", "kind": "bash", "label": "sleep 9", "startedAt": 40, **tool_call, **more})
+
+
+def result(call="c1"):
+    return session("tool/result", {"turn": 1, "message": {"toolCallId": call, "content": []}})
+
+
+def kinds(events):
+    return [(e["type"], e["kind"]) for e in events]
+
+
+def test_a_command_the_model_waits_for_is_not_a_background_job():
+    state, registered = one(S0, "session/event", job("job/registered"))
+    state, settled = one(state, "session/event", job("job/settled", status="completed"))
+    state, returned = one(state, "session/event", result())
+    assert (registered, settled, kinds(returned)) == ([], [], [("item.completed", "tool")])
+
+
+def test_a_job_that_outlives_its_tool_call_is_a_background_job():
+    state, _ = one(S0, "session/event", job("job/registered"))
+    state, other = one(state, "session/event", result("c0"))
+    state, returned = one(state, "session/event", result())
+    state, settled = one(state, "session/event", job("job/settled", status="killed"))
+    assert kinds(other) == [("item.completed", "tool")], "别的工具返回不算"
+    assert kinds(returned) == [("item.completed", "tool"), ("item.started", "background_job")]
+    assert (returned[1]["item_id"], returned[1]["time"], returned[1]["data"]) == ("bash-1", 40, {"label": "sleep 9", "call_id": "c1"})
+    assert (kinds(settled), settled[0]["data"]) == ([("item.completed", "background_job")], {"status": "stopped"})
+
+
+def test_a_job_started_outside_a_tool_call_is_a_background_job_at_once():
+    _, events = one(S0, "session/event", job("job/registered", call=None))
+    assert kinds(events) == [("item.started", "background_job")]
 
 
 def test_gap_is_reported_as_error_item():
@@ -745,3 +809,10 @@ def test_unknown_inbox_contents_are_left_alone():
     """业务服务重启后投影状态从头算，收件箱里原来排着什么不知道：坐标对不上就不报，不乱认。"""
     _, events = one(S0, "session/event", _spliced("next-turn", 0, removed=1, outcome="canceled"))
     assert events == []
+
+
+def test_a_turn_cut_off_by_a_crash_reads_as_stopped():
+    """宿主崩溃、桌面端被杀：官方补的结尾是 interrupted，和用户停止一样显示「已停止」，不能当成答完了。"""
+    _, ui = project(ProjectionState(turn=2, running=True), "session/event",
+                    {"type": "turn/end", "seq": 9, "time": 1, "data": {"turn": 2, "reason": {"kind": "interrupted"}}}, seq=9)
+    assert [event["type"] for event in ui] == ["run.cancelled"]

@@ -5,7 +5,7 @@ import { jsonResponse, ME, renderWithApp, routeFetch, type RecordedCall } from '
 import type { Skill } from '../../../api/skills';
 import { register } from '../../../slots/registry';
 import SkillsPage from './SkillsPage';
-import { canPublish, filterSkills, skillState } from './skillsModel';
+import { canPublish, newVersionText, skillState } from './skillsModel';
 import { reasonLabel, stageLabel, successRate } from './runsModel';
 
 afterEach(() => vi.unstubAllGlobals());
@@ -34,6 +34,22 @@ const raw = (over: Record<string, unknown>) => ({
   draft: manifest('weekly-report'),
   published: manifest('weekly-report'),
   updatedAt: '2026-10-19T08:00:00+00:00',
+  defaultInstall: true,
+  category: '',
+  ...over,
+});
+
+const upper = (over: Record<string, unknown>) => ({
+  key: 'platform:pk1',
+  name: 'company-style',
+  description: '公司公文格式',
+  source: 'platform',
+  version: '2.0.0',
+  off: false,
+  narrowed: false,
+  resource: 'skill:pk1',
+  defaultInstall: true,
+  category: '',
   ...over,
 });
 
@@ -53,6 +69,8 @@ function api(extra = {}) {
   return routeFetch({
     'GET /api/auth/me': jsonResponse(ME),
     [`GET ${B}/skills`]: jsonResponse({ skills: SKILLS }),
+    [`GET ${B}/platform-skills`]: jsonResponse({ skills: [] }),
+    [`GET ${B}/grants`]: jsonResponse([]),
     [`GET ${B}/skill-submissions`]: jsonResponse({ submissions: [] }),
     [`GET ${B}/members`]: jsonResponse([{ user_id: 'u1', role: 'owner', name: '李雷', email: 'li@corp.cn' }]),
     ...extra,
@@ -60,15 +78,44 @@ function api(extra = {}) {
 }
 
 const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
+const openMenu = async (name: string) =>
+  userEvent.click(within(await rowOf(name)).getByRole('button', { name: /更多/ }));
+const openDetailOf = async (name: string) =>
+  userEvent.click(within(await rowOf(name)).getByRole('button', { name }));
 
 describe('技能管理页', () => {
-  it('列出空间技能：已发布、草稿、已停用三种状态，带「共 N 条」', async () => {
-    api();
+  it('内置、企业、空间的在一个列表里；状态只说上没上架、是不是默认安装，动作只露一个', async () => {
+    api({
+      [`GET ${B}/skills`]: jsonResponse({
+        skills: [
+          ...SKILLS,
+          raw({ id: 'sk_4', name: 'optional-one', defaultInstall: false, category: '办公' }),
+        ],
+      }),
+      [`GET ${B}/platform-skills`]: jsonResponse({
+        skills: [
+          upper({}),
+          upper({ key: 'bundled:office-docx', name: 'office-docx', source: 'bundled', version: '' }),
+        ],
+      }),
+    });
     renderWithApp(<SkillsPage />);
-    expect(within(await rowOf('weekly-report')).getByText('已发布')).toBeInTheDocument();
-    expect(within(await rowOf('contract-review')).getByText('草稿')).toBeInTheDocument();
-    expect(within(await rowOf('tender-diff')).getByText('已停用')).toBeInTheDocument();
-    expect(screen.getByText('共 3 条')).toBeInTheDocument();
+    const weekly = await rowOf('weekly-report');
+    const rows = screen.getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('office-docx内置');
+    expect(rows[1]).toHaveTextContent('company-style企业 · 2.0.0');
+    expect(rows[2]).toHaveTextContent('weekly-report空间 · 1.0.0');
+    expect(within(weekly).getByText('已上架')).toBeInTheDocument();
+    expect(within(weekly).getByText('默认安装')).toBeInTheDocument();
+    const optional = await rowOf('optional-one');
+    expect(optional).toHaveTextContent('空间 · 办公 · 1.0.0');
+    expect(within(optional).queryByText('默认安装')).toBeNull();
+    // 草稿、停用的都是未上架
+    for (const name of ['contract-review', 'tender-diff']) {
+      expect(within(await rowOf(name)).getByText('未上架')).toBeInTheDocument();
+      expect(within(await rowOf(name)).getByRole('button', { name: '上架' })).toBeInTheDocument();
+    }
+    expect(within(weekly).getByRole('button', { name: '下架' })).toBeInTheDocument();
   });
 
   it('扩展的页签排在内置页签后面（例如扩展自己的技能相关设置）', async () => {
@@ -90,10 +137,10 @@ describe('技能管理页', () => {
     const posted = calls.fetchMock.mock.calls.map(([, i]) => i).find((i) => i?.method === 'POST');
     expect(posted?.body).toBe(zip);
     expect((posted?.headers as Record<string, string>)['Content-Type']).toBe('application/zip');
-    expect(await screen.findByText('技能已上传为草稿，发布后成员才能使用')).toBeInTheDocument();
+    expect(await screen.findByText('已上传，上架后成员才看得到')).toBeInTheDocument();
   });
 
-  it('发布草稿：默认填技能包里的版本号，带上草稿修订号', async () => {
+  it('上架没发布过的：一个对话框里填版本号、选要不要默认安装，带上草稿修订号', async () => {
     const calls = api({
       [`POST ${B}/skills/sk_2/publish`]: jsonResponse(
         { id: 'rel_1', version: '2.0.0', releasedBy: 'u1' },
@@ -101,38 +148,102 @@ describe('技能管理页', () => {
       ),
     });
     renderWithApp(<SkillsPage />);
-    await userEvent.click(within(await rowOf('contract-review')).getByRole('button', { name: '发布' }));
+    await userEvent.click(within(await rowOf('contract-review')).getByRole('button', { name: '上架' }));
     const dialog = await screen.findByRole('dialog');
-    const input = within(dialog).getByPlaceholderText('例如 1.0.0');
+    const input = within(dialog).getByLabelText('版本号');
     expect(input).toHaveValue('1.0.0');
     await userEvent.clear(input);
+    await userEvent.type(input, '2 0');
+    await userEvent.click(within(dialog).getByRole('button', { name: '上架' }));
+    expect(await within(dialog).findByText('版本号只能用字母、数字和 . + -')).toBeInTheDocument();
+    await userEvent.clear(input);
     await userEvent.type(input, '2.0.0');
-    await userEvent.click(within(dialog).getByRole('button', { name: '发布' }));
+    await userEvent.click(within(dialog).getByRole('checkbox'));
+    await userEvent.click(within(dialog).getByRole('button', { name: '上架' }));
     await waitFor(() =>
-      expect(calls.find('POST', `${B}/skills/sk_2/publish`)[0]?.body).toEqual({ version: '2.0.0' }),
+      expect(calls.find('POST', `${B}/skills/sk_2/publish`)[0]?.body).toEqual({
+        version: '2.0.0',
+        default_install: true,
+      }),
     );
     const posted = calls.fetchMock.mock.calls.find(([url]) => String(url).endsWith('/sk_2/publish'))?.[1];
     expect((posted?.headers as Record<string, string>)['If-Match']).toBe('3');
   });
 
-  it('已发布的技能可以停用，停用的可以启用', async () => {
+  it('下架要确认；发布过的重新上架不用填版本号，不勾就只放进市场', async () => {
     const calls = api({
       [`POST ${B}/skills/sk_1/disable`]: jsonResponse(raw({ enabled: false })),
       [`POST ${B}/skills/sk_3/enable`]: jsonResponse(raw({ id: 'sk_3' })),
     });
     renderWithApp(<SkillsPage />);
-    await userEvent.click(within(await rowOf('weekly-report')).getByRole('button', { name: '停用' }));
-    await userEvent.click(within(await rowOf('tender-diff')).getByRole('button', { name: '启用' }));
+    await userEvent.click(within(await rowOf('weekly-report')).getByRole('button', { name: '下架' }));
+    expect(await screen.findByText('下架「weekly-report」？已经装了的成员也用不了')).toBeInTheDocument();
+    expect(calls.find('POST', `${B}/skills/sk_1/disable`)).toHaveLength(0);
+    await userEvent.click(screen.getAllByRole('button', { name: '下架' }).at(-1)!);
     await waitFor(() => expect(calls.find('POST', `${B}/skills/sk_1/disable`)).toHaveLength(1));
-    await waitFor(() => expect(calls.find('POST', `${B}/skills/sk_3/enable`)).toHaveLength(1));
+    await userEvent.click(within(await rowOf('tender-diff')).getByRole('button', { name: '上架' }));
+    const dialog = await screen.findByRole('dialog', { name: /上架/ });
+    expect(within(dialog).queryByLabelText('版本号')).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: '上架' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${B}/skills/sk_3/enable`)[0]?.body).toEqual({ default_install: false }),
+    );
+  });
+
+  it('上架着又传了新的一版：露出来的是「发布新版本」，下架收进「…」；发布不动默认安装', async () => {
+    const calls = api({
+      [`GET ${B}/skills`]: jsonResponse({
+        skills: [raw({ hasUnpublishedChanges: true, draft: manifest('weekly-report', '1.1.0') })],
+      }),
+      [`POST ${B}/skills/sk_1/publish`]: jsonResponse(
+        { id: 'rel_2', version: '1.1.0', releasedBy: 'u1' },
+        201,
+      ),
+    });
+    renderWithApp(<SkillsPage />);
+    const row = await rowOf('weekly-report');
+    expect(within(row).getByText('有新版本 1.1.0')).toBeInTheDocument();
+    expect(within(row).getByText('默认安装')).toBeInTheDocument();
+    await openMenu('weekly-report');
+    expect(await screen.findByRole('menuitem', { name: '下架' })).toBeInTheDocument();
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(within(row).getByRole('button', { name: '发布新版本' }));
+    const dialog = await screen.findByRole('dialog', { name: /新版本/ });
+    expect(within(dialog).getByText(/现在用的是 1\.0\.0/)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole('button', { name: '发布' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${B}/skills/sk_1/publish`)[0]?.body).toEqual({ version: '1.1.0' }),
+    );
+  });
+
+  it('「…」里取消默认安装、改分类', async () => {
+    const calls = api({
+      [`POST ${B}/skills/sk_1/enable`]: jsonResponse(raw({ defaultInstall: false })),
+      [`PUT ${B}/skills/sk_1/category`]: jsonResponse(raw({ category: '办公' })),
+    });
+    renderWithApp(<SkillsPage />);
+    await openMenu('weekly-report');
+    await userEvent.click(await screen.findByRole('menuitem', { name: '取消默认安装' }));
+    await userEvent.click(await screen.findByRole('button', { name: '取消默认安装' }));
+    await waitFor(() =>
+      expect(calls.find('POST', `${B}/skills/sk_1/enable`)[0]?.body).toEqual({ default_install: false }),
+    );
+    await openMenu('weekly-report');
+    await userEvent.click(await screen.findByRole('menuitem', { name: '改分类' }));
+    const dialog = await screen.findByRole('dialog', { name: /的分类/ });
+    await userEvent.type(within(dialog).getByLabelText('分类'), '办公');
+    await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
+    await waitFor(() =>
+      expect(calls.find('PUT', `${B}/skills/sk_1/category`)[0]?.body).toEqual({ category: '办公' }),
+    );
   });
 
   it('删除要二次确认', async () => {
     const calls = api({ [`DELETE ${B}/skills/sk_1`]: new Response(null, { status: 204 }) });
     renderWithApp(<SkillsPage />);
-    await userEvent.click(within(await rowOf('weekly-report')).getByRole('button', { name: /更多/ }));
+    await openMenu('weekly-report');
     await userEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
-    expect((await screen.findAllByText('删除技能「weekly-report」？')).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText(/^删除「weekly-report」？/)).length).toBeGreaterThan(0);
     expect(calls.find('DELETE', `${B}/skills/sk_1`)).toHaveLength(0);
     await userEvent.click(screen.getByRole('button', { name: '删除' }));
     await waitFor(() => expect(calls.find('DELETE', `${B}/skills/sk_1`)).toHaveLength(1));
@@ -148,7 +259,7 @@ describe('技能管理页', () => {
       }),
     });
     renderWithApp(<SkillsPage />);
-    await userEvent.click(within(await rowOf('weekly-report')).getByRole('button', { name: '详情' }));
+    await openDetailOf('weekly-report');
     const drawer = await screen.findByRole('dialog');
     expect(await within(drawer).findByText('REPORT_API_KEY')).toBeInTheDocument();
     expect(within(drawer).getAllByText('present').length).toBeGreaterThan(0);
@@ -197,7 +308,7 @@ const run = (over: Record<string, unknown>) => ({
 describe('技能详情的最近运行', () => {
   const openDetail = async () => {
     renderWithApp(<SkillsPage />);
-    await userEvent.click(within(await rowOf('weekly-report')).getByRole('button', { name: '详情' }));
+    await openDetailOf('weekly-report');
     return screen.findByRole('dialog');
   };
 
@@ -273,9 +384,14 @@ describe('技能显示规则', () => {
     expect(successRate({ ...VERSIONS[0], succeeded: 0, failed: 0 } as never)).toBe('—');
   });
 
-  it('按名称或说明搜索', () => {
-    expect(filterSkills(skills, '  ')).toBe(skills);
-    expect(filterSkills(skills, '标书').map((s) => s.name)).toEqual(['tender-diff']);
+  it('有新版本：上架着、又有没发布的修改才算，没写版本号的只说有', () => {
+    const changed = { ...skills[0]!, defaultInstall: true, hasUnpublishedChanges: true };
+    expect(newVersionText(skills[0]!)).toBeUndefined();
+    expect(newVersionText({ ...changed, draft: { ...changed.draft!, version: '1.2.0' } })).toBe(
+      '有新版本 1.2.0',
+    );
+    expect(newVersionText({ ...changed, draft: { ...changed.draft!, version: '' } })).toBe('有新版本');
+    expect(newVersionText({ ...changed, enabled: false })).toBeUndefined();
   });
 });
 
@@ -339,8 +455,8 @@ describe('技能审核', () => {
     });
     renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
     const row = await rowOf('合同初审');
-    expect(within(row).getByText('流程')).toBeInTheDocument();
-    await userEvent.click(within(row).getByRole('button', { name: '审核' }));
+    expect(within(row).getByText(/流程/)).toBeInTheDocument();
+    await userEvent.click(within(row).getByRole('button', { name: '合同初审' }));
     expect(await screen.findByText('审核「合同初审」')).toBeInTheDocument();
     expect(await screen.findByText('预览：合同初审')).toBeInTheDocument();
     expect(seen.at(-1)).toEqual({ definition: { title: '合同初审' }, before: null });
@@ -349,25 +465,26 @@ describe('技能审核', () => {
   it('「待审核」标签带数量，列出提交人与附言', async () => {
     reviewApi(null);
     renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
-    expect(await screen.findByRole('tab', { name: '待审核 1' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: '待审核（1）' })).toBeInTheDocument();
     const row = await rowOf('my-notes');
     expect(within(row).getByText('李雷')).toBeInTheDocument();
     expect(within(row).getByText('部门都用得上')).toBeInTheDocument();
   });
 
-  it('更新已有技能：正文逐行对比、文件增删改，通过只问要不要直接发布', async () => {
+  it('更新已有技能：正文逐行对比、文件增删改，通过就是发布成新版本，不问给谁用', async () => {
     const calls = reviewApi(
       {
         skillId: 'sk_1',
         publishedVersion: '1.0.0',
         hasUnpublishedChanges: true,
+        defaultInstall: true,
         manifest: { ...manifest('my-notes'), files: files(['SKILL.md', 'a'], ['old.md', 'o']) },
         content: '第一步\n第二步',
       },
       { [`POST ${B}/skill-submissions/sub_1/approve`]: jsonResponse(raw({ id: 'sk_1' })) },
     );
     renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
-    await userEvent.click(within(await rowOf('my-notes')).getByRole('button', { name: '审核' }));
+    await openDetailOf('my-notes');
     const text = await screen.findByLabelText('SKILL.md 正文');
     expect(within(text).getByText(/- 第二步/)).toBeInTheDocument();
     expect(within(text).getByText(/\+ 改过的第二步/)).toBeInTheDocument();
@@ -375,47 +492,56 @@ describe('技能审核', () => {
     expect(within((await screen.findByText('new.py')).closest('tr')!).getByText('新增')).toBeInTheDocument();
     expect(within(screen.getByText('old.md').closest('tr')!).getByText('删除')).toBeInTheDocument();
 
-    await userEvent.click(screen.getByRole('button', { name: '通过' }));
-    const dialog = await screen.findByRole('dialog', { name: /通过/ });
+    const sheet = await screen.findByRole('dialog', { name: /审核/ });
+    await userEvent.click(within(sheet).getByRole('button', { name: '通过并上架' }));
+    const dialog = await screen.findByRole('dialog', { name: /通过并上架/ });
     expect(within(dialog).queryByText('给谁用')).not.toBeInTheDocument();
+    // 原来是默认安装的：照样默认不勾，写明不勾会取消
+    expect(within(dialog).getByRole('checkbox')).not.toBeChecked();
+    expect(within(dialog).getByText(/它现在是默认安装。不勾就取消/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('checkbox'));
-    await userEvent.click(within(dialog).getByRole('button', { name: '通过' }));
+    expect(within(dialog).queryByText(/它现在是默认安装/)).toBeNull();
+    await userEvent.click(within(dialog).getByRole('button', { name: '通过并上架' }));
     await waitFor(() =>
-      expect(calls.find('POST', `${B}/skill-submissions/sub_1/approve`)[0]?.body).toEqual({ publish: true }),
+      expect(calls.find('POST', `${B}/skill-submissions/sub_1/approve`)[0]?.body).toEqual({
+        publish: true,
+        default_install: true,
+      }),
     );
     expect(calls.find('PUT', `${B}/grants/users`)).toHaveLength(0);
   });
 
-  it('第一次进空间：通过后按选的对象授权（默认全体成员）', async () => {
+  it('第一次进空间：在行上直接通过，按选的对象授权（默认全体成员）', async () => {
     const calls = reviewApi(null, {
       [`POST ${B}/skill-submissions/sub_1/approve`]: jsonResponse(raw({ id: 'sk_new', status: 'draft' })),
       [`PUT ${B}/grants/users`]: jsonResponse({ resource: 'skill:sk_new', subjects: ['role:editor'] }),
     });
     renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
-    await userEvent.click(within(await rowOf('my-notes')).getByRole('button', { name: '审核' }));
-    await userEvent.click(await screen.findByRole('button', { name: '通过' }));
-    const dialog = await screen.findByRole('dialog', { name: /通过/ });
+    await userEvent.click(within(await rowOf('my-notes')).getByRole('button', { name: '通过并上架' }));
+    const dialog = await screen.findByRole('dialog', { name: /通过并上架/ });
     expect(within(dialog).getByText('给谁用')).toBeInTheDocument();
-    await userEvent.click(within(dialog).getByRole('button', { name: '通过' }));
+    await userEvent.click(within(dialog).getByRole('button', { name: '通过并上架' }));
     await waitFor(() =>
       expect(calls.find('PUT', `${B}/grants/users`)[0]?.body).toEqual({
         resource: 'skill:sk_new',
         subjects: ['role:editor'],
       }),
     );
-    expect(calls.find('POST', `${B}/skill-submissions/sub_1/approve`)[0]?.body).toEqual({ publish: false });
+    expect(calls.find('POST', `${B}/skill-submissions/sub_1/approve`)[0]?.body).toEqual({
+      publish: true,
+      default_install: false,
+    });
   });
 
-  it('不通过要写原因', async () => {
+  it('退回要写原因', async () => {
     const calls = reviewApi(null, {
       [`POST ${B}/skill-submissions/sub_1/reject`]: jsonResponse({ ...pendingSub, status: 'rejected' }),
     });
     renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
-    await userEvent.click(within(await rowOf('my-notes')).getByRole('button', { name: '审核' }));
-    await userEvent.click(await screen.findByRole('button', { name: '不通过' }));
-    const dialog = await screen.findByRole('dialog', { name: /不通过/ });
+    await userEvent.click(within(await rowOf('my-notes')).getByRole('button', { name: '退回' }));
+    const dialog = await screen.findByRole('dialog', { name: /退回/ });
     await userEvent.click(within(dialog).getByRole('button', { name: '退回' }));
-    expect(await within(dialog).findByText('请写不通过的原因')).toBeInTheDocument();
+    expect(await within(dialog).findByText('请写退回的原因')).toBeInTheDocument();
     await userEvent.type(within(dialog).getByLabelText('原因'), '和合同初审重复');
     await userEvent.click(within(dialog).getByRole('button', { name: '退回' }));
     await waitFor(() =>
@@ -429,8 +555,9 @@ describe('技能审核', () => {
 describe('扩展登记的类型（例如带结构化定义的那种技能）', () => {
   it('照常列在空间技能里：写它的名字、标类型；行上有扩展按类型给的操作，普通技能没有', async () => {
     register('admin.skills.item.actions', {
-      Component: ({ skill }) =>
-        skill.kind === 'flow-test' ? <button type="button">打开编辑页</button> : null,
+      useActions: () => ({
+        actionsOf: (skill) => (skill.kind === 'flow-test' ? [{ key: 'open', label: '打开编辑页' }] : []),
+      }),
     });
     const kinded = raw({
       id: 'sk_9',
@@ -445,45 +572,24 @@ describe('扩展登记的类型（例如带结构化定义的那种技能）', (
     });
     renderWithApp(<SkillsPage />, { route: '/admin/skills' });
     const row = await rowOf('合同初审');
-    expect(within(row).getByText('流程')).toBeInTheDocument();
+    expect(row).toHaveTextContent('空间 · 流程');
     expect(within(row).queryByText('auto-1a2b3c4d')).not.toBeInTheDocument();
-    expect(within(row).getByRole('button', { name: '打开编辑页' })).toBeInTheDocument();
-    expect(within(row).getByRole('button', { name: '详情' })).toBeInTheDocument(); // 其余操作同普通技能
-    expect(within(await rowOf('weekly-report')).queryByRole('button', { name: '打开编辑页' })).toBeNull();
+    await openMenu('合同初审');
+    expect(await screen.findByRole('menuitem', { name: '打开编辑页' })).toBeInTheDocument();
+    expect(screen.getByRole('menuitem', { name: '上传新版本' })).toBeInTheDocument(); // 其余操作同普通技能
+    await userEvent.keyboard('{Escape}');
+    await openMenu('weekly-report');
+    expect(await screen.findByRole('menuitem', { name: '上传新版本' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '打开编辑页' })).toBeNull();
   });
 });
 
-describe('企业技能（技能页的「企业」页签）', () => {
-  const upper = (over: Record<string, unknown>) => ({
-    key: 'platform:pk1',
-    name: 'company-style',
-    description: '公司公文格式',
-    source: 'platform',
-    version: '2.0.0',
-    off: false,
-    narrowed: false,
-    resource: 'skill:pk1',
-    ...over,
-  });
-
-  it('扩展登记的类型：写给人看的名字，后面标类型', async () => {
-    api({
-      [`GET ${B}/platform-skills`]: jsonResponse({
-        skills: [upper({ name: 'auto-1a2b3c4d', kindLabel: '流程', title: '合同初审' })],
-      }),
-      [`GET ${B}/grants`]: jsonResponse([]),
-    });
-    renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=upper' });
-    const row = await rowOf('合同初审');
-    expect(within(row).getByText('流程')).toBeInTheDocument();
-    expect(within(row).queryByText('auto-1a2b3c4d')).not.toBeInTheDocument();
-  });
-
-  it('列出到达本空间的企业技能与内置技能，可以在本空间停用、启用', async () => {
+describe('企业技能、内置技能在本空间', () => {
+  it('能下架、上架、改默认安装，不能上传新版本、删除；点名字看说明', async () => {
     const calls = api({
       [`GET ${B}/platform-skills`]: jsonResponse({
         skills: [
-          upper({}),
+          upper({ name: 'auto-1a2b3c4d', kindLabel: '流程', title: '合同初审' }),
           upper({
             key: 'bundled:office-pptx',
             name: 'office-pptx',
@@ -495,31 +601,40 @@ describe('企业技能（技能页的「企业」页签）', () => {
           }),
         ],
       }),
-      [`GET ${B}/grants`]: jsonResponse([]),
       [`POST ${B}/platform-skills/disable`]: new Response(null, { status: 204 }),
       [`POST ${B}/platform-skills/enable`]: new Response(null, { status: 204 }),
     });
-    renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=upper' });
-    expect(screen.getByRole('tab', { name: '企业' })).toBeInTheDocument();
-    const company = await rowOf('company-style');
-    expect(within(company).getByText('企业')).toBeInTheDocument();
+    renderWithApp(<SkillsPage />);
+    const company = await rowOf('合同初审');
+    expect(company).toHaveTextContent('企业 · 流程 · 2.0.0');
     expect(within(company).getByText('全体成员')).toBeInTheDocument();
-    await userEvent.click(within(company).getByRole('button', { name: '在本空间停用' }));
+    await openMenu('合同初审');
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      '取消默认安装',
+      '设置使用范围',
+      '改分类',
+    ]);
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(within(company).getByRole('button', { name: '下架' }));
+    await userEvent.click((await screen.findAllByRole('button', { name: '下架' })).at(-1)!);
     await waitFor(() =>
       expect(calls.find('POST', `${B}/platform-skills/disable`)[0]?.body).toEqual({ key: 'platform:pk1' }),
     );
-    const pptx = await rowOf('office-pptx');
-    expect(within(pptx).getByText('内置')).toBeInTheDocument();
-    expect(within(pptx).getByText('本空间已停用')).toBeInTheDocument();
-    await userEvent.click(within(pptx).getByRole('button', { name: '在本空间启用' }));
+    await userEvent.click(within(await rowOf('office-pptx')).getByRole('button', { name: '上架' }));
+    const dialog = await screen.findByRole('dialog', { name: /上架/ });
+    await userEvent.click(within(dialog).getByRole('checkbox'));
+    await userEvent.click(within(dialog).getByRole('button', { name: '上架' }));
     await waitFor(() =>
       expect(calls.find('POST', `${B}/platform-skills/enable`)[0]?.body).toEqual({
         key: 'bundled:office-pptx',
+        default_install: true,
       }),
     );
+    await openDetailOf('office-pptx');
+    expect(await screen.findByText('内置技能，产品自带')).toBeInTheDocument();
   });
 
-  it('收窄了的写明给了几个对象；改给谁用时带上现在选的对象', async () => {
+  it('收窄了的写明给了几个对象；改使用范围时带上现在选的对象', async () => {
     const calls = api({
       [`GET ${B}/platform-skills`]: jsonResponse({ skills: [upper({ narrowed: true })] }),
       [`GET ${B}/grants`]: jsonResponse([
@@ -530,11 +645,11 @@ describe('企业技能（技能页的「企业」页签）', () => {
       [`GET ${B}/groups`]: jsonResponse([]),
       [`PUT ${B}/platform-skills/users`]: jsonResponse({ key: 'platform:pk1', narrowed: true }),
     });
-    renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=upper' });
-    const company = await rowOf('company-style');
-    expect(within(company).getByText('1 个对象')).toBeInTheDocument();
-    await userEvent.click(within(company).getByRole('button', { name: '给谁用' }));
-    const dialog = await screen.findByRole('dialog', { name: /在本空间给谁用/ });
+    renderWithApp(<SkillsPage />);
+    expect(within(await rowOf('company-style')).getByText('1 个对象')).toBeInTheDocument();
+    await openMenu('company-style');
+    await userEvent.click(await screen.findByRole('menuitem', { name: '设置使用范围' }));
+    const dialog = await screen.findByRole('dialog', { name: /给谁用/ });
     await userEvent.click(within(dialog).getByRole('button', { name: '保存' }));
     await waitFor(() =>
       expect(calls.find('PUT', `${B}/platform-skills/users`)[0]?.body).toEqual({
@@ -562,7 +677,7 @@ describe('技能的环境变量', () => {
     renderWithApp(<SkillsPage />);
     const row = await rowOf('weekly-report');
     expect(within(row).getByText('还没填环境变量 REPORT_API_KEY')).toBeInTheDocument();
-    await userEvent.click(within(row).getByRole('button', { name: '详情' }));
+    await openDetailOf('weekly-report');
     const drawer = await screen.findByRole('dialog');
     expect(await within(drawer).findByText('未填')).toBeInTheDocument();
     await userEvent.click(within(drawer).getByRole('button', { name: '填写环境变量' }));
@@ -593,7 +708,7 @@ describe('空间技能给谁用', () => {
     renderWithApp(<SkillsPage />);
     expect(within(await rowOf('weekly-report')).getByText('全体成员')).toBeInTheDocument();
     expect(within(await rowOf('contract-review')).getByText('只有管理员')).toBeInTheDocument();
-    await userEvent.click(within(await rowOf('weekly-report')).getByRole('button', { name: '详情' }));
+    await openDetailOf('weekly-report');
     const drawer = await screen.findByRole('dialog');
     await userEvent.click(await within(drawer).findByRole('button', { name: '修改' }));
     const dialog = await screen.findByRole('dialog', { name: /给谁用/ });

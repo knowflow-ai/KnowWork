@@ -41,7 +41,7 @@ from .events_v1 import ProjectionState, project, restore_host_record
 from .listeners import Broadcaster, StoredEvent
 from .live import LiveText, advance, snapshot
 from .models import RunEvent
-from .runlog import last_requested_model
+from .runlog import last_requested_model, replayed_projection
 from .sanitize import clean_json
 from .writer import BatchWriter, PendingRow
 
@@ -422,6 +422,7 @@ class EventPump:
             stream.positions = await _positions(session, stream.conversation_id, pushed=stream.pushed)
         if last is not None:
             stream.seq = last
+            stream.projection = await replayed_projection(self._sessionmaker, stream.conversation_id)
         if self._thinking_visible is not None:
             # request/header 只在第一次请求与换模型时有：泵重新拉起（业务服务重启、空闲回收后）从库里补上这段对话在用的模型
             model = await last_requested_model(self._sessionmaker, stream.conversation_id)

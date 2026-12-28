@@ -1,5 +1,5 @@
 /**
- * 左栏会话的右键菜单与「…」菜单（两处共用）：规则照官方（@deepseek-ai/dsh-client-ui-workspace 0.2.3-alpha.4
+ * 左栏会话的右键菜单与「…」菜单（两处共用）：规则照官方（@deepseek-ai/dsh-client-ui-workspace 0.4.0-rc.1
  * src/client/session-actions/context-menus.tsx 的 registerSessionMenus）：置顶（已归档的不给）、重命名、标已读或未读
  * （已归档的不给）、复制对话编号、归档或取消归档，顺序与分隔线同官方。不同于官方的：没有分叉；最后多一项「删除」
  * （官方没有删除，我们保留：放在菜单最后、要确认）。
@@ -157,8 +157,8 @@ export function registerSessionMenu(
 }
 
 /**
- * 工作区（桌面端的本机文件夹）的右键菜单与「…」菜单：照官方会话区 index.ts 登记的工作区菜单（重命名、删除工作区，删除只是
- * 从列表移除、文件夹与对话都保留），中间多一项「在访达中显示」（我们原来就有）。改名、移除经官方会话区自带的对话框。
+ * 工作区（桌面端的本机文件夹）的右键菜单与「…」菜单：照官方会话区 index.ts 登记的工作区菜单（编辑工作区、删除工作区，删除只是
+ * 从列表移除、文件夹与对话都保留），中间多一项「在访达中显示」（我们原来就有）。改名经官方「编辑工作区」对话框，移除经官方会话区自带的确认框。
  * 没有官方的「归档所有对话」。
  */
 export function registerWorkspaceMenu(
@@ -166,13 +166,6 @@ export function registerWorkspaceMenu(
   lookup: (workspaceId: string) => { readonly title: string } | undefined,
   t: Translate,
 ): () => void {
-  const request = (workspaceId: string, displayTitle: string, action: 'rename' | 'delete') => {
-    const workspace = lookup(workspaceId);
-    if (workspace === undefined) return;
-    useSidebarOverlays
-      .getState()
-      .requestWorkspaceAction({ action, workspaceId, displayTitle, storedTitle: workspace.title });
-  };
   return contextMenus.register({
     id: 'workspace.actions',
     target: 'workspace',
@@ -182,10 +175,12 @@ export function registerWorkspaceMenu(
         ...(provider.renameWorkspace
           ? [
               {
-                id: 'rename',
-                label: t('rename'),
+                id: 'edit',
+                label: t('project.edit'),
                 icon: { key: 'workspace.rename' },
-                run: () => request(workspaceId, displayTitle, 'rename'),
+                run: () => {
+                  if (lookup(workspaceId)) useSidebarOverlays.getState().requestWorkspaceEdit(workspaceId);
+                },
               },
             ]
           : []),
@@ -206,7 +201,12 @@ export function registerWorkspaceMenu(
                 icon: { key: 'workspace.delete' },
                 danger: true,
                 separatorBefore: true,
-                run: () => request(workspaceId, displayTitle, 'delete'),
+                run: () => {
+                  if (lookup(workspaceId))
+                    useSidebarOverlays
+                      .getState()
+                      .requestWorkspaceAction({ action: 'delete', workspaceId, displayTitle });
+                },
               },
             ]
           : []),

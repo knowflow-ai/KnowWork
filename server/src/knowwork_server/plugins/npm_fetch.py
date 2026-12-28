@@ -116,7 +116,9 @@ def plan(original: bytes) -> Plan:
     bundled = {k for k in {*found.imports, *official} if f"node_modules/{k}/package.json" in names}
     undeclared = sorted(found.imports - set(peers) - bundled)
     kept = {k: v for k, v in manifest.items() if k not in ("dependencies", "optionalDependencies", "devDependencies")}
-    fixed = {**kept, "dependencies": third, "peerDependencies": {**peers, **dict.fromkeys(undeclared, "*")}}
+    # 依赖都在包里：声明 bundledDependencies，桌面端官方管理器用 pnpm 装这份包时才不会再去网上取（离线也能装）
+    fixed = {**{k: v for k, v in kept.items() if k != "bundleDependencies"}, "dependencies": third,
+             "peerDependencies": {**peers, **dict.fromkeys(undeclared, "*")}, "bundledDependencies": sorted(third)}
     return Plan(manifest=fixed,
                 install={k: v for k, v in third.items() if f"node_modules/{k}/package.json" not in names})
 

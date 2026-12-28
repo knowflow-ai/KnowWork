@@ -26,10 +26,9 @@ URL = "/internal/extensions/plugin-uploads"
 
 def tgz(name: str = "kw-made-desk") -> bytes:
     manifest = {"name": name, "version": "1.0.0", "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
-                "knowwork": {"tools": ["desk_status"], "ui": [
-                    {"id": "desk", "title": "台账", "placement": "panel", "app": "ui/desk.jsx"}]}}
+                "knowwork": {"tools": ["desk_status"]}}
     files = {"package.json": json.dumps(manifest).encode(), "cordis.patch.yml": f"- insert:\n    - id: '{name}:main'\n      name: '{name}'\n".encode(),
-             "index.js": b"export function apply() {}\n", "ui/desk.jsx": b"export default function App() { return null; }\n"}
+             "index.js": b"export function apply() {}\n"}
     buffer = io.BytesIO()
     with tarfile.open(fileobj=buffer, mode="w:gz") as archive:
         for path, content in files.items():
@@ -71,7 +70,6 @@ async def test_the_host_installs_a_personal_plugin_for_the_tokens_owner(env):
     assert made.status_code == 201, made.text
     body = made.json()
     assert (body["scope"], body["owner"], body["name"]) == ("personal", "alice", "kw-made-desk")
-    assert body["ui"][0]["placement"] == "panel", "界面清单照常读出来"
     plugin_id = body["id"]
 
     mine = await http.get(f"{URL}/{plugin_id}", headers=as_user("alice"))
@@ -87,10 +85,6 @@ async def test_lists_and_returns_own_plugins_for_editing(env):
     assert [(item["id"], item["name"]) for item in listed] == [(plugin_id, "kw-made-desk")]
     assert "components" not in listed[0], "大字段不给"
     assert (await http.get(URL, headers=as_user("bob"))).json()["items"] == [], "只列自己的"
-    # 云端对话里没有个人插件：问云端的开工前就说清楚
-    listed_now = (await http.get(URL, headers=as_user("alice"))).json()
-    assert listed_now["can_install"] is False and "只给桌面端的本机对话用" in listed_now["reason"]
-
     got = await http.get(f"{URL}/{plugin_id}/archive", headers=as_user("alice"))
     assert got.status_code == 200 and got.headers["content-type"] == "application/gzip"
     with tarfile.open(fileobj=io.BytesIO(got.content), mode="r:gz") as archive:
@@ -120,29 +114,15 @@ async def test_same_checks_as_a_users_own_upload(env):
 
 
 async def test_personal_plugins_are_for_device_conversations_only(env):
-    """个人插件只给本机对话用：问云端的不能装；装给本机看空间允不允许给本机对话装；不给适用于的默认装给本机，
-    明说只要云端的拒绝。"""
+    """个人插件只给本机对话用，不用说装给哪边；旧版桌面端还带着 targets、target，不认也不报错。"""
     ws, http, plugins = env
-    cloud = (await http.get(URL, headers=as_user("alice"))).json()
-    device = (await http.get(f"{URL}?target=device", headers=as_user("alice"))).json()
-    assert cloud["can_install"] is False
-    assert (device["can_install"], device["reason"]) == (True, "")
-    assert (await http.get(f"{URL}?target=moon", headers=as_user("alice"))).status_code == 422
-
-    made = await http.post(f"{URL}/install", content=tgz(), headers=as_user("alice", **{"content-type": "application/gzip"}))
+    listed = (await http.get(f"{URL}?target=device", headers=as_user("alice"))).json()
+    assert (listed["can_install"], listed["reason"]) == (True, "")
+    made = await http.post(f"{URL}/install?targets=device", content=tgz(),
+                           headers=as_user("alice", **{"content-type": "application/gzip"}))
     assert made.status_code == 201 and made.json()["targets"] == ["device"]
     assert [item.name for item in await plugins.uploads.effective(ws, "alice", "device")] == ["kw-made-desk"]
     assert await plugins.uploads.effective(ws, "alice", "cloud") == ()
-    cloud_only = await http.post(f"{URL}/install?targets=cloud", content=tgz(),
-                                 headers=as_user("alice", **{"content-type": "application/gzip"}))
-    assert cloud_only.status_code == 422 and "本机对话" in cloud_only.json()["detail"]
-
-    await plugins.uploads.set_settings("boss", ws, PluginSettings(allow_personal=True, allow_personal_device=False))
-    device = (await http.get(f"{URL}?target=device", headers=as_user("alice"))).json()
-    assert device["can_install"] is False and "本机对话" in device["reason"]
-    refused = await http.post(f"{URL}/install?targets=device", content=tgz(),
-                              headers=as_user("alice", **{"content-type": "application/gzip"}))
-    assert refused.status_code == 422 and "本机对话" in refused.json()["detail"]
 
 
 async def test_the_public_entry_records_the_install_for_the_person_and_space(sessionmaker, tmp_path):

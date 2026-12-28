@@ -18,18 +18,13 @@ import { extensionGroup, type MentionGroup } from './kinds';
 export interface Candidate {
   readonly mention: Mention;
   readonly detail: string;
-  /** 菜单里显示的名字，不给是 @ 的名字（有界面的插件一个界面一项，显示界面名，小标签上是插件名） */
-  readonly title?: string;
-  /** 选了同时打开的插件界面 */
-  readonly open?: { readonly plugin: string; readonly ui: string };
 }
 
-/** 能 @ 的插件（这段对话里生效的，plugin-ui/surface.ts 或新对话页的清单）：没界面的 ui 是空的 */
+/** 能 @ 的插件（这段对话里生效的，plugins/conversationPlugins.ts 或新对话页的清单） */
 export interface MentionPlugin {
   readonly id: string;
   readonly title: string;
   readonly tools: readonly string[];
-  readonly ui: readonly { readonly id: string; readonly title: string }[];
 }
 
 export interface Section {
@@ -107,20 +102,11 @@ function skillCandidates(skills: readonly MentionSkill[]): Candidate[] {
   }));
 }
 
-/** 插件：没界面的一项；有界面的一个界面一项（选了打开它），小标签都是插件名 */
 function pluginCandidates(plugins: readonly MentionPlugin[]): Candidate[] {
-  return plugins.flatMap((plugin): Candidate[] => {
-    const mention: Mention = { type: 'plugin', id: plugin.id, name: plugin.title };
-    if (plugin.ui.length === 0) {
-      return [{ mention, detail: plugin.tools.length > 0 ? `${plugin.tools.length} 个工具` : '插件' }];
-    }
-    return plugin.ui.map((ui) => ({
-      mention,
-      title: ui.title,
-      detail: ui.title === plugin.title ? '打开界面' : `${plugin.title} · 打开界面`,
-      open: { plugin: plugin.id, ui: ui.id },
-    }));
-  });
+  return plugins.map((plugin) => ({
+    mention: { type: 'plugin', id: plugin.id, name: plugin.title },
+    detail: plugin.tools.length > 0 ? `${plugin.tools.length} 个工具` : '插件',
+  }));
 }
 
 function extensionCandidates(extension: MentionExtension | undefined): Candidate[] {
@@ -181,10 +167,7 @@ export function matching(items: readonly Candidate[], query: string): readonly C
   const needle = query.trim().toLowerCase();
   if (!needle) return items;
   return items.filter(
-    (item) =>
-      item.mention.name.toLowerCase().includes(needle) ||
-      item.detail.toLowerCase().includes(needle) ||
-      (item.title ?? '').toLowerCase().includes(needle),
+    (item) => item.mention.name.toLowerCase().includes(needle) || item.detail.toLowerCase().includes(needle),
   );
 }
 

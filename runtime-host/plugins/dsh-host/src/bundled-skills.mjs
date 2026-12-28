@@ -65,6 +65,16 @@ export function bundledSkillNames(root = SKILL_ROOT) {
     .sort()
 }
 
+let contentsCache
+/** 自带技能的正文（名字 → SKILL.md 去掉开头的声明），进程内只读一次；技能市场给成员看。 */
+export function bundledContents() {
+  contentsCache ??= new Map(bundledSkillNames().map(skillName => {
+    const path = join(SKILL_ROOT, skillName, 'SKILL.md')
+    return [skillName, parseSkill(readFileSync(path, 'utf8'), path).content]
+  }))
+  return contentsCache
+}
+
 let candidatesCache
 /** 自带技能的候选（进程内只读一次目录）。 */
 export function bundledCandidates() {

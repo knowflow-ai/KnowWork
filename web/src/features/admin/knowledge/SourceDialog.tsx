@@ -26,7 +26,7 @@ import { initialValues, toSourceInput, type Values } from './sourceForm';
 import { KEYS } from '../queries';
 
 const MODE_HELP: Readonly<Record<AuthMode, string>> = {
-  shared: '所有人都用下面这一个 KnowFlow 账号访问；谁能查哪个知识库只看 KnowWork 的知识库授权',
+  shared: '所有人都用下面这一个 KnowFlow 账号访问；谁能查哪个知识库只看这里的知识库授权',
   assertion: '要 KnowFlow 支持签名断言才能用，目前还不支持；请改成统一账号',
 };
 

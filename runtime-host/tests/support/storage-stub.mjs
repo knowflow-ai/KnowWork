@@ -1,5 +1,6 @@
 /**
- * 业务服务宿主存储接口的测试桩（照 server/src/knowwork_server/host_storage/api.py，在内存里）：整单元读、导入（已有 409）、
+ * 业务服务宿主存储接口的测试桩（照 server/src/knowwork_server/host_storage/api.py，在内存里）：整单元读、导入（已有 409；带 replaces 时只在
+ * 版本对得上才整份换）、
  * 按条写删（删了才盖版本戳）、写全局，宿主令牌。units 直接看存了什么；start(port) 可以指定端口（测业务服务晚起）。
  */
 
@@ -26,7 +27,8 @@ export async function startStorageStub({ token, port = 0 }) {
       res.end(payload === undefined ? '' : JSON.stringify(payload))
     }
     if (req.headers.authorization !== `Bearer ${token}`) return reply(401, { detail: '宿主令牌无效' })
-    const match = /^\/internal\/host\/v1\/storage\/([a-z][a-z0-9_]*)(?:\/(record|delete|global))?$/.exec(req.url)
+    const url = new URL(req.url, 'http://stub')
+    const match = /^\/internal\/host\/v1\/storage\/([a-z][a-z0-9_]*)(?:\/(record|delete|global))?$/.exec(url.pathname)
     if (match === null) return reply(404, { detail: 'not found' })
     const [, name, action] = match
     if (req.method === 'GET' && action === undefined) {
@@ -34,7 +36,9 @@ export async function startStorageStub({ token, port = 0 }) {
       return unit === undefined ? reply(404, { detail: '没有这个单元' }) : reply(200, { name, ...structuredClone(unit) })
     }
     if (req.method === 'PUT' && action === undefined) {
-      if (units.has(name)) return reply(409, { detail: '已经有这个单元' })
+      const replaces = url.searchParams.get('replaces')
+      const conflict = replaces === null ? units.has(name) : units.get(name)?.version !== Number(replaces)
+      if (conflict) return reply(409, { detail: '已经有这个单元，或版本对不上' })
       units.set(name, { version: body.version, global: body.global ?? null, tables: structuredClone(body.tables ?? {}) })
       return reply(201)
     }

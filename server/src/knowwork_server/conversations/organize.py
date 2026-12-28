@@ -1,4 +1,4 @@
-"""对话的置顶、归档：本人整理列表用，左栏照官方（@deepseek-ai/dsh-workspace 0.2.3-alpha.4 的 pinSession、archiveSession）。
+"""对话的置顶、归档：本人整理列表用，左栏照官方（@deepseek-ai/dsh-workspace 0.4.0-rc.1 的 pinSession、archiveSession）。
 
 官方把置顶、归档存成整台宿主一份清单，多人共用的宿主上不对；这里按人存在对话上（pinned_at、archived_at），各端一致。
 规则照官方：

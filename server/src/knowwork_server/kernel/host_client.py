@@ -42,8 +42,9 @@ from .contract import (
     OpenedSession,
     PendingApproval,
     PendingQuestion,
+    PluginPageCall,
+    PluginPageResult,
     PluginsUnavailable,
-    PluginToolResult,
     Question,
     QuestionAnswer,
     QuestionOption,
@@ -58,6 +59,7 @@ from .contract import (
     SessionNotFound,
     SessionSpec,
     TurnInput,
+    WorkOutput,
     WorkspaceEntry,
     WorkspaceFileStat,
     WorkspaceListing,
@@ -72,6 +74,7 @@ log = logging.getLogger(__name__)
 _ERRORS = {"session_not_found": SessionNotFound, "session_busy": SessionBusy,
            "model_unknown": ModelUnknown, "command_unknown": CommandUnknown,
            "plugin_unavailable": PluginsUnavailable, "tool_unavailable": PluginsUnavailable,
+           "backend_unavailable": PluginsUnavailable, "method_unavailable": PluginsUnavailable,
            "session_log_exists": SessionLogExists, "im_unavailable": ImUnavailable,
            "bot_not_found": ImNotFound, "provision_not_found": ImNotFound,
            "bot_conflict": ImConflict, "bot_bound": ImConflict,
@@ -138,16 +141,6 @@ def _im_bot(body: dict) -> ImBot:
 
 def _binding(body: dict) -> ImBinding:
     return ImBinding(code=str(body["code"]), expires_at=int(body["expiresAt"]))
-
-
-def _plugin_tool_result(response: httpx.Response) -> PluginToolResult:
-    """宿主答回的 MCP CallToolResult（插件界面调操作）。"""
-    _raise_for(response)
-    body = response.json()
-    structured = body.get("structuredContent")
-    return PluginToolResult(content=tuple(item for item in body.get("content") or () if isinstance(item, dict)),
-                            is_error=body.get("isError") is True,
-                            structured_content=structured if isinstance(structured, dict) else None)
 
 
 def _segment(value: str) -> str:
@@ -232,6 +225,7 @@ class PluginEntry:
 class PluginInventory:
     entries: tuple[PluginEntry, ...]
     tools: tuple[str, ...]
+    methods: tuple[str, ...] | None = None  # 问到的那个后端服务给页面用的方法；没问、宿主里没有这个服务是 None
 
 
 class HostKernel:
@@ -276,8 +270,8 @@ class HostKernel:
     async def retitle(self, session_id: str, title: str) -> None:
         _raise_for(await self._client.put(f"/v1/sessions/{_segment(session_id)}/title", json={"title": title}))
 
-    async def cancel(self, session_id: str) -> CancelResult:
-        response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/cancel")
+    async def cancel(self, session_id: str, *, keep_queue: bool = False) -> CancelResult:
+        response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/cancel", json={"keepQueue": keep_queue})
         _raise_for(response)
         data = response.json()
         return CancelResult(settled=bool(data["settled"]), status=str(data["status"]))
@@ -356,6 +350,24 @@ class HostKernel:
         path = f"/v1/sessions/{_segment(session_id)}/queue/{_segment(item_id)}"
         _raise_for(await self._client.post(path, json={"kind": action, **({"text": text} if text is not None else {})}))
 
+    async def resume_queue(self, session_id: str) -> None:
+        _raise_for(await self._client.post(f"/v1/sessions/{_segment(session_id)}/queue", json={}))
+
+    async def list_work(self, session_id: str) -> tuple[str, ...]:
+        response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/work")
+        _raise_for(response)
+        return tuple(str(item["id"]) for item in response.json())
+
+    async def stop_work(self, session_id: str, work_id: str) -> None:
+        path = f"/v1/sessions/{_segment(session_id)}/work/{_segment(work_id)}/stop"
+        _raise_for(await self._client.post(path, json={}))
+
+    async def work_output(self, session_id: str, work_id: str) -> WorkOutput:
+        response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/work/{_segment(work_id)}/output")
+        _raise_for(response)
+        body = response.json()
+        return WorkOutput(text=str(body.get("text", "")), truncated=body.get("truncated") is True)
+
     async def hold_question(self, session_id: str, question_id: str) -> None:
         path = f"/v1/sessions/{_segment(session_id)}/questions/{_segment(question_id)}/hold"
         _raise_for(await self._client.post(path))
@@ -377,15 +389,17 @@ class HostKernel:
     async def bundled_skills(self) -> tuple[BundledSkill, ...]:
         response = await self._client.get("/v1/skills/bundled")
         _raise_for(response)
-        return tuple(BundledSkill(name=s["name"], description=s["description"], user_invocable=s.get("userInvocable", True))
+        return tuple(BundledSkill(name=s["name"], description=s["description"], user_invocable=s.get("userInvocable", True),
+                                  content=s.get("content") or "")
                      for s in response.json()["skills"])
 
     async def sync_models(self, models: tuple[HostModel, ...]) -> None:
         _raise_for(await self._client.put("/v1/models", json=models_body(models)))
 
-    async def plugin_inventory(self) -> "PluginInventory":
-        """宿主里的插件条目（官方插件清单的读法）和此刻登记了的工具名。试装上传的插件时用（hosts/trial.py）。"""
-        response = await self._client.get("/v1/plugins")
+    async def plugin_inventory(self, service: str = "") -> "PluginInventory":
+        """宿主里的插件条目（官方插件清单的读法）和此刻登记了的工具名。试装上传的插件时用（hosts/trial.py）。
+        service 是插件后端的服务名，给了就一并取它给页面用的方法。"""
+        response = await self._client.get("/v1/plugins", params={"service": service} if service else None)
         _raise_for(response)
         body = response.json()
         return PluginInventory(
@@ -393,7 +407,8 @@ class HostKernel:
                                       enabled=item.get("enabled") is True, phase=item.get("fiberPhase"),
                                       diagnostic=str(item.get("diagnostic") or ""))
                           for item in body.get("entries") or [] if isinstance(item, dict)),
-            tools=tuple(str(name) for name in body.get("tools") or []))
+            tools=tuple(str(name) for name in body.get("tools") or []),
+            methods=tuple(str(name) for name in body["methods"]) if isinstance(body.get("methods"), list) else None)
 
     # ---- 定时任务：宿主 multi-user/schedule-admin.mjs ----
 
@@ -486,14 +501,13 @@ class HostKernel:
         _raise_for(response)
         return parse_command_outcome(response.json())
 
-    async def call_plugin_tool(self, session_id: str, plugin: str, tool: str,
-                               arguments: dict[str, Any]) -> PluginToolResult:
-        """宿主带这段会话的智能体执行（共享宿主里空间插件按会话装）。会话不在抛 SessionNotFound，这段会话里没有
-        这个工具抛 PluginsUnavailable。"""
-        response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/plugin-tools",
-                                           json={"plugin": plugin, "tool": tool, "arguments": arguments},
-                                           timeout=PLUGIN_TOOL_TIMEOUT)
-        return _plugin_tool_result(response)
+    async def call_plugin_page(self, call: PluginPageCall) -> PluginPageResult:
+        response = await self._client.post("/v1/plugin-remote", timeout=PLUGIN_TOOL_TIMEOUT, json={
+            "plugin": {"name": call.plugin.name, "digest": call.plugin.digest}, "method": call.method,
+            "args": list(call.args), "owner": _owner_body(call.owner), "token": call.token})
+        _raise_for(response)
+        body = response.json()
+        return PluginPageResult(value=body.get("value"), error=body.get("error"))
 
     async def goal_armed(self, session_id: str) -> bool:
         response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/goal")

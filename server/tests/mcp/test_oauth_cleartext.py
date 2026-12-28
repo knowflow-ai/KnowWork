@@ -1,12 +1,14 @@
 """授权服务器能不能用 http：内网 IP 放行（从发现到刷新整条走通），公网、域名、链路本地地址照旧要 https。"""
 
+import json
+
 import httpx2
 import pytest
 
 from knowwork_server.tools.mcp.oauth import PRIVATE_NETWORKS, OAuthFailure, OAuthProtocol
 
 
-def service(base: str, *, token_base: str | None = None) -> OAuthProtocol:
+def service(base: str, *, token_base: str | None = None, registered: list | None = None, **options) -> OAuthProtocol:
     """base 这个地址上的 MCP 服务，兼它自己的授权服务器（支持自动注册）。"""
     def handle(request: httpx2.Request) -> httpx2.Response:
         path = request.url.path
@@ -18,12 +20,14 @@ def service(base: str, *, token_base: str | None = None) -> OAuthProtocol:
                 "token_endpoint": f"{token_base or base}/token", "registration_endpoint": f"{base}/register",
                 "response_types_supported": ["code"]})
         if path == "/register":
+            if registered is not None:
+                registered.append(json.loads(request.content))
             return httpx2.Response(201, json={"client_id": "c1", "redirect_uris": ["http://10.0.0.9/cb"],
                                               "token_endpoint_auth_method": "none"})
         if path == "/token":
             return httpx2.Response(200, json={"access_token": "a1", "token_type": "Bearer", "refresh_token": "r1"})
         return httpx2.Response(401)
-    return OAuthProtocol(transport=httpx2.MockTransport(handle))
+    return OAuthProtocol(transport=httpx2.MockTransport(handle), **options)
 
 
 @pytest.mark.anyio
@@ -54,3 +58,14 @@ async def test_every_endpoint_is_checked_and_https_or_loopback_is_not_cleartext(
     for base in ("https://mcp.example.com", "http://127.0.0.1:9000", "http://localhost:9000"):
         server = await service(base).discover(f"{base}/mcp")
         assert server is not None and not server.cleartext
+
+
+@pytest.mark.anyio
+async def test_registers_under_the_platform_name_shown_on_their_consent_page():
+    async def name() -> str:
+        return "星河智能"
+
+    registered: list[dict] = []
+    protocol = service("http://10.0.0.8", registered=registered, client_name=name)
+    await protocol.register(await protocol.discover("http://10.0.0.8/mcp"), "http://10.0.0.9/cb")
+    assert registered[0]["client_name"] == "星河智能"

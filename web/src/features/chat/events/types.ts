@@ -47,7 +47,7 @@ export type StepStatus = 'running' | 'awaiting-approval' | 'done' | 'error' | 'r
 
 export interface StepView {
   readonly callId: string;
-  readonly kind: 'tool' | 'subagent';
+  readonly kind: 'tool';
   readonly name: string;
   readonly arguments: string;
   readonly status: StepStatus;
@@ -377,6 +377,22 @@ export interface QueuedView {
   readonly text: string;
 }
 
+/** 一件正在进行（或刚结束）的工作：派出去的子智能体，或放在后台跑的命令（events/work.ts） */
+export interface WorkView {
+  /** 子智能体是子会话编号，后台任务是官方的任务编号：停止、读输出用它 */
+  readonly id: string;
+  readonly kind: 'subagent' | 'job';
+  /** 子智能体的名字；后台任务是命令 */
+  readonly label?: string;
+  /** 后台任务：发起它的那次工具调用，标题取它写的说明 */
+  readonly callId?: string;
+  readonly status: 'running' | 'done' | 'failed' | 'stopped';
+  readonly startedAt?: number;
+  readonly endedAt?: number;
+  /** 子智能体最近调的几个工具，最新的在最后；参数只带短的几项 */
+  readonly steps: readonly { readonly name: string; readonly arguments: string }[];
+}
+
 export interface ChatState {
   /** 已应用的帧，按位置升序；乱序到达时据此整体重算。 */
   readonly log: readonly WireEvent[];
@@ -400,6 +416,8 @@ export interface ChatState {
   readonly discarded: readonly string[];
   /** 排在下一轮的消息（回答过程中「完成后发送」的，业务服务推的整列快照）：输入框上方的排队栏列它们 */
   readonly queue: readonly QueuedView[];
+  /** 子智能体与后台任务，按开始先后；输入框上方列还在跑的 */
+  readonly work: readonly WorkView[];
   /** 用户执行的 / 命令（来自事件流） */
   readonly commands: readonly CommandView[];
   /** 上下文压缩（来自事件流） */

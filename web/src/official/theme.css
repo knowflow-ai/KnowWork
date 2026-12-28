@@ -1,14 +1,18 @@
-/* 自动生成（scripts/gen-official-theme.mjs，官方主题 0.2.3-alpha.4），不要手改 */
+/* 自动生成（scripts/gen-official-theme.mjs，官方主题 0.4.0-rc.1），不要手改 */
 :root {
-  --dsh-font-family-text-default: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
+  --dsh-font-family-text-default:
+    -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei',
+    'Helvetica Neue', Helvetica, Arial, sans-serif;
   --dsw-font-family: var(--dsh-font-family-text-default);
-  --dsw-font-family-brand: "Montserrat", var(--dsh-font-family-text-default);
-  --dsh-font-family-code-default: "SF Mono", "JetBrains Mono", "Fira Code", Consolas, "Liberation Mono", Menlo, Courier, "PingFang SC", "Microsoft YaHei";
+  --dsw-font-family-brand: 'Montserrat', var(--dsh-font-family-text-default);
+  --dsh-font-family-code-default:
+    'SF Mono', 'JetBrains Mono', 'Fira Code', Consolas, 'Liberation Mono', Menlo, Courier, 'PingFang SC',
+    'Microsoft YaHei';
   --ds-font-family-code: var(--dsh-font-family-code-default);
-  --ds-ease-in-out: cubic-bezier(.4, 0, .2, 1);
-  --ds-transition-duration: .2s;
-  --ds-transition-duration-fast: .1s;
-  --ds-transition-duration-slow: .3s;
+  --ds-ease-in-out: cubic-bezier(0.4, 0, 0.2, 1);
+  --ds-transition-duration: 0.2s;
+  --ds-transition-duration-fast: 0.1s;
+  --ds-transition-duration-slow: 0.3s;
   --dsw-radius-xs: 4px;
   --dsw-radius-sm: 8px;
   --dsw-radius-md: 12px;
@@ -28,8 +32,10 @@
   --shiki-token-string-expression: #2b8a3e;
   --shiki-token-punctuation: #495057;
   --shiki-token-link: #1971c2;
-  --dsw-font-family: var(--dsh-font-family-text,var(--dsh-font-family-text-default)), var(--dsh-font-family-text-default);
-  --ds-font-family-code: var(--dsh-font-family-code,var(--dsh-font-family-code-default)), var(--dsh-font-family-code-default);
+  --dsw-font-family:
+    var(--dsh-font-family-text, var(--dsh-font-family-text-default)), var(--dsh-font-family-text-default);
+  --ds-font-family-code:
+    var(--dsh-font-family-code, var(--dsh-font-family-code-default)), var(--dsh-font-family-code-default);
   --dsw-alias-settings-card-fill: var(--dsw-alias-bg-layer-2);
   --dsw-alias-settings-card-stroke: var(--dsw-alias-border-l4);
   --dsw-static-amber-100: #fef5e7;
@@ -269,7 +275,11 @@
   --dsw-gradient-onboarding-cyan-stops: #0293b4 21.154%, #2dc8eb 50.954%, #aff0ff 85.326%, #0293b4;
   --dsw-alias-onboarding-card-fill: color-mix(in srgb, var(--dsw-static-neutral-bluish-00) 80%, transparent);
   --dsw-alias-onboarding-secondary-fill: #ffffff;
-  --dsw-alias-onboarding-checkbox-border: color-mix(in srgb, var(--dsw-static-neutral-bluish-1000) 20%, transparent);
+  --dsw-alias-onboarding-checkbox-border: color-mix(
+    in srgb,
+    var(--dsw-static-neutral-bluish-1000) 20%,
+    transparent
+  );
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l1);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l1);
   --dsh-scrollbar-thumb-border: 0px;
@@ -284,73 +294,89 @@
   --dsw-elevation-stroke-color: var(--dsw-alias-border-l4);
   --dsw-mask-blur: none;
   --dsw-menu-backdrop-filter: blur(40px) saturate(150%);
-  --dsw-elevation-stroke: 0 0 0 .5px var(--dsw-elevation-stroke-color);
+  --dsw-elevation-stroke: 0 0 0 0.5px var(--dsw-elevation-stroke-color);
   --dsw-elevation-panel: var(--dsw-elevation-stroke), 0 3px 8px 0 #00000008, 0 0 16px 0 #00000005;
   --dsw-elevation-prominent: var(--dsw-elevation-stroke), 0 3px 8px 0 #0000000a, 0 0 20px 0 #0000000d;
   --dsw-elevation-soft: var(--dsw-elevation-stroke), 0 4px 16px 0 #00000008, 0 0 24px 0 #00000008;
-  --dsh-content-font-delta: calc(var(--dsh-content-font-size,14px) - 14px);
-  --dsh-content-font-size-secondary: min(calc(var(--dsh-content-font-size,14px) - 1px), max(13px, calc(var(--dsh-content-font-size,14px) - 2px)));
+  --dsh-content-font-delta: calc(var(--dsh-content-font-size, 14px) - 14px);
+  --dsh-content-font-size-secondary: min(
+    calc(var(--dsh-content-font-size, 14px) - 1px),
+    max(13px, calc(var(--dsh-content-font-size, 14px) - 2px))
+  );
   --dsh-content-font-delta-secondary: calc(var(--dsh-content-font-size-secondary) - 13px);
-  --dsh-code-font-delta: calc(var(--dsh-code-font-size,11px) - 11px);
-  --dsw-font-markdown-h1: 700 calc(21px + var(--dsh-content-font-delta)) / calc(30px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsh-code-font-delta: calc(var(--dsh-code-font-size, 11px) - 11px);
+  --dsw-font-markdown-h1: 700 calc(21px + var(--dsh-content-font-delta)) /
+    calc(30px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-h1-font-family: var(--dsw-font-family);
   --dsw-font-markdown-h1-font-weight: 700;
   --dsw-font-markdown-h1-line-height: calc(30px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h1-font-size: calc(21px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h1-font-style: normal;
-  --dsw-font-markdown-h2: 700 calc(19px + var(--dsh-content-font-delta)) / calc(28px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-h2: 700 calc(19px + var(--dsh-content-font-delta)) /
+    calc(28px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-h2-font-family: var(--dsw-font-family);
   --dsw-font-markdown-h2-font-weight: 700;
   --dsw-font-markdown-h2-line-height: calc(28px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h2-font-size: calc(19px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h2-font-style: normal;
-  --dsw-font-markdown-h3: 700 calc(18px + var(--dsh-content-font-delta)) / calc(26px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-h3: 700 calc(18px + var(--dsh-content-font-delta)) /
+    calc(26px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-h3-font-family: var(--dsw-font-family);
   --dsw-font-markdown-h3-font-weight: 700;
   --dsw-font-markdown-h3-line-height: calc(26px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h3-font-size: calc(18px + var(--dsh-content-font-delta));
   --dsw-font-markdown-h3-font-style: normal;
-  --dsw-font-markdown-h4: 600 var(--dsh-content-font-size,14px) / calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-h4: 600 var(--dsh-content-font-size, 14px) / calc(24px + var(--dsh-content-font-delta))
+    var(--dsw-font-family);
   --dsw-font-markdown-h4-font-family: var(--dsw-font-family);
   --dsw-font-markdown-h4-font-weight: 600;
   --dsw-font-markdown-h4-line-height: calc(24px + var(--dsh-content-font-delta));
-  --dsw-font-markdown-h4-font-size: var(--dsh-content-font-size,14px);
+  --dsw-font-markdown-h4-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-h4-font-style: normal;
-  --dsw-font-markdown-base: var(--dsh-content-font-size,14px) / calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-base: var(--dsh-content-font-size, 14px) / calc(24px + var(--dsh-content-font-delta))
+    var(--dsw-font-family);
   --dsw-font-markdown-base-font-family: var(--dsw-font-family);
   --dsw-font-markdown-base-font-weight: 400;
   --dsw-font-markdown-base-line-height: calc(24px + var(--dsh-content-font-delta));
-  --dsw-font-markdown-base-font-size: var(--dsh-content-font-size,14px);
+  --dsw-font-markdown-base-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-font-style: normal;
-  --dsw-font-markdown-base-strong: 600 var(--dsh-content-font-size,14px) / calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-base-strong: 600 var(--dsh-content-font-size, 14px) /
+    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-base-strong-font-family: var(--dsw-font-family);
   --dsw-font-markdown-base-strong-font-weight: 600;
   --dsw-font-markdown-base-strong-line-height: calc(24px + var(--dsh-content-font-delta));
-  --dsw-font-markdown-base-strong-font-size: var(--dsh-content-font-size,14px);
+  --dsw-font-markdown-base-strong-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-strong-font-style: normal;
-  --dsw-font-markdown-base-italic: italic var(--dsh-content-font-size,14px) / calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-base-italic: italic var(--dsh-content-font-size, 14px) /
+    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-base-italic-font-family: var(--dsw-font-family);
   --dsw-font-markdown-base-italic-font-weight: 400;
   --dsw-font-markdown-base-italic-line-height: calc(24px + var(--dsh-content-font-delta));
-  --dsw-font-markdown-base-italic-font-size: var(--dsh-content-font-size,14px);
+  --dsw-font-markdown-base-italic-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-italic-font-style: italic;
-  --dsw-font-markdown-base-strong-italic: italic 600 var(--dsh-content-font-size,14px) / calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
+  --dsw-font-markdown-base-strong-italic: italic 600 var(--dsh-content-font-size, 14px) /
+    calc(24px + var(--dsh-content-font-delta)) var(--dsw-font-family);
   --dsw-font-markdown-base-strong-italic-font-family: var(--dsw-font-family);
   --dsw-font-markdown-base-strong-italic-font-weight: 600;
   --dsw-font-markdown-base-strong-italic-line-height: calc(24px + var(--dsh-content-font-delta));
-  --dsw-font-markdown-base-strong-italic-font-size: var(--dsh-content-font-size,14px);
+  --dsw-font-markdown-base-strong-italic-font-size: var(--dsh-content-font-size, 14px);
   --dsw-font-markdown-base-strong-italic-font-style: italic;
-  --dsw-font-markdown-table: var(--dsh-content-font-size-secondary,13px)/calc(22px + var(--dsh-content-font-delta-secondary,0px)) var(--dsw-font-family);
+  --dsw-font-markdown-table: var(--dsh-content-font-size-secondary, 13px)/calc(
+      22px + var(--dsh-content-font-delta-secondary, 0px)
+    )
+    var(--dsw-font-family);
   --dsw-font-markdown-table-font-family: var(--dsw-font-family);
   --dsw-font-markdown-table-font-weight: 400;
-  --dsw-font-markdown-table-line-height: calc(22px + var(--dsh-content-font-delta-secondary,0px));
-  --dsw-font-markdown-table-font-size: var(--dsh-content-font-size-secondary,13px);
+  --dsw-font-markdown-table-line-height: calc(22px + var(--dsh-content-font-delta-secondary, 0px));
+  --dsw-font-markdown-table-font-size: var(--dsh-content-font-size-secondary, 13px);
   --dsw-font-markdown-table-font-style: normal;
-  --dsw-font-markdown-table-head: 500 var(--dsh-content-font-size-secondary,13px)/calc(22px + var(--dsh-content-font-delta-secondary,0px)) var(--dsw-font-family);
+  --dsw-font-markdown-table-head: 500
+    var(--dsh-content-font-size-secondary, 13px)/calc(22px + var(--dsh-content-font-delta-secondary, 0px))
+    var(--dsw-font-family);
   --dsw-font-markdown-table-head-font-family: var(--dsw-font-family);
   --dsw-font-markdown-table-head-font-weight: 500;
-  --dsw-font-markdown-table-head-line-height: calc(22px + var(--dsh-content-font-delta-secondary,0px));
-  --dsw-font-markdown-table-head-font-size: var(--dsh-content-font-size-secondary,13px);
+  --dsw-font-markdown-table-head-line-height: calc(22px + var(--dsh-content-font-delta-secondary, 0px));
+  --dsw-font-markdown-table-head-font-size: var(--dsh-content-font-size-secondary, 13px);
   --dsw-font-markdown-table-head-font-style: normal;
   --dsw-font-markdown-small: 12px/20px var(--dsw-font-family);
   --dsw-font-markdown-small-font-family: var(--dsw-font-family);
@@ -376,23 +402,26 @@
   --dsw-font-markdown-small-strong-italic-line-height: 20px;
   --dsw-font-markdown-small-strong-italic-font-size: 12px;
   --dsw-font-markdown-small-strong-italic-font-style: italic;
-  --dsw-font-markdown-code: calc(12px + var(--dsh-code-font-delta)) / calc(19px + var(--dsh-code-font-delta)) var(--ds-font-family-code);
+  --dsw-font-markdown-code: calc(12px + var(--dsh-code-font-delta)) / calc(19px + var(--dsh-code-font-delta))
+    var(--ds-font-family-code);
   --dsw-font-markdown-code-font-family: var(--ds-font-family-code);
   --dsw-font-markdown-code-font-weight: 400;
   --dsw-font-markdown-code-line-height: calc(19px + var(--dsh-code-font-delta));
   --dsw-font-markdown-code-font-size: calc(12px + var(--dsh-code-font-delta));
   --dsw-font-markdown-code-font-style: normal;
-  --dsw-font-markdown-code-block: var(--dsh-code-font-size,11px) / calc(19px + var(--dsh-code-font-delta)) var(--ds-font-family-code);
+  --dsw-font-markdown-code-block: var(--dsh-code-font-size, 11px) / calc(19px + var(--dsh-code-font-delta))
+    var(--ds-font-family-code);
   --dsw-font-markdown-code-block-font-family: var(--ds-font-family-code);
   --dsw-font-markdown-code-block-font-weight: 400;
   --dsw-font-markdown-code-block-line-height: calc(19px + var(--dsh-code-font-delta));
-  --dsw-font-markdown-code-block-font-size: var(--dsh-code-font-size,11px);
+  --dsw-font-markdown-code-block-font-size: var(--dsh-code-font-size, 11px);
   --dsw-font-markdown-code-block-font-style: normal;
-  --dsw-font-markdown-code-block-small: var(--dsh-code-font-size,11px) / calc(16px + var(--dsh-code-font-delta)) var(--ds-font-family-code);
+  --dsw-font-markdown-code-block-small: var(--dsh-code-font-size, 11px) /
+    calc(16px + var(--dsh-code-font-delta)) var(--ds-font-family-code);
   --dsw-font-markdown-code-block-small-font-family: var(--ds-font-family-code);
   --dsw-font-markdown-code-block-small-font-weight: 400;
   --dsw-font-markdown-code-block-small-line-height: calc(16px + var(--dsh-code-font-delta));
-  --dsw-font-markdown-code-block-small-font-size: var(--dsh-code-font-size,11px);
+  --dsw-font-markdown-code-block-small-font-size: var(--dsh-code-font-size, 11px);
   --dsw-font-markdown-code-block-small-font-style: normal;
   --dsw-font-xl-24: 600 24px/32px var(--dsw-font-family);
   --dsw-font-xl-24-font-family: var(--dsw-font-family);
@@ -478,7 +507,9 @@
   --dsw-radius-lg: 12px;
   --dsw-radius-xl: 16px;
   --dsw-radius-panel: 24px;
-  --dsh-font-family-text-default: ui-sans-serif, -apple-system, system-ui, 'Segoe UI', 'Noto Sans', 'Helvetica', 'Arial', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --dsh-font-family-text-default:
+    ui-sans-serif, -apple-system, system-ui, 'Segoe UI', 'Noto Sans', 'Helvetica', 'Arial', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }
 :root[data-theme='dark'] {
   --dsw-static-amber-100: #fef5e7;
@@ -733,5 +764,7 @@
   --dsw-radius-lg: 12px;
   --dsw-radius-xl: 16px;
   --dsw-radius-panel: 24px;
-  --dsh-font-family-text-default: ui-sans-serif, -apple-system, system-ui, 'Segoe UI', 'Noto Sans', 'Helvetica', 'Arial', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
+  --dsh-font-family-text-default:
+    ui-sans-serif, -apple-system, system-ui, 'Segoe UI', 'Noto Sans', 'Helvetica', 'Arial', 'PingFang SC',
+    'Hiragino Sans GB', 'Microsoft YaHei', sans-serif;
 }

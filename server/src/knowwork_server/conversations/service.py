@@ -20,7 +20,7 @@ import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from typing import Any, Protocol, TypeVar
+from typing import Protocol, TypeVar
 
 from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
@@ -36,8 +36,6 @@ from ..kernel.contract import (
     ModelUnknown,
     PendingApproval,
     PendingQuestion,
-    PluginsUnavailable,
-    PluginToolResult,
     QuestionAnswer,
     QueueAction,
     QueuedMessage,
@@ -49,6 +47,7 @@ from ..kernel.contract import (
     TurnAttachment,
     TurnInput,
     UploadRef,
+    WorkOutput,
     WorkspaceFileStat,
     WorkspaceListing,
     WorkspaceSearch,
@@ -180,11 +179,14 @@ class ConversationService:
                  quota: QuotaPolicies | None = None,
                  models: TurnModels | None = None,
                  device_plugin_denials: Mapping[str, SessionPolicy] | None = None,
+                 device_uploads: Callable[[str, str], Awaitable[tuple[str, ...]]] | None = None,
                  resume_retry_delays: tuple[float, ...] = RESUME_RETRY_DELAYS) -> None:
         self._kernel = kernel
         # 预置插件键 → 它给模型的工具（plugins/catalog.py）：本机宿主的预设按各空间生效键的并集装，这段对话所在空间没开的
         # 插件在本机会话的合同里禁掉这些工具（方案 tech-design-preset-plugins 4.3）
         self._device_plugin_denials = dict(device_plugin_denials or {})
+        # （空间, 人）→ 在这个空间的本机对话里生效的上传插件：本机宿主同样装着各空间的并集，合同里写明放行哪几个
+        self._device_uploads = device_uploads
         self._sessionmaker = sessionmaker
         # 侧栏会话状态与已读（states.py）
         self.states = ConversationStates(sessionmaker)
@@ -354,28 +356,6 @@ class ConversationService:
             raise ConversationNotFound(conversation_id)
         return conversation
 
-    async def call_plugin_tool(self, conversation: Conversation, plugin: str, tool: str,
-                               arguments: dict[str, Any]) -> PluginToolResult:
-        """界面调插件的操作（调用方已核对插件对他生效、工具在清单里）：交这段对话所在的宿主执行，不进对话记录。
-        在设备上执行的对话抛 RunsOnDevice（页面经桌面端交本机宿主）。
-
-        共享宿主上按对话执行：会话被空闲释放了就按这个人此刻的配置恢复打开再调（同发消息前）；这段会话里还没有这个插件
-        （对话开着时才上架、启用的，下一句发出时按新合同重开就有了）说清楚。"""
-        host = self._host(conversation)
-        for reopened in (False, True):
-            try:
-                return await host.call_plugin_tool(conversation.id, plugin, tool, arguments)
-            except SessionNotFound:
-                if reopened:
-                    raise
-                await self._ensure_open(conversation)
-            except PluginsUnavailable as error:
-                if error.code != "tool_unavailable":
-                    raise
-                raise PluginsUnavailable("plugin_unavailable", "这个插件是这段对话开着时才启用的，发一句话后这段对话里就能用；"
-                                         "也可以在新对话里打开", 409) from error
-        raise AssertionError("unreachable")
-
     async def find(self, *, conversation_id: str, workspace_id: str) -> Conversation:
         """不限所属用户地取会话（管理端查看运行记录用，调用方自己判权限）。"""
         async with self._sessionmaker() as session:
@@ -455,20 +435,24 @@ class ConversationService:
     async def _device_spec(self, conversation: Conversation, profile: RuntimeProfile | None) -> SessionSpec:
         """设备上的开会话合同：令牌不在里面（设备按对话自己换，业务服务签的令牌只给我们的宿主用）。resume 同云端恢复打开的
         规矩：业务服务已经收到过回合的，设备上找不到会话记录时报错，不悄悄新开、丢掉前面的上下文。"""
-        return SessionSpec(session_id=conversation.id, policy=self._device_policy(profile),
+        return SessionSpec(session_id=conversation.id, policy=await self._device_policy(conversation, profile),
                            resume=await self._has_turns(conversation.id),
                            owner=SessionOwner(workspace_id=conversation.workspace_id, user_id=conversation.user_id),
                            preset=conversation.preset or None,
                            skills_version=profile.skills_version if profile is not None else None,
                            plugin_settings=profile.plugin_settings if profile is not None else {})
 
-    def _device_policy(self, profile: RuntimeProfile | None) -> SessionPolicy:
+    async def _device_policy(self, conversation: Conversation, profile: RuntimeProfile | None) -> SessionPolicy:
         """本机会话的策略：在运行配置的基础上，收掉这段对话所在空间没开的预置插件的工具和 / 命令。本机宿主的预设按各空间生效键的并集装
-        （桌面端同步），所以别的空间开了、这个空间没开的插件在本机预设里也有，靠这里收掉（方案 tech-design-preset-plugins 4.3）。"""
+        （桌面端同步），所以别的空间开了、这个空间没开的插件在本机预设里也有，靠这里收掉（方案 tech-design-preset-plugins 4.3）。
+        上传的插件同理，写明放行哪几个，由宿主收掉别的（业务服务不一定知道社区插件有哪些工具）。"""
+        uploads = (None if self._device_uploads is None
+                   else await self._device_uploads(conversation.workspace_id, conversation.user_id))
         policy = self.policy_for(profile)
         enabled = set(profile.plugins) if profile is not None else set()
         off = [denial for key, denial in self._device_plugin_denials.items() if key not in enabled]
         return policy.model_copy(update={
+            "allow_plugins": uploads,
             "deny": tuple(sorted({*policy.deny, *(tool for denial in off for tool in denial.deny)})),
             "deny_commands": tuple(sorted({*policy.deny_commands, *(c for denial in off for c in denial.deny_commands)}))})
 
@@ -825,8 +809,10 @@ class ConversationService:
             self._pump.ensure(conversation.id, conversation.workspace_id)
         return self._feed.iterate(conversation.id, cursor)
 
-    async def cancel(self, conversation: Conversation) -> CancelResult:
-        return await self._host(conversation).cancel(conversation.id)
+    async def cancel(self, conversation: Conversation, *, keep_queue: bool = False) -> CancelResult:
+        """停止正在跑的一轮。keep_queue：用户在页面上点停止时排着的消息照官方留着（resume_queue 接着发）；机器人、后台任务
+        这些没有排队栏的调用方不给，排着的一起取消。"""
+        return await self._host(conversation).cancel(conversation.id, keep_queue=keep_queue)
 
     async def approvals(self, conversation: Conversation) -> list[PendingApproval]:
         """待审批的操作。在设备上执行的对话由设备应答，这里没有（卡片照样从事件里画出来）。"""
@@ -902,6 +888,41 @@ class ConversationService:
         except SessionNotFound as error:
             raise KernelError("queue_item_not_found", "排队的消息已经发出或不在了", 404) from error
         self._pump.ensure(conversation.id, conversation.workspace_id)
+
+    async def resume_queue(self, conversation: Conversation) -> None:
+        """停止以后接着发排着的消息（官方 resumeQueue）。宿主上不开着这段会话（宿主重启过）就先恢复打开，排着的从会话日志里回来。"""
+        host = self._host(conversation)
+        async with self._lock(conversation.id):
+            try:
+                await host.resume_queue(conversation.id)
+            except SessionNotFound:
+                profile = await self._profile(conversation, NO_SELECTION)
+                await self._resume_then(conversation, profile, lambda: self._kernel.resume_queue(conversation.id))
+        await self._touch(conversation.id)
+        self._pump.ensure(conversation.id, conversation.workspace_id)
+
+    async def work(self, conversation: Conversation) -> tuple[str, ...]:
+        """此刻还在跑的子智能体与后台任务的编号。名单与进度页面从事件里得，这里只用来核对：宿主重启过的，没写结束记录的
+        任务已经没了。宿主上不开着这段会话就是没有在跑的，不为看一眼恢复。"""
+        try:
+            return await self._host(conversation).list_work(conversation.id)
+        except SessionNotFound:
+            return ()
+
+    async def stop_work(self, conversation: Conversation, work_id: str) -> None:
+        """停一件正在进行的工作（宿主 work.mjs，照官方用户停止的那条路）；已经结束的按找不到报。"""
+        try:
+            await self._host(conversation).stop_work(conversation.id, work_id)
+        except SessionNotFound as error:
+            raise KernelError("work_not_found", "这件工作已经结束了", 404) from error
+        self._pump.ensure(conversation.id, conversation.workspace_id)
+
+    async def work_output(self, conversation: Conversation, work_id: str) -> WorkOutput:
+        """一件后台任务最近的输出。"""
+        try:
+            return await self._host(conversation).work_output(conversation.id, work_id)
+        except SessionNotFound as error:
+            raise KernelError("work_not_found", "这件工作已经结束了", 404) from error
 
     async def hold_question(self, conversation: Conversation, question_id: str) -> None:
         """页面开着一道限时提问：续一次认领的租约（宿主 question-broker.mjs），官方就不自己到期。页面每 15 秒调一次，

@@ -30,7 +30,7 @@ from .models import STATUS_CHECKING, STATUS_FAILED, STATUS_READY, TARGET_DEVICE,
 
 # 待生效新版本记下、换上时照搬的字段：和登记表上同名的列一一对应（试装结果另算）。上传服务放进 pending 时用同一份
 STAGED_FIELDS = ("source", "version", "description", "title", "detail", "components", "archive_digest", "archive_bytes",
-                 "targets", "capabilities", "ui", "declared_tools", "app_only_tools", "official_client", "data_tables")
+                 "targets", "capabilities", "declared_tools", "data_tables", "page")
 
 log = logging.getLogger(__name__)
 
@@ -38,7 +38,7 @@ KIND = JobKind("plugin.trial", pool="core", max_tries=3, timeout_seconds=600.0, 
 
 
 class Trial(Protocol):
-    async def run(self, label: str, plugin: HostPlugin, modules: tuple[str, ...]) -> TrialResult: ...
+    async def run(self, label: str, plugin: HostPlugin, modules: tuple[str, ...], service: str = "") -> TrialResult: ...
 
 
 class Blobs(Protocol):
@@ -54,7 +54,8 @@ async def _settle(session: AsyncSession, workspace_id: str, plugin_id: str, dige
 
 
 async def _settle_pending(session: AsyncSession, workspace_id: str, plugin_id: str, digest: str, ok: bool,
-                          reason: str, tools: tuple[str, ...], *, proven: bool = True) -> None:
+                          reason: str, tools: tuple[str, ...], *, proven: bool = True,
+                          page: dict | None = None) -> None:
     """待生效新版本的结果：只认 pending 里还在检查这份包的那一行。通过了把 pending 的字段换上、清空；没通过只在 pending
     里写明原因，原来那一版不动。"""
     await set_workspace(session, workspace_id)
@@ -67,6 +68,7 @@ async def _settle_pending(session: AsyncSession, workspace_id: str, plugin_id: s
             if key in pending:
                 setattr(row, key, pending[key])
         row.status, row.status_reason, row.tool_names, row.pending = STATUS_READY, "", list(tools), None
+        row.page = page if page is not None else row.page
         row.trialed_digest = digest if proven else None
         row.updated_at = func.now()
     else:
@@ -93,12 +95,14 @@ class TrialJob:
         # 试哪一份：待生效新版本试 pending 里那份，否则试登记表上这一行
         source = (row.pending or {}) if staged else {
             "archive_digest": row.archive_digest, "status": row.status,
-            "declared_tools": row.declared_tools, "components": row.components, "targets": row.targets}
+            "declared_tools": row.declared_tools, "components": row.components, "targets": row.targets, "page": row.page}
         if source.get("archive_digest") != digest or source.get("status") != STATUS_CHECKING:
             return None
         declared = tuple(source.get("declared_tools") or ())
         modules = tuple(dict.fromkeys(str(item.get("module") or "") for item in source.get("components") or ()
                                       if isinstance(item, dict) and item.get("module")))
+        page = dict(source.get("page") or {})
+        service = str((page.get("backend") or {}).get("service") or "")
         blobs = self._blobs
 
         async def load() -> bytes:
@@ -107,7 +111,7 @@ class TrialJob:
         async with ctx.stage("trial") as stage:
             try:
                 result = await self._trial.run(row.id.removeprefix("pi_")[:16], HostPlugin(row.plugin, digest, load),
-                                               modules)
+                                               modules, service)
             except TrialUnavailable as error:
                 raise JobError("trial_unavailable", "试装用的宿主起不来，稍后自动重试", detail=str(error)) from error
             stage.record(ok=result.ok, tools=len(result.tools))
@@ -116,19 +120,22 @@ class TrialJob:
         proven = result.ok
         if not result.ok and result.waiting and list(source.get("targets") or ()) == [TARGET_DEVICE]:
             result, declared = TrialResult(True, "", result.tools), ()
-        # 界面清单里声明的工具必须真的登记了：界面只能调清单里的，清单写错了界面上的按钮全是坏的
+        # 清单里声明的工具必须真的登记了：工具名重不重复、@ 插件时优先用哪些都按清单算
         missing = [tool for tool in declared if tool not in result.tools]
         if result.ok and missing:
-            result = TrialResult(False, f"界面清单（package.json 的 knowwork.tools）里的 {'、'.join(missing[:5])} 装上后"
+            result = TrialResult(False, f"package.json 的 knowwork.tools 里的 {'、'.join(missing[:5])} 装上后"
                                         "没有登记，核对插件代码里登记的工具名", result.tools)
         values = {"status": STATUS_READY if result.ok else STATUS_FAILED, "status_reason": result.reason,
                   "tool_names": list(result.tools), **({"trialed_digest": digest} if result.ok and proven else {})}
+        if result.ok and service:
+            page = {**page, "methods": list(result.methods)}
+            values = {**values, "page": page}
         workspace_id, plugin_id = ctx.workspace_id, ctx.subject_id
 
         async def apply(session: AsyncSession) -> None:
             if staged:
                 await _settle_pending(session, workspace_id, plugin_id, digest, result.ok, result.reason, result.tools,
-                                      proven=proven)
+                                      proven=proven, page=page)
             else:
                 await _settle(session, workspace_id, plugin_id, digest, values)
 

@@ -67,13 +67,13 @@ function RowView({ row, index, menu }: { readonly row: Row; readonly index: numb
       </div>
     );
   }
-  const { mention, detail, title } = row.candidate;
+  const { mention, detail } = row.candidate;
   const kind = kindOf(mention, menu.options.extensions);
   return (
-    <div {...common} aria-label={`${kind.label} ${title ?? mention.name}`}>
+    <div {...common} aria-label={`${kind.label} ${mention.name}`}>
       <span className="kw-mention-icon">{kind.icon}</span>
       <span className="kw-mention-text">
-        <span className="kw-mention-name">{title ?? mention.name}</span>
+        <span className="kw-mention-name">{mention.name}</span>
         {detail ? <span className="kw-mention-detail">{detail}</span> : null}
       </span>
       <span className="kw-mention-kind">{kind.label}</span>

@@ -60,7 +60,7 @@ function namesOf(raw, field) {
 function policyOf(raw) {
   if (raw === undefined) return {}
   objectOf(raw, 'policy')
-  const denied = { ...namesOf(raw, 'deny'), ...namesOf(raw, 'denyCommands') }
+  const denied = { ...namesOf(raw, 'deny'), ...namesOf(raw, 'denyCommands'), ...namesOf(raw, 'allowPlugins') }
   if (raw.gate === undefined) return denied
   const { requiredTool, maxNudges } = raw.gate ?? {}
   if (requiredTool !== undefined) requireString(requiredTool, 'policy.gate.requiredTool')
@@ -152,7 +152,7 @@ const UPLOAD_DIGEST = /^[0-9a-f]{64}$/
  * 共享宿主运行中装的空间插件（server 的 kernel.v1 UploadRef：包名 + 试装通过的那份压缩包的摘要，uploaded-plugins.mjs 按它装）；
  * 不带就是没有。本机宿主装插件走桌面端同步，不认这一项
  */
-function uploadsOf(raw) {
+export function uploadsOf(raw) {
   if (raw === undefined) return []
   if (!Array.isArray(raw) || raw.length > 32) throw new HostError(400, 'invalid_request', 'uploads 要是空间插件的列表（最多 32 个）')
   return raw.map((item) => {

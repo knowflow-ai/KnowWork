@@ -1,5 +1,5 @@
 /**
- * 会话行首的定时任务时钟与悬浮卡片里的任务（照官方 dsh-client-ui-schedule 0.2.3-alpha.4 的 SessionScheduleMark、
+ * 会话行首的定时任务时钟与悬浮卡片里的任务（照官方 dsh-client-ui-schedule 0.4.0-rc.1 的 SessionScheduleMark、
  * SessionScheduleHover；挑哪些任务、怎么排在 scheduleFacts.ts）。rowSlots.tsx 把它们放进官方会话区留的两个席位。
  */
 import { useState } from 'react';

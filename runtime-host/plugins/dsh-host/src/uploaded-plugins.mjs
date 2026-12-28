@@ -12,6 +12,7 @@
  *    分组只留它下面本包的行），照官方 Creator 的打包规则「插入的模块只能是本包或本包导出的」：插别的模块（本机跑命令的
  *    dsh-bash-local、自带 MCP 连接的 dsh-mcp-client 这类）会让用这个插件的会话绕开会话沙箱和业务服务。停用、改别的行这类操作
  *    也不要。这两样空间插件上传时就拒（server 的 plugins/uploads.py），这里再挡一道（那条检查之前上传的包），只记一笔。
+ * 清单声明了后端的（knowwork.backend），那一行不进预设，整台宿主单独装一份（plugin-backend.mjs），撤包时一起撤。
  * 条目交给 plugin-presets.mjs 和预置插件一起组成这段会话的官方预设。没人用的版本由 collect 收：去掉链接、删目录、再重算；
  * 已经加载的模块 Node 卸不掉，留在内存里，交付侧在维护窗口重启宿主就清了。
  */
@@ -22,7 +23,7 @@ import { mkdtemp } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { loadOverlayPatches } from '@deepseek-ai/dsh-app-boot'
 import * as tar from 'tar'
-import { forgetUploadedAppOnly, registerUploadedAppOnly } from './plugin-app-only.mjs'
+import { mountBackend, unmountBackend } from './plugin-backend.mjs'
 import { SCOPE, forgetAlias, rememberAlias } from './upload-aliases.mjs'
 
 export { SCOPE }
@@ -83,7 +84,9 @@ export function rowsOf(dir, digest, manifest, readPatches = file => loadOverlayP
     for (const patch of readPatches(join(dir, file))) {
       for (const [index, entry] of (Array.isArray(patch.insert) ? patch.insert : []).entries()) {
         const kept = ownOnly(entry)
-        if (kept !== undefined) rows.push(rewrite(kept, `kw-up-${digest.slice(0, 12)}-${entry.id ?? index}`))
+        // 编号里的冒号换掉：官方加载器按编号找条目时把冒号当成「分组:条目」的路径，作者照习惯写的 <包名>:service 会找不到
+        const id = String(entry.id ?? index).replaceAll(':', '-')
+        if (kept !== undefined) rows.push(rewrite(kept, `kw-up-${digest.slice(0, 12)}-${id}`))
       }
       if (!Array.isArray(patch.insert)) skipped.push(String(patch.id ?? Object.keys(patch).join(',')))
     }
@@ -101,6 +104,8 @@ export function createUploadedPlugins(ctx, options = {}) {
   const token = options.token ?? process.env.KNOWWORK_HOST_TOKEN
   /** 摘要 → 装好的 { digest, name, rows }（正在装的是同一个承诺：同时来的只装一次） */
   const installed = new Map()
+  /** 摘要 → { result, usedAt, calls }：装完了的。只开着页面、没有对话在用的插件，后端也不能马上收掉；正在被页面调的更不能 */
+  const ready = new Map()
   // 链接、重算解析表一个一个来（官方 replace 要的是完整的下一代解析表）
   let chain = Promise.resolve()
   const serial = task => {
@@ -177,12 +182,12 @@ export function createUploadedPlugins(ctx, options = {}) {
     await serial(async () => {
       if (link(ref.digest, ready)) await packages().service.refresh()
     })
-    registerUploadedAppOnly(ref.digest, manifest.knowwork?.appOnlyTools)
     rememberAlias(ref.digest, ref.name)
     const { rows, skipped } = rowsOf(ready, ref.digest, manifest)
     if (skipped.length > 0) ctx.logger.warn('upload %s: patch rows not loading its own code ignored: %s', ref.name, skipped.join(', '))
     if (rows.length === 0) throw new UploadUnavailable(ref.name, '包里的配置补丁没有要装的插件（只认插入行）')
-    return { digest: ref.digest, name: ref.name, rows }
+    const mounted = await mountBackend(ctx, { manifest, alias: `${SCOPE}/${ref.digest}`, digest: ref.digest, rows })
+    return { digest: ref.digest, name: ref.name, ...mounted }
   }
 
   return {
@@ -190,25 +195,51 @@ export function createUploadedPlugins(ctx, options = {}) {
     async ensure(ref) {
       let task = installed.get(ref.digest)
       if (task === undefined) {
-        task = install(ref)
+        // 等正在收的那一批收完：同一份包刚好在收的话，边收边装会装出一个没有目录的
+        task = chain.then(() => install(ref)).then(result => {
+          ready.set(ref.digest, { result, usedAt: Date.now(), calls: 0 })
+          return result
+        })
         installed.set(ref.digest, task)
         task.catch(() => { if (installed.get(ref.digest) === task) installed.delete(ref.digest) })
       }
       try {
-        return await task
+        const result = await task
+        const state = ready.get(ref.digest)
+        if (state !== undefined) state.usedAt = Date.now()
+        return result
       } catch (error) {
         if (error instanceof UploadUnavailable) throw error
         throw new UploadUnavailable(ref.name, error instanceof Error ? error.message : String(error))
       }
     },
-    /** 只留 keep 里的摘要：别的去掉链接、删目录，动过就重算解析表 */
-    async collect(keep) {
+    /** 装好以后跑 fn（页面调后端）：跑着的时候不会被收掉 */
+    async using(ref, fn) {
+      const result = await this.ensure(ref)
+      const state = ready.get(ref.digest)
+      if (state === undefined) return fn(result)
+      state.calls += 1
+      try {
+        return await fn(result)
+      } finally {
+        state.calls -= 1
+        state.usedAt = Date.now()
+      }
+    },
+    /** 只留 keep 里的和 idleMs 以内用过的：别的撤掉后端、去掉链接、删目录，动过就重算解析表 */
+    async collect(keep, idleMs = 0) {
       await serial(async () => {
-        const gone = [...installed.keys()].filter(digest => !keep.has(digest))
+        const since = Date.now() - idleMs
+        const gone = [...ready].filter(([digest, state]) => !keep.has(digest) && state.calls === 0 && state.usedAt <= since)
         if (gone.length === 0) return
-        for (const digest of gone) {
+        for (const [digest] of gone) {
           installed.delete(digest)
-          forgetUploadedAppOnly(digest)
+          ready.delete(digest)
+        }
+        for (const [digest, { result: { backend } }] of gone) {
+          if (backend !== undefined) {
+            await unmountBackend(ctx, backend).catch(error => ctx.logger.warn('upload backend %s not removed: %s', digest, error))
+          }
           forgetAlias(digest)
           rmSync(linkOf(digest), { force: true })
           rmSync(join(storeDir(), digest), { recursive: true, force: true })

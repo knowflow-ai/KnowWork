@@ -6,9 +6,10 @@
 import asyncio
 import logging
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import partial
+from zoneinfo import ZoneInfo
 
 import httpx
 from fastapi import APIRouter, Depends, FastAPI
@@ -52,6 +53,7 @@ from .conversations.api import build_router as conversation_router
 from .conversations.background import LocalBackground, background_signer, build_background_router
 from .conversations.device import DeviceConversations
 from .conversations.feedback import FeedbackStore
+from .conversations.history_tools import MESSAGE_CHARS, READ_FRAMES, ConversationHistory, history_tools
 from .conversations.listeners import Broadcaster
 from .conversations.mention_api import MentionSources
 from .conversations.mention_api import build_router as mention_router
@@ -145,9 +147,9 @@ from .plugins.host_uploads import build_host_uploads_router
 from .plugins.mentions import PresetMentions
 from .plugins.models import TARGET_DEVICE
 from .plugins.packages_api import build_packages_router
+from .plugins.page_api import build_plugin_pages_router
+from .plugins.page_service import PluginPages
 from .plugins.records import Records
-from .plugins.ui_api import build_plugin_ui_router as plugin_ui_router
-from .plugins.ui_service import PluginUis, UiNetwork
 from .plugins.uploads import UploadService
 from .principals import (
     KNOWLEDGE_SCOPE,
@@ -176,6 +178,8 @@ from .schedules import Schedules, build_schedules_router
 from .setup import build_setup_service
 from .setup.api import build_router as setup_router
 from .setup.service import current_system_admin
+from .sidebar_menu import SidebarMenuService
+from .sidebar_menu import build_router as sidebar_menu_router
 from .skills import Skills, build_skills
 from .skills import build_layers_router as skill_layers_router
 from .skills import build_runs_router as skill_runs_router
@@ -193,7 +197,7 @@ from .skills.internal_api import build_internal_router as skills_internal_router
 from .skills.projector import LoggedTurns, SkillRunProjector
 from .skills.tokens import SKILLS_AUDIENCE
 from .storage import blob_store, namespaced_stores, plugin_store, session_stores
-from .system import BrandService, SystemInfoService
+from .system import BrandService, SystemInfoService, read_name, read_persona, seed_from
 from .system import build_router as system_router
 from .tools import build_tool_service
 from .tools.api import PUBLIC_PREFIX as PUBLIC_TOOLS_PREFIX
@@ -203,6 +207,7 @@ from .tools.mcp.api import build_enterprise_here_router as mcp_here_router
 from .tools.mcp.api import build_me_router as mcp_me_router
 from .tools.mcp.api import build_oauth_router as mcp_oauth_router
 from .tools.mcp.api import build_router as mcp_router
+from .tools.mcp.oauth import OAuthProtocol
 from .tools.provided import ProvidedTools
 from .tools.registry import CompositeToolRegistry, StaticToolRegistry, ToolContext
 from .tools.results import ResultSources
@@ -276,10 +281,11 @@ class Runtime:
     plugins: Plugins  # 预置插件的档位与个人开关（编运行配置时算出这个人生效的插件）
     assistant: AssistantService  # 个人助理（官方 IM）：员工接飞书、管理员开关与管控
     schedules: Schedules  # 定时任务：本人在对话里建的任务（宿主上的官方定时任务，按人管）
+    sidebar_menu: SidebarMenuService  # 左栏菜单的空间设置
     notifications: NotificationService  # 站内通知：本人看、标已读；发通知的是各模块（notify）
     plugin_data: PluginData  # 插件留下来的数据（宿主里插件的 ctx.pluginData 来存取）
     plugin_records: Records  # 插件清单里声明的数据表（ctx.pluginData.table）：按档位与规则读写
-    plugin_uis: PluginUis  # 插件界面：列出、取 HTML、核对界面要调的操作
+    plugin_pages: PluginPages  # 插件页面：列出、取代码、替页面调插件后端
     # 不声明工作空间：只能读写全局表（账号、工作空间等）；读行级安全表一行都看不到，要用声明空间的工厂
     global_sessionmaker: async_sessionmaker
     engine: AsyncEngine
@@ -319,6 +325,7 @@ class Runtime:
             self.access.follow_changes(self.held_engine or self.engine, self.policy_stop))
         # 系统管理员能进任何空间：从初始化记录读回来交给权限模块（还没初始化时为空）
         self.access.set_system_admin(await current_system_admin(self.global_sessionmaker))
+        await seed_from(self.settings.brand_dir, self.global_sessionmaker)
         for extension in self.extensions.active:
             await extension.start()
         for server in self.mcp_servers:
@@ -510,6 +517,12 @@ def _sees_images(catalog: ModelCatalog):
     return sees
 
 
+async def _named_skills(scopes: ConversationScopes, workspace_id: str, conversation_id: str) -> tuple[str, ...] | None:
+    """这段对话的范围点了名的技能（例如专家带的）：使用的人没装也给。"""
+    scope = await scopes.of(workspace_id, conversation_id)
+    return None if scope is None else scope.skills
+
+
 def _skill_env(environment: SkillEnvironment, *, proxied: bool):
     """会话沙箱的守护进程要的技能凭据：配了出网代理时代填的给占位符、后备的给加载过的技能的真值；
     没配时加载过的技能的凭据都给真值。命令输出不经过业务服务，不打码（12-16 定）。"""
@@ -517,7 +530,7 @@ def _skill_env(environment: SkillEnvironment, *, proxied: bool):
     async def skill_env(workspace_id: str, user_id: str, session_id: str, loaded: list[str]) -> dict[str, str]:
         if proxied:
             return await environment.for_sandbox(workspace_id, user_id, session_id, loaded)
-        return await environment.for_exec(workspace_id, user_id, loaded) if loaded else {}
+        return await environment.for_exec(workspace_id, user_id, session_id, loaded) if loaded else {}
 
     return skill_env
 
@@ -555,6 +568,11 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
         # 桌面端本机宿主里的插件存取插件数据（plugins/data.py）：只能存取这个人的，有效期同模型令牌
         return signer.issue(audience=PLUGIN_DATA_AUDIENCE, workspace_id=workspace_id,
                             ttl_seconds=settings.model_token_ttl_seconds,
+                            owner=TokenOwner(workspace_id=workspace_id, user_id=user_id))
+
+    def issue_page_token(workspace_id: str, user_id: str) -> str:
+        # 插件页面调后端时交给宿主的：宿主那边一次调用最多跑 120 秒，够用就行
+        return signer.issue(audience=PLUGIN_DATA_AUDIENCE, workspace_id=workspace_id, ttl_seconds=180,
                             owner=TokenOwner(workspace_id=workspace_id, user_id=user_id))
 
     async def plugin_data_for_device(workspace_id: str, user_id: str) -> Exchanged:
@@ -618,7 +636,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     clearance = ToolClearance(access, builtin=frozenset(tool.spec.name for tool in builtin_tools),
                               provided=provided_tools)
     mcp = build_mcp(master_key, global_sessionmaker, access, public_base_url=settings.public_base_url,
-                    permits=clearance.permits)
+                    permits=clearance.permits,
+                    protocol=OAuthProtocol(client_name=partial(read_name, global_sessionmaker)))
     access.on_member_removed(mcp.connections.forget_member)  # 人走了，他在这个空间的 MCP 连接一起删
     registry = AuthorizedToolRegistry(CompositeToolRegistry(StaticToolRegistry.of(builtin_tools), provided_tools,
                                                             mcp.registry), clearance)
@@ -686,12 +705,18 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     workflows = build_workflows(global_sessionmaker, tools, kernel, skills.delivery.catalog)
     # 扩展给对话定的范围（固定的回答方式，知识库、技能、MCP 收窄）：扩展装配时登记提供者，没登记时和没有这个功能一样
     scopes = ConversationScopes()
+    skills.delivery.catalog.follow_scopes(partial(_named_skills, scopes))
     # 开了试装（KNOWWORK_PLUGIN_TRIAL）空间插件才给云端对话用：试装通过的在共享宿主里按会话装
     plugins = build_plugins(scoped, access, plugin_store(settings), cloud=settings.plugin_trial != "off",
-                            ui_network=settings.plugin_ui_network == "on", npm=bool(sandbox))
+                            npm=bool(sandbox))
     # 联网搜索：开关走预置插件，这里只登记它的会话设置与就绪检查
     web_search = build_web_search(scoped, master_key, access, plugins_of=plugins.service.effective, sandbox=bool(sandbox))
     plugins.hooks.register(WEB_SEARCH_PLUGIN, settings=web_search.session_settings, denied=web_search.session_denied)
+    # 历史对话（预置插件）：模型查本人以前的对话，两个工具由这里提供，开关走预置插件
+    for tool in history_tools(ConversationHistory(
+            scoped, Transcripts(global_sessionmaker, max_frames=READ_FRAMES, text_limit=MESSAGE_CHARS),
+            plugins_of=plugins.service.effective, timezone=ZoneInfo(settings.usage_timezone))):
+        provided_tools.add(tool)
     access.on_member_removed(plugins.uploads.forget_member)  # 人走了，他在这个空间的个人插件和插件数据一起删
     # 个人助理（官方 IM）：机器人跑在共享宿主上，管理经共享宿主的内核；人走了，他的机器人停用
     assistant = AssistantService(scoped, access, shared_kernel)
@@ -707,8 +732,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
     # 「本会话内同类操作不再询问」的授权按对话当前绑定的运行配置版本记与查
     # 「本会话内不再询问」按宿主相关版本记：工具、权限、技能变了才重新问，只是本轮 @ 变了不重新问
     grants = SessionGrants(global_sessionmaker, profiles.bound_host_version)
-    async def mention_skills(workspace_id: str, user_id: str) -> list[dict]:
-        found = await skills.available.for_user(workspace_id, user_id)  # 含宿主内置的技能
+    async def mention_skills(workspace_id: str, user_id: str, named: Sequence[str] = ()) -> list[dict]:
+        found = await skills.available.for_user(workspace_id, user_id, named=named)  # 含宿主内置的技能
 
         def item(s) -> dict:
             # 扩展登记的、带类型名的技能另带 kindLabel 与 title：/ 菜单里单独成组、显示给人看的名字（kinds.py）
@@ -731,8 +756,8 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
         caller = await knowledge.service.caller(conversation.workspace_id, conversation.user_id)
         return turn_catalog(await knowledge.service.bases(caller, bases=profile.bound_knowledge))
 
-    # 扩展给每轮补的上下文（例如记忆）：扩展装配时登记提供者，没登记时这一轮什么都不带
-    turn_context = TurnContextHook()
+    # 扩展给每轮补的上下文（例如记忆）：扩展装配时登记提供者。没有扩展时只带平台的智能体介绍（「品牌定制」插件里改）
+    turn_context = TurnContextHook(default_persona=partial(read_persona, global_sessionmaker))
     turn_state = TurnStateHook()  # 扩展给宿主插件的每轮状态（conversations/turn_state.py）
     # 回答方式：内置智能体与快速问答，扩展装配时可以再登记
     answer_modes = AnswerModes()
@@ -746,6 +771,7 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                                   answer_modes=answer_modes, mention_kinds=mention_kinds, scopes=scopes,
                                   plugin_mentions=plugin_mentions_of(plugins.uploads, preset_mentions),
                                   device_plugin_denials=plugin_denials(),
+                                  device_uploads=device_uploads_of(plugins.uploads),
                                   quota=quota, tool_credentials=tool_credentials, skill_credentials=skill_credentials,
                                   erasers=(erase_knowledge, erase_receipts,
                                            attachments.service.erase, artifacts.service.erase,
@@ -859,10 +885,10 @@ def build_runtime(settings: Settings, *, extensions: Extensions | None = None) -
                    content_safety=build_content_safety(scoped, access, audit.sink, sources=word_sources),
                    web_search=web_search,
                    plugins=plugins, assistant=assistant, schedules=Schedules(scoped, access, shared_kernel),
+                   sidebar_menu=SidebarMenuService(scoped, access),
                    notifications=notifications, plugin_data=PluginData(scoped, effective_names(plugins.uploads)),
                    plugin_records=Records(scoped, plugins.uploads.data_target),
-                   plugin_uis=PluginUis(plugins.uploads,
-                                        UiNetwork.parse(settings.plugin_ui_network, settings.plugin_ui_domains)),
+                   plugin_pages=PluginPages(plugins.uploads, shared_kernel, issue_page_token),
                    global_sessionmaker=global_sessionmaker,
                    engine=engine, held_engine=held_engine, upstream=upstream, routed_http=routed_http,
                    host_http=host_http,
@@ -874,15 +900,12 @@ Routers = tuple[APIRouter, ...]
 
 
 def plugin_mentions_of(uploads: UploadService, presets: PresetMentions) -> PluginMentionsOf:
-    """@ 插件时核对用：这个人在云端或本机对话里生效的插件（同插件界面清单 ui_service.listing 的算法：云端只算共享宿主
+    """@ 插件时核对用：这个人在云端或本机对话里生效的插件（同 PluginPages.usable 的算法：云端只算共享宿主
     真装着的）和能 @ 的预置插件，编号 →（显示的名字，工具名）。"""
     async def known(workspace_id: str, user_id: str, on_device: bool) -> dict[str, tuple[str, tuple[str, ...]]]:
         rows = (await uploads.effective_rows(workspace_id, user_id, TARGET_DEVICE) if on_device
                 else await uploads.cloud_rows(workspace_id, user_id))
-        # 只给界面的操作模型调不到（宿主 plugin-app-only 收掉），不告诉模型「优先用」它们
-        uploaded = {row.id: (row.title or row.plugin,
-                             tuple(t for t in row.declared_tools or () if t not in set(row.app_only_tools or ())))
-                    for row in rows}
+        uploaded = {row.id: (row.title or row.plugin, tuple(row.declared_tools or ())) for row in rows}
         return {**await presets.usable(workspace_id, user_id, on_device), **uploaded}
     return known
 
@@ -895,6 +918,14 @@ def shared_uploads_of(uploads: UploadService) -> Callable[[str, str], Awaitable[
                      for item in await uploads.shared_for(workspace_id, user_id))
 
     return uploads_of
+
+
+def device_uploads_of(uploads: UploadService) -> Callable[[str, str], Awaitable[tuple[str, ...]]]:
+    """这个人在这个空间的本机对话里生效的上传插件（包名）：写进开会话的合同，本机宿主只放行这几个。"""
+    async def names(workspace_id: str, user_id: str) -> tuple[str, ...]:
+        return tuple(item.name for item in await uploads.effective(workspace_id, user_id, TARGET_DEVICE))
+
+    return names
 
 
 def _device_tokens(tools: ToolService, skills: SkillDelivery) -> dict[str, DeviceTokenIssuer]:
@@ -1019,7 +1050,7 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     no_embed = conversation_actor(identity, access)
     app.include_router(mention_router(runtime.mention_sources, actor))  # 排在会话路由前，见 mention_api
     app.include_router(conversation_router(runtime.service, actor, runtime.feedback, runtime.scopes, embedded=web))
-    app.include_router(plugin_ui_router(runtime.plugin_uis, runtime.service, actor))
+    app.include_router(build_plugin_pages_router(runtime.plugin_pages, runtime.service, actor))
     app.include_router(build_answer_modes_router(runtime.answer_modes, actor))
     app.include_router(chat_models_router(runtime.models.catalog, runtime.models.recorder, actor))
     app.include_router(citations_router(runtime.knowledge.citations, runtime.service, actor, runtime.links))
@@ -1037,6 +1068,7 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     setup = build_setup_service(runtime.global_sessionmaker, access)
     app.include_router(setup_router(setup))
     brand = BrandService(runtime.global_sessionmaker, setup.is_system_admin)
+    runtime.plugins.service.add_system("branding", brand)
     info = SystemInfoService(runtime.settings.version, runtime.global_sessionmaker, host_dsh_version(runtime.host_http),
                              runtime.extensions)
     app.include_router(system_router(brand, info, bound_principal(identity)))
@@ -1058,6 +1090,9 @@ def create_public_app(runtime: Runtime) -> FastAPI:
     app.include_router(build_schedules_router(runtime.schedules, bound_principal(identity)))
     # 站内通知（本人）：侧栏账号按钮旁的通知列表
     app.include_router(build_notifications_router(runtime.notifications, bound_principal(identity)))
+    # 左栏菜单：成员读，管理员改
+    app.include_router(sidebar_menu_router(runtime.sidebar_menu, bound_principal(identity),
+                                           scoped_principal(identity, WORKSPACE_SCOPE)))
     app.include_router(health_router((database_check(runtime.engine), host_check(runtime.host_http))))
     for router in runtime.extension_routers:
         app.include_router(router)

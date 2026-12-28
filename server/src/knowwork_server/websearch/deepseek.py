@@ -1,6 +1,6 @@
 """DeepSeek 的 Search、Fetch API（现在唯一内置的服务商）。
 
-请求与返回的转换照官方 @deepseek-ai/dsh-web-deepseek-api 0.2.3-alpha.4 的 src/search.ts、src/fetch.ts（登记在
+请求与返回的转换照官方 @deepseek-ai/dsh-web-deepseek-api 0.4.0-rc.1 的 src/search.ts、src/fetch.ts（登记在
 runtime-host/official-copies.json，升级 DSH 时对照）：
 - 搜索 POST {base}/search，{query, count, need_content: false, ori_question?}；count 1～50，取「设置的条数」和「这次要的上限」
   里小的；ori_question 是触发搜索的用户原话，空白合并成一个空格后取前 128 个字；

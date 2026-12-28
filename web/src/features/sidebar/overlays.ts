@@ -10,12 +10,11 @@ export interface RenameRequest {
   readonly currentTitle: string;
 }
 
-/** 工作区（本机文件夹）的改名、移除请求：官方会话区里的对话框按它弹出 */
+/** 工作区（本机文件夹）的移除请求：官方会话区里的确认框按它弹出 */
 export interface WorkspaceActionRequest {
-  readonly action: 'rename' | 'delete';
+  readonly action: 'delete';
   readonly workspaceId: string;
   readonly displayTitle: string;
-  readonly storedTitle: string;
 }
 
 export interface ArchiveRequest {
@@ -44,6 +43,10 @@ interface OverlayState {
   readonly workspaceAction: WorkspaceActionRequest | null;
   readonly requestWorkspaceAction: (request: WorkspaceActionRequest) => void;
   readonly settleWorkspaceAction: () => void;
+  /** 正在编辑（改名）的工作区：官方「编辑工作区」对话框按它弹出 */
+  readonly editingWorkspace: string | null;
+  readonly requestWorkspaceEdit: (workspaceId: string) => void;
+  readonly settleWorkspaceEdit: () => void;
   readonly requestRename: (request: RenameRequest) => void;
   readonly settleRename: () => void;
   readonly requestArchiveConfirm: (request: ArchiveRequest) => void;
@@ -62,6 +65,9 @@ export const useSidebarOverlays = create<OverlayState>((set) => ({
   workspaceAction: null,
   requestWorkspaceAction: (request) => set({ workspaceAction: request }),
   settleWorkspaceAction: () => set({ workspaceAction: null }),
+  editingWorkspace: null,
+  requestWorkspaceEdit: (workspaceId) => set({ editingWorkspace: workspaceId }),
+  settleWorkspaceEdit: () => set({ editingWorkspace: null }),
   requestRename: (request) => set({ renameRequest: request }),
   settleRename: () => set({ renameRequest: null }),
   requestArchiveConfirm: (request) => set({ archiveRequest: request }),

@@ -47,7 +47,7 @@ LABEL_MAX = 64
 APP_ID = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 SECRET_MAX = 512
 
-# 官方飞书连接器（dsh-im-connector-lark 0.2.3-alpha.4 src/readiness.ts）的问题码 → 给人看的话，同渠道就绪检查
+# 官方飞书连接器（dsh-im-connector-lark 0.4.0-rc.1 src/readiness.ts）的问题码 → 给人看的话，同渠道就绪检查
 # （channels/readiness.py）的说法；官方的说明是英文，没对上的码照登官方原文
 ISSUE_MESSAGES = {
     "credentials": "应用的凭据不对：移除后重新接一次",

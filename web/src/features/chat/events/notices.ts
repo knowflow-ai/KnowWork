@@ -1,12 +1,11 @@
 /**
  * 回答下方的说明：扩展工具在插槽 chat.tools 里登记了 notice 的，这一轮每次做完、没出错的调用各算一行
  * （例如「已记住：回答用表格」）。执行过程默认收起，这类用户要知道的副作用单独露出来。
- * 这一轮用到了带右侧界面的插件（调了它的工具）也各算一行「用到了「报销登记」」，页面上带「打开」（照 ChatGPT：
+ * 这一轮用到了有界面的插件（调了它的工具）也各算一行「用到了「报销登记」」，页面上带「打开」（照 ChatGPT：
  * 用了哪个应用就在回答里给它的界面）；已经有一行说的是这个插件的（例如刚装好它）不再重复。
  */
-import type { PluginWithUi } from '../../../api/pluginUis';
+import type { ConversationPlugin } from '../../../api/pluginPages';
 import { slotItems, type ToolNotice } from '../../../slots/registry';
-import { panelOf, pluginTitle } from '../../plugin-ui/surface';
 import type { StepView } from './types';
 
 export interface AnswerNotice extends ToolNotice {
@@ -27,7 +26,8 @@ export function argumentsOf(text: string): Readonly<Record<string, unknown>> {
 
 export function answerNotices(
   steps: readonly StepView[],
-  plugins: readonly PluginWithUi[] = [],
+  /** 有界面、这里打得开的插件 */
+  plugins: readonly ConversationPlugin[] = [],
 ): readonly AnswerNotice[] {
   const tools = slotItems('chat.tools');
   const done = steps.filter((step) => step.kind === 'tool' && step.status === 'done');
@@ -44,12 +44,11 @@ export function answerNotices(
   const noticed = each.filter((notice, index) => !each.slice(index + 1).some((later) => same(notice, later)));
   const named = new Set(noticed.map((notice) => notice.plugin));
   const used = plugins.flatMap((plugin) => {
-    const panel = panelOf(plugin);
-    if (!panel || named.has(plugin.id) || !done.some((step) => plugin.tools.includes(step.name))) return [];
+    if (named.has(plugin.id) || !done.some((step) => plugin.tools.includes(step.name))) return [];
     return [
       {
         key: `plugin:${plugin.id}`,
-        text: `用到了「${pluginTitle(plugin, panel.title)}」`,
+        text: `用到了「${plugin.title}」`,
         plugin: plugin.id,
       },
     ];

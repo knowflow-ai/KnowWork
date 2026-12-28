@@ -39,6 +39,8 @@ class SkillView:
     updated_at: datetime | None
     audience: tuple[str, ...] | None = None  # 只有企业技能有：发给哪些空间，"*" 是全部
     env_filled: tuple[str, ...] = ()  # 已经填了值的环境变量（只有名字）
+    default_install: bool = True  # 空间技能：上架后替成员装好
+    category: str = ""  # 市场里的分类
     env_hosts: dict[str, list[str]] | None = None  # 管理员填的允许发往的域名（不是机密）
 
     def to_json(self) -> dict[str, Any]:
@@ -47,7 +49,8 @@ class SkillView:
                "draftDigest": self.draft_digest, "draftRevision": self.draft_revision,
                "hasUnpublishedChanges": self.has_unpublished_changes, "publishedVersion": self.published_version,
                "draft": self.draft, "published": self.published, "envFilled": list(self.env_filled),
-               "envHosts": dict(self.env_hosts or {}),
+               "envHosts": dict(self.env_hosts or {}), "defaultInstall": self.default_install,
+               "category": self.category,
                "updatedAt": self.updated_at.isoformat() if self.updated_at else None}
         return raw if self.audience is None else {**raw, "audience": list(self.audience)}
 
@@ -110,7 +113,7 @@ class CatalogEntry:
 
 @dataclass(frozen=True)
 class AvailableSkill:
-    """对话里能用的一个技能（「技能」页的「可以用的」、@ 菜单）。"""
+    """对话里能用的一个技能（技能页「已安装」、@ 菜单）。"""
 
     name: str
     description: str
@@ -119,6 +122,7 @@ class AvailableSkill:
     user_invocable: bool
     kind: str | None = None  # 扩展登记的技能类型；不进 to_json，接口按它另带类型名与显示名（kinds.py）
     kind_definition: dict[str, Any] | None = None
+    content: str = ""  # 内置技能的 SKILL.md 正文，市场里点开看；不进 to_json
 
     def to_json(self) -> dict[str, Any]:
         return {"name": self.name, "description": self.description, "source": self.source,
@@ -158,6 +162,7 @@ def skill_view(row: Skill) -> SkillView:
                      published=dict(row.published_manifest) if row.published_manifest else None,
                      updated_at=row.updated_at,
                      audience=tuple(row.audience or ()) if row.scope == "platform" else None,
+                     default_install=row.default_install, category=row.category,
                      env_filled=tuple(row.env_filled or ()), env_hosts=dict(row.env_hosts or {}))
 
 
@@ -235,13 +240,14 @@ class SubmissionTarget:
     skill_id: str
     published_version: str | None
     has_unpublished_changes: bool
+    default_install: bool  # 现在上架着、又是默认安装的：审核时提醒，不勾会取消
     manifest: dict[str, Any]
     content: str
 
     def to_json(self) -> dict[str, Any]:
         return {"skillId": self.skill_id, "publishedVersion": self.published_version,
                 "hasUnpublishedChanges": self.has_unpublished_changes, "manifest": self.manifest,
-                "content": self.content}
+                "defaultInstall": self.default_install, "content": self.content}
 
 
 @dataclass(frozen=True)

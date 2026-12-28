@@ -17,6 +17,7 @@ class Bundled:
     name: str
     description: str
     user_invocable: bool = True
+    content: str = ""
 
 
 class Host:
@@ -34,7 +35,7 @@ class Host:
 
 async def test_lists_session_skills_then_bundled_without_name_clashes(env):
     host = Host(Bundled("office-docx", "Word 文档"), Bundled("summary", "自带的总结"))
-    available = SkillAvailability(env.skills.delivery.catalog, BundledSkills(host))
+    available = SkillAvailability(env.sessionmaker, env.access, env.skills.delivery.catalog, BundledSkills(host))
     svc = env.skills.service
     shared = await svc.install(actor("bob"), "workspace", skill_zip("summary", version="2.0.0"))
     await svc.publish(actor("bob"), shared.id)

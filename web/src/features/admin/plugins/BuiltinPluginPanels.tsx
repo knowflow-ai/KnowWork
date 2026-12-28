@@ -1,5 +1,5 @@
 /** 预置插件在插件列表里打开的两样：详情抽屉（带它自己的设置）、「给谁用」对话框（只有使用一档） */
-import { PLUGIN_MODES, updateBuiltinPlugin, type WorkspacePlugin } from '../../../api/plugins';
+import { modeLabel, updateBuiltinPlugin, type WorkspacePlugin } from '../../../api/plugins';
 import { currentWorkspaceId } from '../../../stores/workspace';
 import { TieredUsersDialog, type TieredGrant } from '../grants/TieredUsersDialog';
 import { EVERYONE, usersText } from '../grants/users';
@@ -19,13 +19,20 @@ export function BuiltinDetail({
   readonly plugin: WorkspacePlugin;
   readonly onClose: () => void;
 }) {
-  const mode = PLUGIN_MODES.find((item) => item.value === plugin.mode)?.label ?? plugin.mode;
   return (
     <PluginDetail
-      view={builtinDetailView(plugin, [
-        { key: 'mode', label: '启用方式', value: mode },
-        { key: 'users', label: '给谁用', value: usersText(builtinAudience(plugin)) },
-      ])}
+      view={builtinDetailView(
+        plugin,
+        plugin.system
+          ? [
+              { key: 'mode', label: '状态', value: plugin.mode === 'off' ? '已停用' : '已启用' },
+              { key: 'scope', label: '范围', value: '整套部署一份，不分空间；只有系统管理员能管理' },
+            ]
+          : [
+              { key: 'mode', label: '状态', value: modeLabel(plugin.mode) },
+              { key: 'users', label: '给谁用', value: usersText(builtinAudience(plugin)) },
+            ],
+      )}
       settings={<PluginSettings pluginKey={plugin.key} />}
       onClose={onClose}
     />

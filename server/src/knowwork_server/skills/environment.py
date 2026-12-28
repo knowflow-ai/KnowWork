@@ -56,7 +56,7 @@ class SkillEnvironment:
     async def for_sandbox(self, workspace_id: str, user_id: str, session_id: str, loaded: list[str]) -> dict[str, str]:
         """会话沙箱里命令的环境变量：代填的给占位符，后备的给加载过的技能的真值。"""
         env: dict[str, str] = {}
-        for entry, secrets, name, inject, _ in await self._credentials(workspace_id, user_id):
+        for entry, secrets, name, inject, _ in await self._credentials(workspace_id, user_id, session_id):
             if name in env:  # 清单顺序就是上层在前，同名时上层的赢
                 continue
             if inject == INJECT_PROXY:
@@ -67,33 +67,34 @@ class SkillEnvironment:
 
     async def egress(self, workspace_id: str, user_id: str, session_id: str) -> tuple[EgressSecret, ...]:
         found: dict[str, EgressSecret] = {}
-        for entry, secrets, name, inject, hosts in await self._credentials(workspace_id, user_id):
+        for entry, secrets, name, inject, hosts in await self._credentials(workspace_id, user_id, session_id):
             if name in found or inject != INJECT_PROXY:
                 continue
             found[name] = EgressSecret(name=name, placeholder=self.placeholder(workspace_id, session_id, entry.skill_id, name),
                                        value=secrets[name], hosts=hosts)
         return tuple(found.values())
 
-    async def for_exec(self, workspace_id: str, user_id: str, loaded: list[str]) -> dict[str, str]:
-        return await self._values(workspace_id, user_id, loaded, personal_only=False)
+    async def for_exec(self, workspace_id: str, user_id: str, session_id: str, loaded: list[str]) -> dict[str, str]:
+        return await self._values(workspace_id, user_id, session_id, loaded, personal_only=False)
 
-    async def for_device(self, workspace_id: str, user_id: str, loaded: list[str]) -> dict[str, str]:
+    async def for_device(self, workspace_id: str, user_id: str, session_id: str, loaded: list[str]) -> dict[str, str]:
         """本机会话要的：只给个人技能的值（理由见模块说明）。"""
-        return await self._values(workspace_id, user_id, loaded, personal_only=True)
+        return await self._values(workspace_id, user_id, session_id, loaded, personal_only=True)
 
-    async def _values(self, workspace_id: str, user_id: str, loaded: list[str], *,
+    async def _values(self, workspace_id: str, user_id: str, session_id: str, loaded: list[str], *,
                       personal_only: bool) -> dict[str, str]:
         wanted = set(loaded)
         values: dict[str, str] = {}
-        for entry, secrets, name, _, _ in await self._credentials(workspace_id, user_id):
+        for entry, secrets, name, _, _ in await self._credentials(workspace_id, user_id, session_id):
             if entry.name in wanted and (not personal_only or entry.scope == PERSONAL):
                 values.setdefault(name, secrets[name])
         return values
 
-    async def _credentials(self, workspace_id: str, user_id: str
+    async def _credentials(self, workspace_id: str, user_id: str, session_id: str
                            ) -> list[tuple[CatalogEntry, dict[str, str], str, str, tuple[str, ...]]]:
         """这段会话能用的技能里填了值的凭据：(技能, 它的值, 名字, 注入方式, 域名)，按清单顺序（上层在前）。"""
-        entries = [e for e in await self._catalog.for_session(workspace_id, user_id) if e.env_rules]
+        named = await self._catalog.named_in(workspace_id, session_id)
+        entries = [e for e in await self._catalog.for_session(workspace_id, user_id, named=named) if e.env_rules]
         if not entries:
             return []
         rows = {**await self._rows(PLATFORM_WORKSPACE_ID, [e.skill_id for e in entries if e.scope == "platform"]),

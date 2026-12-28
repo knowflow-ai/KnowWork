@@ -38,7 +38,7 @@ USER = "ed"
 
 
 class Skills:
-    async def for_session(self, workspace_id, user_id):
+    async def for_session(self, workspace_id, user_id, *, named=()):
         return (skill("weekly-report"),)
 
 
@@ -415,6 +415,26 @@ async def test_context_from_several_providers_joins_text_and_keeps_the_first_per
     conversation = await env.service.create(workspace_id=WS, user_id=USER)
     await env.service.send(conversation, TurnInput(text="你是谁"))
     assert env.kernel.sent[-1].context == TurnContext(standing="你的记忆：回答用表格", persona="你是专家「经营分析」")
+    await env.pump.close()
+
+
+async def test_the_platform_persona_is_used_unless_an_extension_sets_one(db):
+    async def platform():
+        return "你是「星河智能」"
+
+    async def expert(request):
+        return TurnContext(persona="你是专家「经营分析」" if request.text == "找专家" else "")
+
+    hook = TurnContextHook(default_persona=platform)
+    env = Env(db, turn_context=hook)
+    conversation = await env.service.create(workspace_id=WS, user_id=USER)
+    await env.service.send(conversation, TurnInput(text="你是谁"))
+    assert env.kernel.sent[-1].context == TurnContext(persona="你是「星河智能」"), "没有扩展也带"
+    hook.add(expert)
+    await env.service.send(conversation, TurnInput(text="你是谁"))
+    assert env.kernel.sent[-1].context.persona == "你是「星河智能」"
+    await env.service.send(conversation, TurnInput(text="找专家"))
+    assert env.kernel.sent[-1].context.persona == "你是专家「经营分析」"
     await env.pump.close()
 
 

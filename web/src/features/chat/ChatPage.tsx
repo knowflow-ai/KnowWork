@@ -20,7 +20,7 @@ import { NEW_CHAT, useChatModel } from '../../stores/chatModel';
 import { slotItems } from '../../slots/registry';
 import { toast } from '../../ui/toastStore';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
-import { useNewChatPluginMenu } from '../plugins/newChatMenu';
+import { useNewChatPlugins } from '../plugins/newChatMenu';
 import { startPluginConversation } from '../plugins/newConversation';
 import { Composer, DEFAULT_FOOTNOTE, type ComposerDraft } from './components/Composer';
 import { useDraftsEditable } from './hooks/useDraftsEditable';
@@ -29,7 +29,6 @@ import { ConversationView } from './ConversationView';
 import { chatReducer, initialChatState } from './events/reducer';
 import type { ChatState } from './events/types';
 import type { FirstMessage } from './hooks/useConversation';
-import type { PluginTarget } from './hooks/paneTargets';
 import { useFileLinks } from './hooks/useFileLinks';
 import { useStartDraft, useStartPlace } from './hooks/useStartPlace';
 import { useChatPresets } from './presets';
@@ -50,8 +49,8 @@ interface NavigationState {
   readonly openAttachment?: string;
   /** 刚建的对话的会话预设（新对话页带过来，省得再问一次） */
   readonly preset?: string;
-  /** 插件页的「打开」为这个插件界面建好对话：进来就在右边打开它 */
-  readonly openPlugin?: PluginTarget;
+  /** 插件页的「使用」：进来就在右边打开这个插件（编号） */
+  readonly openPlugin?: { readonly plugin: string };
 }
 
 /**
@@ -66,8 +65,8 @@ export interface NewChatState {
   readonly mentions?: readonly Mention[];
   readonly text?: string;
   readonly preset?: string;
-  /** 能发了就在右边打开这个插件界面（插件页对本机插件的「打开」）：本机要先有工作文件夹，没选的等选好 */
-  readonly openPlugin?: PluginTarget;
+  /** 能发了就建一段空对话、在右边打开这个插件（插件页的「使用」）：本机要先有工作文件夹，没选的等选好 */
+  readonly openPlugin?: { readonly plugin: string };
 }
 
 /** 扩展给这个会话预设起的名字；没登记的不标 */
@@ -187,16 +186,12 @@ function NewChat() {
     }
   };
 
-  // 输入框「+」里的插件界面：云端还没有对话，选了先建一段空对话（标题用界面的名字）、预热（宿主上先按这个人的插件开好会话）；
-  // 本机在备着的空白对话上开始（标题同样用界面的名字，插件装在这台电脑上，不用预热）。再带着输入框里的草稿进会话页，
-  // 那边进来就在右边打开（同插件页的「打开」）。来源能发时给（本机要有空白对话）；这期间输入框写正在打开哪个
+  const canStart = (source.server || draft !== null) && blocker === null;
+  const plugins = useNewChatPlugins(canStart, source.server ? undefined : (draft ?? undefined));
+  // 带着要打开的插件进来的（插件页的「使用」）：右侧标签挂在对话上，先建一段空对话（标题用插件的名字），云端的再预热。
+  // 一次进来只开一次；替换掉这一条历史，返回时不会又开一段。这期间输入框写正在打开哪个
   const [openingPlugin, setOpeningPlugin] = useState<string | null>(null);
-  const openPlugin = async (
-    target: PluginTarget,
-    title: string,
-    carried: ComposerDraft,
-    replace = false,
-  ): Promise<void> => {
+  const openPlugin = async (target: { readonly plugin: string }, title: string): Promise<void> => {
     if (opening.current) return;
     opening.current = true;
     setOpeningPlugin(title);
@@ -205,7 +200,7 @@ function NewChat() {
         source.start({
           text: title,
           attachments: [],
-          mentions: carried.mentions,
+          mentions: [],
           answerMode: source.limits?.answerMode?.value ?? currentAnswerMode(),
           blank: true,
           ...(sessionPreset ? { preset: sessionPreset } : {}),
@@ -217,11 +212,10 @@ function NewChat() {
       navigate(`/chat/${encodeURIComponent(id)}`, {
         state: {
           source: source.id,
-          draft: carried,
           openPlugin: target,
           ...(sessionPreset ? { preset: sessionPreset } : {}),
         } satisfies NavigationState,
-        replace,
+        replace: true,
       });
     } catch (error) {
       opening.current = false;
@@ -229,25 +223,15 @@ function NewChat() {
       toast.error(readableError(error, '没能打开这个插件，请稍后重试'));
     }
   };
-  const pluginMenu = useNewChatPluginMenu(
-    (source.server || draft !== null) && blocker === null
-      ? (target, title, carried) => void openPlugin(target, title, carried)
-      : undefined,
-    source.server ? undefined : (draft ?? undefined),
-  );
-
-  // 带着要打开的界面进来的：插件清单里有它了就打开，一次进来只开一次。替换掉这一条历史，返回时不会又开一段
   const openedFor = useRef<string | null>(null);
   useEffect(() => {
     const target = preset?.openPlugin;
     if (!target || openedFor.current === location.key) return undefined;
-    const ui = pluginMenu?.plugins
-      .find((plugin) => plugin.id === target.plugin)
-      ?.ui.find((item) => item.id === target.ui);
-    if (!ui) return undefined;
+    const found = plugins.find((plugin) => plugin.id === target.plugin);
+    if (!found) return undefined;
     const timer = setTimeout(() => {
       openedFor.current = location.key;
-      void openPlugin(target, ui.title, { text: '', attachments: [], mentions: [] }, true);
+      void openPlugin(target, found.title);
     }, 0);
     return () => clearTimeout(timer);
   });
@@ -345,7 +329,7 @@ function NewChat() {
               onOpenDraft={
                 draftsEditable && blocker === null ? (id, draft) => void openDraft(id, draft) : undefined
               }
-              {...(pluginMenu ? { plugins: pluginMenu } : {})}
+              plugins={{ plugins }}
             />
           </div>
           {/* 扩展的建议问题这类：点了就照这句、带着它给的 @ 开一个新对话（服务端会话才有） */}
@@ -406,8 +390,10 @@ function ExistingChat({ conversationId }: { readonly conversationId: string }) {
   const [carried] = useState(() => ({
     draft: arrived?.draft,
     open: arrived?.openAttachment,
-    plugin: arrived?.openPlugin,
   }));
+  // 要打开的插件不止进来那一次：人已经在这段对话里，从侧栏点固定的插件会带着它再跳到这里（每次是新的一份）
+  const [plugin, setPlugin] = useState(arrived?.openPlugin);
+  if (arrived?.openPlugin && arrived.openPlugin !== plugin) setPlugin(arrived.openPlugin);
   useEffect(() => {
     if (
       !arrived ||
@@ -449,7 +435,7 @@ function ExistingChat({ conversationId }: { readonly conversationId: string }) {
       firstMessage={firstMessage}
       initialDraft={carried.draft}
       openOnArrival={carried.open}
-      pluginOnArrival={carried.plugin}
+      pluginOnArrival={plugin}
       answerMode={scope?.answerMode ?? undefined}
       {...(scope ? scopeParts(conversationId, scope) : {})}
       {...(presetLabel ? { preset: presetLabel } : {})}

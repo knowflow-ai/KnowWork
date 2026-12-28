@@ -155,16 +155,13 @@ function server(source = 'elsewhere', answer = '业务服务里的回答', attac
       services: [],
       skills: [],
     }),
-    'GET /api/workspaces/default/conversations/d1/plugin-uis': jsonResponse({
-      onDevice: true,
+    'GET /api/workspaces/default/conversations/d1/plugins': jsonResponse({
       plugins: [
         {
           id: 'pi_1',
           name: 'desk',
           title: '审批',
-          version: '1',
           tools: [],
-          ui: [{ id: 'desk', title: '台面', placement: 'panel', app: 'ui/app.jsx' }],
         },
       ],
     }),
@@ -238,12 +235,12 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
     }
   });
 
-  it('带着要打开的插件界面进来：先选好文件夹（有空白对话）才开，只开一次', async () => {
+  it('带着要打开的插件进来：先选好文件夹（有空白对话）才开，只开一次', async () => {
     server();
     startedWith.mockClear();
     const page = {
       route: '/chat?place=elsewhere',
-      state: { openPlugin: { plugin: 'pi_1', ui: 'desk' } },
+      state: { openPlugin: { plugin: 'pi_1' } },
       path: '/chat',
       extraRoutes: { '/chat/:conversationId': <Arrived /> },
     };
@@ -254,10 +251,10 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
     drafts = true;
     try {
       renderWithApp(<ChatPage />, page);
-      expect(await screen.findByText('打开 {"plugin":"pi_1","ui":"desk"}')).toBeInTheDocument();
+      expect(await screen.findByText('打开 {"plugin":"pi_1"}')).toBeInTheDocument();
       expect(startedWith).toHaveBeenCalledTimes(1);
       expect(startedWith).toHaveBeenCalledWith(
-        expect.objectContaining({ text: '台面', blank: true, draft: 'd1' }),
+        expect.objectContaining({ text: '审批', blank: true, draft: 'd1' }),
       );
     } finally {
       drafts = false;
@@ -495,12 +492,14 @@ describe('对话的来源：同一个对话页、都读业务服务，只有在�
       expect(within(tab).queryByRole('button', { name: '自动换行' })).toBeNull();
       await userEvent.click(within(tab).getByRole('button', { name: '打开方式' }));
       await userEvent.click(await screen.findByText('代码'));
-      await waitFor(() => expect(tab.querySelector('.kw-preview-text')).toHaveTextContent('# 季度报告'));
+      // 原文在代码查看器里看（官方 dsh-client-ui-code-viewer）
+      expect(await within(tab).findByRole('textbox', { name: '代码' })).toHaveTextContent('# 季度报告');
+      expect(tab.querySelector('.cm-lineWrapping')).not.toBeNull();
       // 看原文时能关掉自动换行（默认开）
       const wrap = within(tab).getByRole('button', { name: '自动换行' });
       expect(wrap).toHaveAttribute('aria-pressed', 'true');
       await userEvent.click(wrap);
-      expect(tab.querySelector('.kw-preview-text')).toHaveClass('is-nowrap');
+      await waitFor(() => expect(tab.querySelector('.cm-lineWrapping')).toBeNull());
       // 重新读取文件：再读一次
       const reads = readFile.mock.calls.length;
       await userEvent.click(within(tab).getByRole('button', { name: '重新读取文件' }));

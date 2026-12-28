@@ -1,6 +1,6 @@
 """上传的插件：空间插件（管理员上传、授权给全空间或一部分人）与个人插件（成员自己上传，只有本人用）。
 
-一个人实际生效的上传插件 = 管理员定为默认启用且给了他的 + 管理员定为可选、给了他、他自己开着的
+一个人实际生效的上传插件 = 管理员上架了、给了他、他装着的（设了默认安装的不用装就有，自己卸了才没有）
 + 他自己装并开着的（空间允许个人安装、包名不在禁用清单里）。同名时空间的优先；空间里已有同名插件时个人不能再装一份
 （防止绕过授权）。「适用于」决定它装到哪：云端对话（共享宿主，按会话装）、本机对话（他电脑上的桌面端）。
 
@@ -14,8 +14,8 @@
 import asyncio
 import logging
 import uuid
-from collections.abc import Mapping, Sequence
-from dataclasses import asdict, dataclass, replace
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field, replace
 from typing import Any, Protocol
 
 from sqlalchemy import and_, delete, func, or_, select
@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from ..db.base import in_workspace
 from ..jobs import enqueue
 from .archive import MAX_ARCHIVE_BYTES, ArchiveInvalid, InspectedArchive, inspect_archive
-from .catalog import CATALOG
+from .catalog import CATALOG, SYSTEM_CATALOG
 from .data_tables import tables_from_json
 from .models import (
     MODE_OFF,
@@ -42,6 +42,7 @@ from .models import (
     UPLOADED,
     PluginDatum,
     PluginInstallation,
+    PluginPin,
     PluginRecord,
     PluginRecordChange,
     PluginSwitch,
@@ -50,15 +51,16 @@ from .models import (
 from .npm_fetch import Refused, require_exact
 from .npm_job import KIND as NPM_KIND
 from .npm_job import awaiting
+from .pins import own_pins, set_own_pin, with_pin
 from .placement import Placement, placement_of
 from .records import DataTarget
 from .service import WORKSPACE, Forbidden, Invalid
 from .trial_job import KIND as TRIAL_KIND
 from .trial_job import STAGED_FIELDS
-from .ui_manifest import PluginUi
 from .zip_upload import as_tgz
 
 log = logging.getLogger(__name__)
+MAX_PERSONAL_FETCHES = 3  # 一个人同时最多几个在从 npm 取：每个占一个沙箱，成员都能点
 RESOURCE_TYPE = "plugin"
 EVERYONE = "role:editor"  # 「全体成员」：同技能、MCP 的「给谁用」
 # 插件的三档（资源授权的动作，高档含低档）：使用、编辑（改共享数据）、管理（审批）；含义在插件数据的权限规则里
@@ -67,17 +69,10 @@ TIERS = (TIER_USE, TIER_EDIT, TIER_OWNER)
 SCOPE_WORKSPACE, SCOPE_PERSONAL = "workspace", "personal"
 MAX_BLOCKED = 200
 MAX_REJECT_REASON = 500  # 同技能提交「不通过」的原因上限
-RESERVED_NAMES = frozenset(plugin.key for plugin in CATALOG)  # 预置插件的键，上传的插件不能用
+MAX_CATEGORY = 20
+RESERVED_NAMES = frozenset(plugin.key for plugin in (*CATALOG, *SYSTEM_CATALOG))  # 预置插件的键，上传的插件不能用
 
 
-
-def _ui_json(ui: PluginUi) -> dict[str, Any]:
-    """存进清单的界面：编号、标题、位置、源码文件（app），声明了的话还有能连的地址（connectDomains）、能加载资源的地址
-    （resourceDomains）。列界面的接口原样交给页面，页面按地址给这个界面生成内容安全策略。"""
-    plain = {key: value for key, value in asdict(ui).items()
-             if key not in ("connect_domains", "resource_domains") and value != ""}
-    domains = {"connectDomains": list(ui.connect_domains), "resourceDomains": list(ui.resource_domains)}
-    return {**plain, **{key: value for key, value in domains.items() if value}}
 
 class Access(Protocol):
     def check(self, user_id: str, workspace_id: str, resource: str, action: str) -> bool: ...
@@ -111,13 +106,18 @@ def _require_inserts_only(inspected: InspectedArchive) -> None:
 
 def _placement(inspected: InspectedArchive) -> Placement:
     return placement_of(inspected.name, inspected.capabilities, inspected.foreign_modules,
-                        official_client=inspected.ui_manifest.official_client)
+                        page=inspected.page.to_json())
 
 
 def _placement_of_row(row: PluginInstallation) -> Placement:
     modules = [str(item.get("module") or "") for item in row.components or () if isinstance(item, dict)]
     return placement_of(row.plugin, row.capabilities or (), [module for module in modules if module],
-                        official_client=row.official_client)
+                        page=row.page)
+
+
+def _fetching(row: PluginInstallation) -> bool:
+    """正在等 npm 取包"""
+    return awaiting(row, (row.pending or {}).get("version") or row.version)
 
 
 def _placed(placement: Placement, wanted: Sequence[str], current: Sequence[str] = ()) -> list[str]:
@@ -147,8 +147,7 @@ class NotFound(Exception):
 
 @dataclass(frozen=True)
 class PluginSettings:
-    allow_personal: bool = True  # 允许成员安装个人插件
-    allow_personal_device: bool = True  # 允许成员给本机对话装个人插件
+    allow_personal: bool = True  # 允许成员安装个人插件（只给本机对话用）
     blocked: tuple[str, ...] = ()  # 禁用清单（包名）
 
 
@@ -178,20 +177,20 @@ class Installed:
     updated_by: str | None = None
     title: str = ""  # 作者写的标题（插件页卡片上显示它，没有显示包名）
     components: tuple[dict, ...] = ()  # 组件清单（archive.Component）；说明文档太长，单独取（detail）
-    ui: tuple[dict, ...] = ()  # 界面清单里的界面（ui_manifest.PluginUi）
-    app_only_tools: tuple[str, ...] = ()  # 只给界面调的工具
-    official_client: bool = False  # 包里带官方客户端界面：我们的页面不显示，工具和技能照常
     # 待生效的新版本：{version, status, reason}（同名再传、原来那一版能用时，新包单独试装，通过了才换上）；没有为空
     update: dict | None = None
     cloud_blockers: tuple[str, ...] = ()  # 为什么不能给云端对话用（placement.py）；能用时为空
     notes: tuple[str, ...] = ()  # 装上以后要知道的
     fetching: bool = False  # 正在从 npm 取这一版（还没有压缩包）
     source: str = SOURCE_UPLOAD  # upload 上传的、npm 从 npm 添加的
+    category: str = ""  # 市场里按它筛；没填为空
+    pinned: bool = False  # 给所有人固定到侧栏（pins.py）
+    page: dict = field(default_factory=dict)  # 后端与页面（page_manifest.py），上架的人看它占哪些位置、开放哪些方法
 
 
 @dataclass(frozen=True)
 class Mine:
-    """「我的插件」里上传的一行。"""
+    """本人插件页里上传的一行。"""
 
     id: str
     name: str
@@ -203,16 +202,17 @@ class Mine:
     status: str
     reason: str
     enabled: bool
-    locked: bool  # 管理员定了默认启用，自己不能关
     blocked: bool  # 包名在禁用清单里：开着也不生效
     submitted: bool = False  # 自己装的：已经提交给管理员
     rejection: str = ""  # 自己装的：管理员退回了最近一次提交，这是原因；没退回为空
     title: str = ""
     components: tuple[dict, ...] = ()
     tools: tuple[str, ...] = ()  # 试装时看到它新增的工具
-    ui: tuple[dict, ...] = ()
-    official_client: bool = False
+    page: dict = field(default_factory=dict)  # 同 Installed.page
     update: dict | None = None  # 同 Installed.update
+    category: str = ""
+    pinned: bool = False  # 在我的侧栏里（管理员给所有人固定的，或自己固定的）
+    pinned_for_all: bool = False  # 管理员给所有人固定的
 
 
 @dataclass(frozen=True)
@@ -226,6 +226,26 @@ class EffectiveUpload:
     size: int
 
 
+@dataclass(frozen=True)
+class DeviceUpload(EffectiveUpload):
+    """桌面端要装的一个插件：个人的能在桌面端的插件页自己管；从 npm 来的个人插件直接从 npm 装同一个版本。"""
+
+    personal: bool = False
+    source: str = SOURCE_UPLOAD
+    title: str = ""  # 作者写的标题：桌面端的插件页显示它，没有显示包名
+
+
+def _device(row: PluginInstallation) -> DeviceUpload:
+    return DeviceUpload(id=row.id, name=row.plugin, version=row.version, digest=row.archive_digest or "",
+                        size=row.archive_bytes, personal=bool(row.owner_user_id), source=row.source,
+                        title=row.title)
+
+
+def _installed(row: PluginInstallation, switches: Mapping[str, bool]) -> bool:
+    """这个人装着它没有：自己装过、卸过的听他自己的；没动过的，空间插件看管理员设没设默认安装。"""
+    return switches.get(row.plugin, not row.owner_user_id and row.mode == MODE_ON)
+
+
 def _view(row: PluginInstallation, *, blocked: frozenset[str] = frozenset(),
           grants: tuple[dict, ...] = ()) -> Installed:
     placement = _placement_of_row(row)
@@ -237,10 +257,10 @@ def _view(row: PluginInstallation, *, blocked: frozenset[str] = frozenset(),
                      blocked=bool(row.owner_user_id) and row.plugin in blocked,
                      submitted=row.submitted_at is not None, rejection=row.reject_reason or "",
                      updated_by=row.updated_by, title=row.title,
-                     components=tuple(row.components or ()), ui=tuple(row.ui or ()),
-                     app_only_tools=tuple(row.app_only_tools or ()), official_client=row.official_client,
+                     components=tuple(row.components or ()),
                      update=_update_of(row), cloud_blockers=placement.cloud_blockers, notes=placement.notes,
-                     fetching=awaiting(row, row.version) and not row.pending, source=row.source)
+                     fetching=awaiting(row, row.version) and not row.pending, source=row.source, category=row.category,
+                     pinned=row.pinned, page=dict(row.page or {}))
 
 
 def _update_of(row: PluginInstallation) -> dict | None:
@@ -274,14 +294,13 @@ class _Superseded(Exception):
 
 class UploadService:
     def __init__(self, sessionmaker: async_sessionmaker, access: Access, blobs: Blobs, *,
-                 cloud: bool = False, ui_network: bool = False, npm: bool = False) -> None:
+                 cloud: bool = False, npm: bool = False) -> None:
         self._sessions = sessionmaker
         self._access = access
         self._blobs = blobs
         # 这个部署开没开试装：开了空间插件才试装、才给云端对话用（试装通过的进共享宿主）；没开时空间插件只在本机对话
         # （桌面端）里生效。个人插件不管开没开都只给本机对话用
         self.cloud = cloud
-        self.ui_network = ui_network
         self.npm = npm  # 能不能从 npm 添加：取包在会话沙箱里做，部署没开沙箱就不行
 
     # ---- 权限 ----
@@ -365,8 +384,7 @@ class UploadService:
                 row = await session.get(PluginWorkspaceSetting, workspace_id)
         if row is None:
             return PluginSettings()
-        return PluginSettings(allow_personal=row.allow_personal, allow_personal_device=row.allow_personal_device,
-                              blocked=tuple(row.blocked))
+        return PluginSettings(allow_personal=row.allow_personal, blocked=tuple(row.blocked))
 
     # ---- 管理员 ----
 
@@ -375,8 +393,8 @@ class UploadService:
         blocked = tuple(dict.fromkeys(name.strip() for name in settings.blocked if name.strip()))
         if len(blocked) > MAX_BLOCKED or any(len(name) > 128 for name in blocked):
             raise Invalid(f"禁用清单最多 {MAX_BLOCKED} 个包名，每个不超过 128 个字符")
-        values = {"allow_personal": settings.allow_personal, "allow_personal_device": settings.allow_personal_device,
-                  "blocked": list(blocked), "updated_by": actor, "updated_at": func.now()}
+        values = {"allow_personal": settings.allow_personal, "blocked": list(blocked), "updated_by": actor,
+                  "updated_at": func.now()}
         with in_workspace(workspace_id):
             async with self._sessions.begin() as session:
                 await session.execute(insert(PluginWorkspaceSetting).values(workspace_id=workspace_id, **values)
@@ -384,7 +402,7 @@ class UploadService:
         return replace(settings, blocked=blocked)
 
     async def workspace_list(self, actor: str, workspace_id: str) -> tuple[tuple[Installed, ...], tuple[Installed, ...]]:
-        """（空间插件, 成员安装的个人插件）。空间插件带收窄后给了谁。"""
+        """（空间插件, 成员自己装的个人插件）。空间插件带收窄后给了谁。"""
         self._require_admin(actor, workspace_id)
         rows = await self._rows(workspace_id)
         blocked = frozenset((await self.settings(workspace_id)).blocked)
@@ -403,8 +421,9 @@ class UploadService:
         return tuple({"subject": subject, "action": found[subject]} for subject in sorted(found))
 
     async def update(self, actor: str, workspace_id: str, plugin_id: str, *, mode: str | None = None,
-                     targets: Sequence[str] | None = None, grants: Mapping[str, str] | None = None) -> Installed:
-        """改空间插件的档、适用于、给谁用。给谁用带档位（对象 → 使用、编辑或管理），整体替换这个插件上的授权：选了
+                     targets: Sequence[str] | None = None, grants: Mapping[str, str] | None = None,
+                     category: str | None = None, pinned: bool | None = None) -> Installed:
+        """改空间插件的档、适用于、给谁用、分类（空串是不分类）、给不给所有人固定到侧栏（固定了就是默认安装，pins.py）。给谁用带档位（对象 → 使用、编辑或管理），整体替换这个插件上的授权：选了
         全体成员就是不收窄，否则收窄到选中的对象。授权与标记分两步写，顺序保证中途失败也不会放大：收窄时先写授权再立
         标记，放开时先撤标记再写授权。"""
         self._require_admin(actor, workspace_id)
@@ -412,10 +431,14 @@ class UploadService:
         if row.owner_user_id:
             raise Invalid("个人插件由本人管理；不想让它生效请把包名加进禁用清单")
         if mode is not None and mode not in MODES:
-            raise Invalid("档位只能是关闭、默认启用或可选")
+            raise Invalid("状态只能是未上架、已上架或已上架并默认安装")
         changes: dict[str, Any] = {"updated_by": actor}
         if mode is not None:
             changes["mode"] = mode
+        if category is not None:
+            changes["category"] = category.strip()
+            if len(changes["category"]) > MAX_CATEGORY:
+                raise Invalid(f"分类最多 {MAX_CATEGORY} 个字")
         if targets is not None:
             changes["targets"] = _targets(targets)
             if TARGET_CLOUD not in row.targets:  # 本来就给云端用着的不动，只管新勾上的
@@ -432,7 +455,7 @@ class UploadService:
             changes["narrowed"] = True
         elif grants is not None:
             changes["narrowed"] = False
-        await self._write(workspace_id, plugin_id, changes)
+        await self._write(workspace_id, plugin_id, with_pin(changes, pinned))
         if grants is not None and EVERYONE in grants:
             await self._access.set_grants(actor, workspace_id, resource, grants)
         fresh = await self._row(workspace_id, plugin_id)
@@ -450,9 +473,14 @@ class UploadService:
     # ---- 从 npm 添加（npm_job.py 在后台取包）----
 
     async def add_from_npm(self, actor: str, workspace_id: str, name: str, version: str,
-                           targets: Sequence[str] | None = None) -> Installed:
-        """先在登记表占一行、排任务；取好以后 fetched 当一次上传处理。原来那一版能用时占在 pending 里，照常生效。"""
-        self._require_admin(actor, workspace_id)
+                           targets: Sequence[str] | None = None, *, scope: str = SCOPE_WORKSPACE) -> Installed:
+        """先在登记表占一行、排任务；取好以后 fetched 当一次上传处理。原来那一版能用时占在 pending 里，照常生效。
+        空间插件管理员加；个人插件本人加，规矩同他自己上传（开关、禁用清单、和空间的重名），先核对再去取。"""
+        owner = actor if scope == SCOPE_PERSONAL else ""
+        if owner:
+            await self._require_personal(actor, workspace_id, name)
+        else:
+            self._require_admin(actor, workspace_id)
         if not self.npm:
             raise Invalid("这个部署没有开启会话沙箱，不能从 npm 添加；请上传打好依赖的安装包")
         try:
@@ -461,15 +489,18 @@ class UploadService:
             raise Invalid(str(error)) from error
         if name in RESERVED_NAMES:
             raise Invalid(f"插件包名 {name} 和预置插件重名")
-        wanted = _targets(targets)
+        if owner and sum(_fetching(row) for row in await self._rows(workspace_id, owner)
+                         if row.plugin != name) >= MAX_PERSONAL_FETCHES:
+            raise Invalid("还有几个插件正在从 npm 取，等它们取完再添加")
+        wanted = [TARGET_DEVICE] if owner else _targets(targets)
         with in_workspace(workspace_id):
             async with self._sessions.begin() as session:
                 live = await session.scalar(select(PluginInstallation).where(
-                    PluginInstallation.workspace_id == workspace_id, PluginInstallation.owner_user_id == "",
+                    PluginInstallation.workspace_id == workspace_id, PluginInstallation.owner_user_id == owner,
                     PluginInstallation.plugin == name).with_for_update())
                 if live is not None and live.status == STATUS_READY:
                     if live.version == version:
-                        raise Invalid(f"空间里现在就是 {name} {version}")
+                        raise Invalid(f"{'你装的' if owner else '空间里'}现在就是 {name} {version}")
                     live.pending = {"version": version, "status": STATUS_CHECKING, "status_reason": ""}
                     live.updated_by = actor
                     plugin_id, wanted = live.id, list(live.targets)  # 升级不动原来的适用于
@@ -479,8 +510,8 @@ class UploadService:
                               "updated_at": func.now()}
                     plugin_id = await session.scalar(
                         insert(PluginInstallation)
-                        .values(id=f"pi_{uuid.uuid4().hex}", workspace_id=workspace_id, owner_user_id="", plugin=name,
-                                mode=MODE_OFF, targets=wanted, **values)
+                        .values(id=f"pi_{uuid.uuid4().hex}", workspace_id=workspace_id, owner_user_id=owner, plugin=name,
+                                mode=MODE_OPTIONAL if owner else MODE_OFF, targets=wanted, **values)
                         .on_conflict_do_update(constraint="uq_plugin_installation", set_=values)
                         .returning(PluginInstallation.id))
                 await enqueue(session, NPM_KIND, workspace_id=workspace_id, subject_id=plugin_id,
@@ -503,45 +534,62 @@ class UploadService:
         if (inspected.name, inspected.version) != (row.plugin, version):
             raise Invalid(f"取回来的是 {inspected.name} {inspected.version}，和要的不一样")
         try:
-            await self._accept(actor, workspace_id, inspected, data, list(targets), awaited=plugin_id)
+            if row.owner_user_id:
+                # 取的这段时间里规矩可能变了（管理员禁用、关了开关），再核对一遍。这里跑在 worker 里，那边不判权限（一律答否），
+                # 是不是成员在填包名时已经核对过；中途被移出空间的，本机对清单时拿不到这个空间的插件
+                await self._require_personal_allowed(workspace_id, row.plugin)
+                await self._accept_personal(row.owner_user_id, workspace_id, inspected, data, awaited=plugin_id)
+            else:
+                await self._accept(actor, workspace_id, inspected, data, list(targets), awaited=plugin_id)
         except _Superseded:
             log.info("取好的插件没人等了，作废：%s %s", inspected.name, version)
 
     async def _accept(self, actor: str, workspace_id: str, inspected: InspectedArchive, data: bytes,
-                      wanted: list[str], *, keep_targets: bool = False, awaited: str | None = None) -> Installed:
+                      wanted: list[str], *, awaited: str | None = None) -> Installed:
         """登记一个空间插件的包（检查已经过了）：规矩、重名、放在哪，存包，写登记表、排试装。"""
         _require_inserts_only(inspected)
         await self._require_unique_tools(workspace_id, "", inspected)
         # 还没有包的（正在从 npm 取）不算已经在用
         had = next((row.targets for row in await self._rows(workspace_id, "")
                     if row.plugin == inspected.name and row.archive_digest), [])
-        if keep_targets:
-            wanted = [target for target in TARGETS if target in wanted or target in had]
         wanted = _placed(_placement(inspected), wanted, had)
         await self._blobs.put(data)
         return await self._save(actor, workspace_id, "", inspected, wanted, awaited=awaited)
 
+    async def _require_personal(self, actor: str, workspace_id: str, name: str | None = None) -> None:
+        """这个人能不能给自己装（给了包名的看这一个）：空间开没开放、管理员禁没禁用、空间里有没有同名的。"""
+        self._require_member(actor, workspace_id)
+        await self._require_personal_allowed(workspace_id, name)
+
+    async def _require_personal_allowed(self, workspace_id: str, name: str | None) -> None:
+        """空间的规矩许不许自己装（只看库里的设置和登记，不看是谁）。"""
+        settings = await self.settings(workspace_id)
+        if not settings.allow_personal:
+            raise Invalid("这个空间没有开放成员安装个人插件，请联系空间管理员")
+        if name is None:
+            return
+        if name in settings.blocked:
+            raise Invalid(f"空间管理员禁用了 {name}，不能安装")
+        if any(row.plugin == name for row in await self._rows(workspace_id, "")):
+            raise Invalid(f"空间里已经有 {name}，不能自己再装一份；要用请联系空间管理员授权")
+
+    async def _accept_personal(self, owner: str, workspace_id: str, inspected: InspectedArchive, data: bytes, *,
+                               awaited: str | None = None) -> Installed:
+        """登记一个个人插件的包（检查、规矩都过了）。只给本机对话用，不试装。"""
+        await self._require_unique_tools(workspace_id, owner, inspected)
+        await self._blobs.put(data)
+        return await self._save(owner, workspace_id, owner, inspected, [TARGET_DEVICE], awaited=awaited)
+
     # ---- 上传与删除（管理员传空间插件，成员传个人插件）----
 
     async def install(self, actor: str, workspace_id: str, scope: str, data: bytes,
-                      targets: Sequence[str] | None = None, *, keep_targets: bool = False) -> Installed:
-        """keep_targets：同名升级时适用于取原来的加上这次的（宿主替他装：本机造的插件拿到云端对话里再改，两边都还能用）；
-        他自己在插件页上传时照他这次选的。"""
+                      targets: Sequence[str] | None = None) -> Installed:
+        """targets 是空间插件的「适用于」；个人插件只给本机对话用，不看它。"""
         personal = scope == SCOPE_PERSONAL
-        settings = await self.settings(workspace_id)
         if personal:
-            self._require_member(actor, workspace_id)
-            if not settings.allow_personal:
-                raise Invalid("这个空间没有开放成员安装个人插件，请联系空间管理员")
+            await self._require_personal(actor, workspace_id)
         else:
             self._require_admin(actor, workspace_id)
-        wanted = _targets(targets)
-        if personal:  # 个人插件只给本机对话用（网页端没有个人插件），给了云端的不算
-            if not settings.allow_personal_device:
-                raise Invalid("这个空间没有开放给本机对话安装个人插件")
-            if targets is not None and TARGET_DEVICE not in wanted:
-                raise Invalid("个人插件只给桌面端的本机对话用；要在云端对话里用，请提交给空间管理员转成空间插件")
-            wanted = [TARGET_DEVICE]
         try:
             data = await asyncio.to_thread(as_tgz, data)  # 往下只有 .tgz 一种格式
             inspected = await asyncio.to_thread(inspect_archive, data)
@@ -551,22 +599,16 @@ class UploadService:
             # 预置插件的键和上传插件的包名在同一张登记表、同一份个人开关里：撞名会覆盖预置那一行、开关串在一起
             raise Invalid(f"插件包名 {inspected.name} 和预置插件重名，请在 package.json 里换一个名字")
         if personal:
-            if inspected.name in settings.blocked:
-                raise Invalid(f"空间管理员禁用了 {inspected.name}，不能安装")
-            if any(row.plugin == inspected.name for row in await self._rows(workspace_id, "")):
-                raise Invalid(f"空间里已经有 {inspected.name}，不能自己再装一份；要用请联系空间管理员授权")
-        else:
-            return await self._accept(actor, workspace_id, inspected, data, wanted, keep_targets=keep_targets)
-        await self._require_unique_tools(workspace_id, actor, inspected)
-        await self._blobs.put(data)
-        return await self._save(actor, workspace_id, actor, inspected, wanted)
+            await self._require_personal(actor, workspace_id, inspected.name)
+            return await self._accept_personal(actor, workspace_id, inspected, data)
+        return await self._accept(actor, workspace_id, inspected, data, _targets(targets))
 
     async def _require_unique_tools(self, workspace_id: str, owner: str, inspected: InspectedArchive) -> None:
         """工具名在一个人用的插件里不能重复：宿主里工具名是全局的，后加载的同名工具登记失败、整个插件跑不起来（报
         「tool ... is already registered」）。装的时候就拦，说清和哪个插件的哪几个重名，智能体照着换前缀。
         个人插件（owner 是他）和他自己别的个人插件、没关掉的空间插件比；空间插件（owner 为空）和别的空间插件比（关着的也比，
         管理员随时会开）。同名的是升级，不算和自己撞。预置插件是官方的，工具名这里不知道，装上以后宿主报没跑起来时兜住。"""
-        tools = set(inspected.ui_manifest.tools)
+        tools = set(inspected.tools)
         if not tools:
             return
         for row in await self._rows(workspace_id, *(("", owner) if owner else ("",))):
@@ -582,7 +624,7 @@ class UploadService:
                     targets: list[str], *, checked: PluginInstallation | None = None, mode: str | None = None,
                     awaited: str | None = None) -> Installed:
         """同一个属主下同名的再传一次是升级：换版本与压缩包，档位、给谁用、个人开关不动。mode 是新装时的档（不给按默认：
-        个人插件可选、空间插件关闭），升级时不用。
+        个人插件本人自己开关、空间插件未上架），升级时不用。
         空间插件在开了试装时记成检查中、同一事务里排试装（个人插件只给本机用，不试装）；checked 是同一份包已经试装通过的
         那一行（转成空间插件时），结果照搬。
         原来那一版能用时不直接换：新包放进 pending 单独试装，原来那一版照常生效，通过了才换上（trial_job.py），
@@ -601,11 +643,8 @@ class UploadService:
                   "detail": inspected.detail, "components": [asdict(item) for item in inspected.components],
                   "archive_digest": inspected.digest, "archive_bytes": inspected.size, "targets": targets,
                   "capabilities": list(inspected.capabilities), **trial, "updated_by": actor,
-                  "ui": [_ui_json(item) for item in inspected.ui_manifest.ui],
-                  "declared_tools": list(inspected.ui_manifest.tools),
-                  "app_only_tools": list(inspected.ui_manifest.app_only_tools),
-                  "official_client": inspected.ui_manifest.official_client,
-                  "data_tables": inspected.data_tables,
+                  "declared_tools": list(inspected.tools),
+                  "data_tables": inspected.data_tables, "page": inspected.page.to_json(),
                   "updated_at": func.now()}
         with in_workspace(workspace_id):
             async with self._sessions.begin() as session:
@@ -679,16 +718,14 @@ class UploadService:
         with in_workspace(workspace_id):
             async with self._sessions.begin() as session:
                 await session.execute(delete(PluginInstallation).where(PluginInstallation.id == plugin_id))
-                switches = delete(PluginSwitch).where(PluginSwitch.workspace_id == workspace_id,
-                                                      PluginSwitch.plugin == row.plugin)
-                if row.owner_user_id:
-                    await session.execute(switches.where(PluginSwitch.user_id == row.owner_user_id))
-                else:
-                    # 删空间插件：各人对它的开关一起清掉；自己另装了同名个人插件的人，开关是那份个人插件的，留着
-                    owners = select(PluginInstallation.owner_user_id).where(
-                        PluginInstallation.workspace_id == workspace_id, PluginInstallation.plugin == row.plugin,
-                        PluginInstallation.owner_user_id != "")
-                    await session.execute(switches.where(PluginSwitch.user_id.not_in(owners)))
+                # 删空间插件：各人对它的开关、固定一起清掉；自己另装了同名个人插件的人，那些是那份个人插件的，留着
+                owners = select(PluginInstallation.owner_user_id).where(
+                    PluginInstallation.workspace_id == workspace_id, PluginInstallation.plugin == row.plugin,
+                    PluginInstallation.owner_user_id != "")
+                for table in (PluginSwitch, PluginPin):
+                    whose = (table.user_id == row.owner_user_id if row.owner_user_id else table.user_id.not_in(owners))
+                    await session.execute(delete(table).where(table.workspace_id == workspace_id,
+                                                              table.plugin == row.plugin, whose))
                 await self._drop_data(session, workspace_id, row)
         return _view(row)
 
@@ -716,7 +753,7 @@ class UploadService:
 
     @staticmethod
     async def forget_member(session: Any, workspace_id: str, user_id: str) -> None:
-        """成员被移出空间（在移出的同一个事务里调用，app.py 登记）：删掉他在这个空间的个人插件、插件开关和插件数据
+        """成员被移出空间（在移出的同一个事务里调用，app.py 登记）：删掉他在这个空间的个人插件、插件开关、固定和插件数据
         （键值、按人的表、他个人插件那一份的共享表）。已经转成空间插件的那份归空间，不受影响；他在空间插件的共享表里
         建的记录留着（创建人显示为已离开的成员）。"""
         own = select(PluginInstallation.id).where(PluginInstallation.workspace_id == workspace_id,
@@ -725,6 +762,7 @@ class UploadService:
             and_(PluginRecord.installation_id.is_(None), PluginRecord.owner_user_id == user_id),
             PluginRecord.installation_id.in_(own)))
         for table, owner in ((PluginDatum, PluginDatum.user_id), (PluginSwitch, PluginSwitch.user_id),
+                             (PluginPin, PluginPin.user_id),
                              (PluginInstallation, PluginInstallation.owner_user_id)):
             await session.execute(delete(table).where(table.workspace_id == workspace_id, owner == user_id))
 
@@ -744,41 +782,56 @@ class UploadService:
     async def mine(self, actor: str, workspace_id: str) -> tuple[Mine, ...]:
         self._require_member(actor, workspace_id)
         rows, settings = await self._visible(workspace_id, actor)
-        switches = await self._switches(workspace_id, actor) if rows else {}
-        return tuple(self._mine(row, switches, settings) for row in rows)
+        if not rows:
+            return ()
+        mine = await self._mine_view(workspace_id, actor, settings)
+        return tuple(mine(row) for row in rows)
+
+    async def _mine_view(self, workspace_id: str, actor: str,
+                         settings: PluginSettings | None = None) -> Callable[[PluginInstallation], Mine]:
+        """把一行记录写成本人看到的样子：带上他自己的开关、固定，和空间的管控。"""
+        switches = await self._switches(workspace_id, actor)
+        pins = await own_pins(self._sessions, workspace_id, actor)
+        chosen = settings or await self.settings(workspace_id)
+        return lambda row: self._mine(row, switches, pins, chosen)
 
     @staticmethod
-    def _mine(row: PluginInstallation, switches: dict[str, bool], settings: PluginSettings) -> Mine:
-        locked = not row.owner_user_id and row.mode == MODE_ON
+    def _mine(row: PluginInstallation, switches: dict[str, bool], pins: dict[str, bool],
+              settings: PluginSettings) -> Mine:
         return Mine(id=row.id, name=row.plugin, version=row.version, description=row.description,
                     scope=SCOPE_PERSONAL if row.owner_user_id else SCOPE_WORKSPACE, targets=tuple(row.targets),
                     capabilities=tuple(row.capabilities), status=row.status, reason=row.status_reason,
-                    enabled=locked or switches.get(row.plugin, False), locked=locked,
+                    enabled=_installed(row, switches),
                     blocked=bool(row.owner_user_id) and (row.plugin in settings.blocked or not settings.allow_personal),
                     submitted=row.submitted_at is not None, rejection=row.reject_reason or "", title=row.title,
-                    components=tuple(row.components or ()), tools=tuple(row.tool_names), ui=tuple(row.ui or ()),
-                    official_client=row.official_client, update=_update_of(row))
+                    components=tuple(row.components or ()), tools=tuple(row.tool_names),
+                    page=dict(row.page or {}), update=_update_of(row), category=row.category,
+                    pinned=pins.get(row.plugin, row.pinned), pinned_for_all=row.pinned)
 
     async def detail(self, actor: str, workspace_id: str, plugin_id: str, *, as_admin: bool) -> str:
-        """说明文档（上传时从包里读的 Markdown）。管理员（插件管理页）看空间里的任何一个；成员看「我的插件」里有的。"""
+        """说明文档（上传时从包里读的 Markdown）。管理员（插件管理页）看空间里的任何一个；成员看自己插件页里有的。"""
         if as_admin:
             self._require_admin(actor, workspace_id)
             return (await self._row(workspace_id, plugin_id)).detail
+        return (await self._mine_row(actor, workspace_id, plugin_id)).detail
+
+    async def _mine_row(self, actor: str, workspace_id: str, plugin_id: str) -> PluginInstallation:
+        """本人插件页里有的那一行，别的都当没有。"""
         self._require_member(actor, workspace_id)
         rows, _ = await self._visible(workspace_id, actor)
         row = next((item for item in rows if item.id == plugin_id), None)
         if row is None:
             raise NotFound()
-        return row.detail
+        return row
+
+    async def pin(self, actor: str, workspace_id: str, plugin_id: str, pinned: bool) -> Mine:
+        """固定到自己的侧栏、取消固定（管理员给所有人固定的也能取消，只影响自己）。"""
+        row = await self._mine_row(actor, workspace_id, plugin_id)
+        await set_own_pin(self._sessions, workspace_id, actor, row.plugin, pinned, for_all=row.pinned)
+        return (await self._mine_view(workspace_id, actor))(row)
 
     async def switch(self, actor: str, workspace_id: str, plugin_id: str, enabled: bool) -> Mine:
-        self._require_member(actor, workspace_id)
-        rows, settings = await self._visible(workspace_id, actor)
-        row = next((item for item in rows if item.id == plugin_id), None)
-        if row is None:
-            raise NotFound()
-        if not row.owner_user_id and row.mode == MODE_ON:
-            raise Invalid("这个插件由管理员设为默认启用，不能自己关")
+        row = await self._mine_row(actor, workspace_id, plugin_id)
         with in_workspace(workspace_id):
             async with self._sessions.begin() as session:
                 await session.execute(
@@ -786,26 +839,28 @@ class UploadService:
                                                 enabled=enabled)
                     .on_conflict_do_update(index_elements=["workspace_id", "user_id", "plugin"],
                                            set_={"enabled": enabled, "updated_at": func.now()}))
-        return self._mine(row, {row.plugin: enabled}, settings)
+        return (await self._mine_view(workspace_id, actor))(row)
 
     # ---- 提交给管理员：个人插件 → 空间插件 ----
 
     async def submit(self, actor: str, workspace_id: str, plugin_id: str) -> Mine:
-        """本人把自己装的插件提交给空间管理员。管理员在「成员安装的」里看到，决定转成空间插件还是退回。
+        """本人把自己装的插件提交给空间管理员。管理员在「成员插件」的待审核里看到，决定转成空间插件还是退回。
         被退回过的改好了再提交，上次退回的原因清掉。"""
         self._require_member(actor, workspace_id)
         row = await self._row(workspace_id, plugin_id)
         if row.owner_user_id != actor:
             raise NotFound()
+        if not row.archive_digest:
+            raise Invalid("这个插件还没有装好，装好以后再提交")
         await self._write(workspace_id, plugin_id, {"submitted_at": func.now(), **_NOT_REJECTED})
         fresh = await self._row(workspace_id, plugin_id)
-        return self._mine(fresh, await self._switches(workspace_id, actor), await self.settings(workspace_id))
+        return (await self._mine_view(workspace_id, actor))(fresh)
 
     async def withdraw(self, actor: str, workspace_id: str, plugin_id: str) -> Mine:
         """本人撤回还在等管理员处理的提交。"""
         self._require_member(actor, workspace_id)
         row = await self._close_submission(workspace_id, plugin_id, {}, owner=actor)
-        return self._mine(row, await self._switches(workspace_id, actor), await self.settings(workspace_id))
+        return (await self._mine_view(workspace_id, actor))(row)
 
     async def reject(self, actor: str, workspace_id: str, plugin_id: str, reason: str) -> Installed:
         """管理员退回成员提交的个人插件，要写原因（本人在插件页看得到）。插件仍留给他自己用，改好了可以再提交。"""
@@ -836,17 +891,19 @@ class UploadService:
                     setattr(row, key, value)
         return await self._row(workspace_id, plugin_id)
 
-    async def adopt(self, actor: str, workspace_id: str, plugin_id: str) -> Installed:
-        """管理员把成员的个人插件转成空间插件（同一份压缩包；管理员自己在桌面端造的也一样，不用先提交）：新转的默认启用
-        （提交上来、管理员转过来就是给大家用的，不用再定一次档）、给全体成员、能放的地方都适用（placement.py），试装通过就生效，管理员可以再改。
-        空间里已经有同名的就是升级：换成这份包，档位、给谁用不动；开了试装时新包
-        先单独试装，通过了才换上，原来那一版照常（同重新上传）。原来那份个人插件留着，但同名时空间的优先，它不再单独生效。"""
+    async def adopt(self, actor: str, workspace_id: str, plugin_id: str, *,
+                    default_install: bool | None = None) -> Installed:
+        """管理员把成员的个人插件转成空间插件（同一份压缩包；管理员自己在桌面端造的也一样，不用先提交）：新转的直接上架
+        （谁要谁装，管理员想替大家装好再设成默认安装）、给全体成员、能放的地方都适用（placement.py），试装通过就能装，管理员可以再改。
+        空间里已经有同名的就是升级：换成这份包，档位、给谁用、分类不动；开了试装时新包
+        先单独试装，通过了才换上，原来那一版照常（同重新上传）。default_install 是审核时当场定的要不要替成员装好，给了就按它改档位
+        （同名升级也一样，同技能审核），不给就不动。原来那份个人插件留着，但同名时空间的优先，它不再单独生效。"""
         self._require_admin(actor, workspace_id)
         row = await self._row(workspace_id, plugin_id)
         if not row.owner_user_id or not row.archive_digest:
-            raise Invalid("只能把成员安装的个人插件转成空间插件")
+            raise Invalid("只能把成员自己装的个人插件转成空间插件")
         existing = next((item for item in await self._rows(workspace_id, "") if item.plugin == row.plugin), None)
-        # 按包重新检查一遍：空间插件的规矩比个人插件严（补丁只许插入本插件的行），界面清单也从包里读，跟着过去
+        # 按包重新检查一遍：空间插件的规矩比个人插件严（补丁只许插入本插件的行），后端与页面的声明也从包里读，跟着过去
         data = await self._blobs.get(row.archive_digest, max_bytes=MAX_ARCHIVE_BYTES)
         try:
             inspected = await asyncio.to_thread(inspect_archive, data)
@@ -857,7 +914,11 @@ class UploadService:
         trialed = row if row.trialed_digest and row.trialed_digest == row.archive_digest else None
         had = list(existing.targets) if existing is not None else []
         targets = _placed(_placement(inspected), had or TARGETS, had)
-        adopted = await self._save(actor, workspace_id, "", inspected, targets, checked=trialed, mode=MODE_ON)
+        adopted = await self._save(actor, workspace_id, "", inspected, targets, checked=trialed, mode=MODE_OPTIONAL)
+        if default_install is not None:
+            mode = MODE_ON if default_install else MODE_OPTIONAL
+            await self._write(workspace_id, adopted.id, with_pin({"mode": mode, "updated_by": actor}, None))
+            adopted = _view(await self._row(workspace_id, adopted.id))
         await self._write(workspace_id, plugin_id, {"submitted_at": None, **_NOT_REJECTED})
         return adopted
 
@@ -871,7 +932,7 @@ class UploadService:
                      for row in await self.effective_rows(workspace_id, user_id, target))
 
     async def effective_rows(self, workspace_id: str, user_id: str, target: str) -> tuple[PluginInstallation, ...]:
-        """同 effective，给要看登记表其余字段（界面清单等，plugins/ui_service.py）的调用方，按包名排序。"""
+        """同 effective，给要看登记表其余字段（页面声明等，page_service.py）的调用方，按包名排序。"""
         rows, settings = await self._visible(workspace_id, user_id)
         rows = [row for row in rows if row.status == STATUS_READY and target in row.targets and row.archive_digest]
         if not rows:
@@ -880,19 +941,26 @@ class UploadService:
         chosen = []
         for row in rows:
             if row.owner_user_id:
-                allowed = (settings.allow_personal and row.plugin not in settings.blocked
-                           and (target != TARGET_DEVICE or settings.allow_personal_device))
-                on = allowed and switches.get(row.plugin, False)
+                allowed = settings.allow_personal and row.plugin not in settings.blocked
+                on = allowed and _installed(row, switches)
             else:
-                on = row.mode == MODE_ON or switches.get(row.plugin, False)
+                on = _installed(row, switches)
             if on:
                 chosen.append(row)
         return tuple(sorted(chosen, key=lambda item: item.plugin))
 
     async def cloud_rows(self, workspace_id: str, user_id: str) -> tuple[PluginInstallation, ...]:
-        """这个人的云端对话里实际装着的上传插件：进共享宿主的空间插件（试装通过的那份包）。插件界面按它列、按它核对。"""
+        """这个人的云端对话里实际装着的上传插件：进共享宿主的空间插件（试装通过的那份包）。插件页面按它列、按它核对。"""
         rows = await self.effective_rows(workspace_id, user_id, TARGET_CLOUD)
         return tuple(row for row in rows if _shared(row))
+
+    async def shelf_rows(self, workspace_id: str, user_id: str) -> tuple[PluginInstallation, ...]:
+        """空间里上架着、装得上的全部空间插件，管理员自己没装的也在：排左栏菜单用。不是管理员是空的。"""
+        if not self._admin(user_id, workspace_id):
+            return ()
+        return tuple(row for row in await self._rows(workspace_id, "")
+                     if row.mode != MODE_OFF and row.status == STATUS_READY and row.archive_digest
+                     and (_shared(row) or TARGET_DEVICE in row.targets))
 
     async def shared_for(self, workspace_id: str, user_id: str) -> tuple[EffectiveUpload, ...]:
         """这个人的云端对话要在共享宿主里装的上传插件（方案 tech-design-shared-host-plugins §3.1）：对他生效、适用于云端的
@@ -901,10 +969,17 @@ class UploadService:
                                      size=row.archive_bytes)
                      for row in await self.effective_rows(workspace_id, user_id, TARGET_CLOUD) if _shared(row))
 
-    async def effective_for(self, actor: str, workspace_id: str, target: str) -> tuple[EffectiveUpload, ...]:
-        """接口用：先核对是成员。"""
+    async def device_for(self, actor: str, workspace_id: str) -> tuple[tuple[DeviceUpload, ...], tuple[DeviceUpload, ...]]:
+        """桌面端同步用：（要装上跑的，装着但关着的）。关着的只有本人自己关掉的个人插件，桌面端留着包、不加载，再打开不用
+        重新下载；空间关了个人插件、列进禁用清单的两边都没有，桌面端会卸掉。"""
         self._require_member(actor, workspace_id)
-        return await self.effective(workspace_id, actor, target)
+        on = await self.effective_rows(workspace_id, actor, TARGET_DEVICE)
+        rows, settings = await self._visible(workspace_id, actor)
+        running = {row.id for row in on}
+        off = [row for row in rows if row.owner_user_id and row.id not in running and row.status == STATUS_READY
+               and TARGET_DEVICE in row.targets and row.archive_digest
+               and settings.allow_personal and row.plugin not in settings.blocked]
+        return tuple(map(_device, on)), tuple(map(_device, sorted(off, key=lambda item: item.plugin)))
 
     async def blob(self, digest: str) -> bytes:
         """按摘要取压缩包（共享宿主按合同里的摘要来取、试装时取；调用方已经算过该给哪份）。"""
@@ -919,12 +994,15 @@ class UploadService:
         return _view(row), await self._blobs.get(row.archive_digest, max_bytes=MAX_ARCHIVE_BYTES)
 
     async def archive(self, actor: str, workspace_id: str, plugin_id: str) -> tuple[Installed, str, bytes]:
-        """下载压缩包：管理员，或这个插件对他生效（任一种对话）的人。桌面端同步用。返回（插件, 摘要, 内容）。"""
+        """下载压缩包：管理员，或这个插件对他生效（任一种对话）的人；自己关着的个人插件也能下（同 device_for 的 off）。
+        桌面端同步用。返回（插件, 摘要, 内容）。"""
         self._require_member(actor, workspace_id)
         row = await self._row(workspace_id, plugin_id)
         allowed = self._admin(actor, workspace_id)
         for target in TARGETS:
             allowed = allowed or any(item.id == plugin_id for item in await self.effective(workspace_id, actor, target))
+        if not allowed and row.owner_user_id == actor:
+            allowed = any(item.id == plugin_id for item in (await self.device_for(actor, workspace_id))[1])
         if not allowed or not row.archive_digest:
             raise NotFound()
         return _view(row), row.archive_digest, await self._blobs.get(row.archive_digest, max_bytes=MAX_ARCHIVE_BYTES)

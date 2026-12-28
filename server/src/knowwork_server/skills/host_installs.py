@@ -128,7 +128,7 @@ def _name_of(files: list[_File]) -> str:
 
 
 def _installed(view: SkillView, created: bool) -> dict[str, Any]:
-    """装好以后交回：版本、声明的环境变量和还没填的必填项（提示用户去「我的技能」里填）。"""
+    """装好以后交回：版本、声明的环境变量和还没填的必填项（提示用户去「技能 → 已安装」里填）。"""
     manifest = view.published or view.draft
     env = list(manifest.get("env") or [])
     missing = [item["name"] for item in env if item.get("required") and item["name"] not in view.env_filled]

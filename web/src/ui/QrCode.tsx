@@ -1,5 +1,5 @@
 /**
- * 一个链接画成能扫的二维码（SVG）。照 DSH 官方机器人页的二维码（@deepseek-ai/dsh-client-ui-im-connector 0.2.3-alpha.4 的
+ * 一个链接画成能扫的二维码（SVG）。照 DSH 官方机器人页的二维码（@deepseek-ai/dsh-client-ui-im-connector 0.4.0-rc.1 的
  * src/client/QrCode.tsx），同样用 uqr 编码；四周按二维码规范留 4 格白边。
  */
 import { useMemo } from 'react';

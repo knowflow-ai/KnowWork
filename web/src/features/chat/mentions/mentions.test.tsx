@@ -361,7 +361,7 @@ describe('输入框 /', () => {
     );
     expect(list).toHaveBeenCalledTimes(1);
     // 管理员设为可选、自己还没打开的插件：提示去插件页打开
-    expect(await within(slashMenu()).findByText(/可选的插件「规划模式」你还没打开/)).toBeInTheDocument();
+    expect(await within(slashMenu()).findByText(/市场里的插件「规划模式」你还没装/)).toBeInTheDocument();
     expect(within(slashMenu()).getByRole('link', { name: '插件页' })).toHaveAttribute('href', '/plugins');
     await userEvent.clear(input);
     await userEvent.type(input, '看看 /');
@@ -597,24 +597,18 @@ describe('输入框 /', () => {
   });
 });
 
-describe('@ 插件（原来在「+」里，有界面、没界面的都用 @ 启动）', () => {
+describe('@ 插件', () => {
   const PLUGINS = [
-    { id: 'pi_ledger', name: 'ledger', title: '报销台账', version: '1.0.0', tools: ['ledger_add'], ui: [] },
-    {
-      id: 'pi_desk',
-      name: 'desk',
-      title: '合同审查台',
-      version: '1.0.0',
-      tools: ['desk_status'],
-      ui: [{ id: 'desk', title: '审查台' }],
-    },
+    { id: 'pi_ledger', name: 'ledger', title: '报销台账', tools: ['ledger_add'] },
+    { id: 'pi_desk', name: 'desk', title: '合同审查台', tools: ['desk_status'] },
   ];
 
-  it('没界面的插件 @ 了是小标签，发出去带插件点名；有界面的同时打开界面，草稿连同刚 @ 的插件交出去', async () => {
+  it('@ 了是小标签，发出去带插件点名；有右侧标签的同时在右边打开', async () => {
     routeFetch({ 'GET /api/workspaces/default/conversations/mention-options': jsonResponse(OPTIONS) });
     const onSend = vi.fn(async () => undefined);
     const open = vi.fn();
-    renderWithApp(<Composer running={false} onSend={onSend} plugins={{ plugins: PLUGINS, open }} />);
+    const paneOpener = (id: string) => (id === 'pi_desk' ? open : undefined);
+    renderWithApp(<Composer running={false} onSend={onSend} plugins={{ plugins: PLUGINS, paneOpener }} />);
     const input = screen.getByRole('textbox', { name: '消息' });
     await userEvent.type(input, '@');
     await userEvent.click(await screen.findByRole('option', { name: /插件/ }));
@@ -625,18 +619,8 @@ describe('@ 插件（原来在「+」里，有界面、没界面的都用 @ 启�
     // 选中后输入框在下一帧把光标放回原处：等这一帧过去再接着打（真人打字跟不上这一帧）
     await act(() => new Promise<void>((resolve) => requestAnimationFrame(() => resolve())));
     await userEvent.type(input, '@审查');
-    await userEvent.click(await screen.findByRole('option', { name: '插件 审查台' }));
-    expect(open).toHaveBeenCalledWith(
-      { plugin: 'pi_desk', ui: 'desk' },
-      {
-        text: '',
-        attachments: [],
-        mentions: [
-          { type: 'plugin', id: 'pi_ledger', name: '报销台账' },
-          { type: 'plugin', id: 'pi_desk', name: '合同审查台' },
-        ],
-      },
-    );
+    await userEvent.click(await screen.findByRole('option', { name: '插件 合同审查台' }));
+    expect(open).toHaveBeenCalledTimes(1);
     await userEvent.type(input, '录一笔打车费');
     fireEvent.keyDown(input, { key: 'Enter' });
     await waitFor(() =>
@@ -654,7 +638,7 @@ describe('@ 插件（原来在「+」里，有界面、没界面的都用 @ 启�
     expect(screen.queryByRole('button', { name: '添加文件或打开插件' })).not.toBeInTheDocument();
   });
 
-  it('预置插件由候选接口给：没有上传的插件（也没有界面运行时）时照样能 @；嵌入页的访客不列', async () => {
+  it('预置插件由候选接口给：没有上传的插件时照样能 @；嵌入页的访客不列', async () => {
     routeFetch({
       'GET /api/workspaces/default/conversations/mention-options': jsonResponse({
         ...OPTIONS,
@@ -691,9 +675,7 @@ describe('@ 插件（原来在「+」里，有界面、没界面的都用 @ 启�
   it('快速问答用不了插件的工具：@ 里不列插件', async () => {
     routeFetch({ 'GET /api/workspaces/default/conversations/mention-options': jsonResponse(OPTIONS) });
     act(() => useAnswerMode.setState({ mode: 'quick', options: BUILT_IN_ANSWER_MODES }));
-    renderWithApp(
-      <Composer running={false} onSend={vi.fn()} plugins={{ plugins: PLUGINS, open: vi.fn() }} />,
-    );
+    renderWithApp(<Composer running={false} onSend={vi.fn()} plugins={{ plugins: PLUGINS }} />);
     await userEvent.type(screen.getByRole('textbox', { name: '消息' }), '@报销');
     await waitFor(() => expect(screen.getByRole('listbox', { name: '@ 点名' })).toBeInTheDocument());
     expect(screen.queryByRole('option', { name: /插件/ })).not.toBeInTheDocument();
@@ -754,10 +736,8 @@ describe('@ 菜单给别的页面用（例如扩展的编辑页）', () => {
     expect(within(menu()).queryByText('只在带这个标签的文件里找')).toBeNull();
     await userEvent.type(screen.getByRole('textbox', { name: '要求' }), '合同');
     await userEvent.click(await screen.findByRole('option', { name: '上游产出 合同全文' }));
-    // 第二个参数是有界面的插件要同时打开的界面，扩展类型的没有
     expect(onPick).toHaveBeenCalledWith(
       expect.objectContaining({ type: 'extension', kind: 'local_output', id: 's1', name: '合同全文' }),
-      undefined,
     );
   });
 });

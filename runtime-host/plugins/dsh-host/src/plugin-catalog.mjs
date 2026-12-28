@@ -5,7 +5,7 @@
  * 条目要一起用的全局服务（例如目标的 dsh-goal）写在环境层的配置里（host-bundle/cordis.patch.yml），不在这里。
  */
 
-/** @type {Readonly<Record<string, { rows: readonly object[] }>>} */
+/** @type {Readonly<Record<string, { rows: readonly object[], hostRows?: readonly string[], settings?: string }>>} hostRows：官方挂在宿主全局、跟着这个插件开关的行；settings：官方插件页上它那一项的编号（plugins.item） */
 export const BUILTIN_PLUGINS = Object.freeze({
   // 长任务目标：官方的目标工具（get_goal、create_goal、update_goal）。照官方 standard 预设放在预设里；目标的服务
   // dsh-goal 和自动续跑 dsh-goal-round-driver 挂在环境层的全局（只有开了这个插件的会话建得出目标，续跑只管有目标的会话），
@@ -30,6 +30,11 @@ export const BUILTIN_PLUGINS = Object.freeze({
       },
     ],
   },
+  // 电脑操作：官方 dsh-cua，只在用户自己的电脑上有（业务服务的目录写了只适用于本机，云端的合同里不会有这个键）。官方是宿主全局的
+  // 一组行（dsh-web-app 的 cua.patch.yml），由 ui-cua 带着，不进预设；没有空间对这个人开着时，本机宿主把 ui-cua 整行停掉
+  'computer-use': { rows: [], hostRows: ['ui-cua'], settings: 'ui-cua' },
+  // 历史对话：工具由业务服务提供（历史在那边、按人分），宿主没有要装的，键留着是为了认得合同里的它
+  'conversation-history': { rows: [] },
 })
 
 const KEY = /^[a-z][a-z0-9-]{0,47}$/

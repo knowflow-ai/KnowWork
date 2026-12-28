@@ -5,9 +5,10 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
+import { fileURLToPath } from 'node:url'
 import { startHost, collectEvents, isTurnEnd } from './support/harness.mjs'
 import { startOpenAiStub } from './support/openai-stub.mjs'
-import { withModels, modelListOf } from '../plugins/dsh-host/src/model-catalog.mjs'
+import { auxiliaryModelOf, withModels, modelListOf } from '../plugins/dsh-host/src/model-catalog.mjs'
 
 const TOKEN = 'gw-token-model-select-aaaaaaaa'
 const chatRequests = gateway => gateway.requests.filter(r => r.path.endsWith('/chat/completions'))
@@ -56,6 +57,48 @@ test('默认那条的上下文长度、最大输出换成 default 实际落到�
   const bare = withModels(current, 'gw', 'default', modelListOf([{ id: 'default', name: 'qwen', vision: false }]), 131072)
   assert.deepEqual(bare.providers.gw.models, current.providers.gw.models)
   assert.throws(() => modelListOf([{ id: 'a', name: 'x', maxTokens: 0 }]))
+})
+
+test('后台任务选了哪个，辅助模型就指到哪个；没选交给官方跟主模型', () => {
+  const list = modelListOf([{ id: 'big', name: '大', default: true }, { id: 'small', name: '小', background: true }])
+  assert.deepEqual(auxiliaryModelOf('gw', list), { provider: 'gw', model: 'small' })
+  assert.equal(auxiliaryModelOf('gw', modelListOf([{ id: 'big', name: '大', default: true }])), 'automatic')
+})
+
+test('真实宿主：会话标题用后台任务模型，取消后跟这段对话的模型，回答不受影响', async () => {
+  const isTitle = body => String(body?.messages?.[0]?.content ?? '').startsWith('Create a concise title')
+  const gateway = await startOpenAiStub({ pick: body => ({ text: isTitle(body) ? '差旅报销' : '好的' }), token: () => TOKEN })
+  const host = await startHost({ sequence: ['success'] }, {
+    KNOWWORK_MODEL_PROVIDER: 'knowwork-gateway',
+    KNOWWORK_MODEL: 'kw-chat',
+    KNOWWORK_MODEL_BASE_URL: gateway.baseURL,
+    KNOWWORK_MODEL_TOKEN: TOKEN,
+  }, { patches: [fileURLToPath(new URL('./overlays/session-title.yml', import.meta.url))] })
+  const titled = frame => frame.data?.type === 'session/title' && frame.data.data.title === '差旅报销'
+  const modelsOf = async (sessionId) => {
+    const from = gateway.requests.length
+    await host.call('POST', '/v1/sessions', { sessionId })
+    await host.call('POST', `/v1/sessions/${sessionId}/messages`, { text: '帮我整理差旅报销' })
+    let ended = false
+    let named = false
+    await collectEvents(host, sessionId, (frame) => {
+      ended ||= isTurnEnd(frame)
+      named ||= titled(frame)
+      return ended && named
+    })
+    const bodies = gateway.requests.slice(from).map(r => r.body)
+    return { title: bodies.find(isTitle)?.model, answer: bodies.find(b => !isTitle(b))?.model }
+  }
+  try {
+    const small = { id: 'kw-small', name: '小' }
+    assert.equal((await host.call('PUT', '/v1/models', { models: [{ ...small, background: true }] })).status, 200)
+    assert.deepEqual(await modelsOf('ti-1'), { title: 'kw-small', answer: 'kw-chat' })
+    assert.equal((await host.call('PUT', '/v1/models', { models: [small] })).status, 200)
+    assert.deepEqual(await modelsOf('ti-2'), { title: 'kw-chat', answer: 'kw-chat' })
+  } finally {
+    await host.stop()
+    await gateway.close()
+  }
 })
 
 test('真实宿主：推清单后按对话选模型，之后的消息沿用；没推过的模型拒收', async () => {

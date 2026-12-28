@@ -300,7 +300,7 @@ describe('AppLayout 与侧栏', () => {
           { id: 'pi_1', name: 'team-expense', scope: 'personal', owner: 'u-a', submitted: true },
           { id: 'pi_2', name: 'my-notes', scope: 'personal', owner: 'u-b', submitted: false },
         ],
-        settings: { allow_personal: true, allow_personal_device: true, blocked: [] },
+        settings: { allow_personal: true, blocked: [] },
         cloud_available: true,
       }),
     });
@@ -314,7 +314,7 @@ describe('AppLayout 与侧栏', () => {
       jsonResponse({
         plugins: [],
         member_plugins: [{ id: 'pi_1', name: 'team-expense', scope: 'personal', owner: 'u-a', submitted }],
-        settings: { allow_personal: true, allow_personal_device: true, blocked: [] },
+        settings: { allow_personal: true, blocked: [] },
         cloud_available: true,
       });
     api(true, {

@@ -1,5 +1,5 @@
 /**
- * 上传插件的对话框（管理员传空间插件、成员传个人插件共用）：选一个 .tgz 或 .zip、勾「适用于」。
+ * 上传插件的对话框（管理员传空间插件、成员传个人插件共用）：选一个 .tgz 或 .zip，空间插件再勾「适用于」（个人插件只给本机对话用，不用选）。
  * 上传时只做静态检查，不执行包里的代码；检查不过的当场说明原因。
  * 勾了「本机对话」时提示：插件在员工电脑上运行，能读写本机文件、执行命令、联网，没有容器隔离。
  * 勾了「云端对话」时提示：插件装进所有人共用的那一个宿主，和宿主同样的权限（只有一个共享宿主，没有按人隔开的运行环境）。
@@ -21,18 +21,21 @@ const TARGET_HELP: Readonly<Record<PluginTarget, string>> = {
 export function UploadDialog({
   title,
   targets: offered = ['cloud', 'device'],
+  personal = false,
   onUpload,
   onClose,
 }: {
   readonly title: string;
-  /** 这次能选哪些「适用于」（空间不许给本机对话装个人插件时只剩云端） */
+  /** 空间插件这次能选哪些「适用于」（部署没开试装时只剩本机） */
   readonly targets?: readonly PluginTarget[];
+  /** 成员给自己装：只给本机对话用，不放「适用于」 */
+  readonly personal?: boolean;
   readonly onUpload: (archive: File, targets: readonly PluginTarget[]) => Promise<void>;
   readonly onClose: () => void;
 }) {
   const picker = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
-  const [targets, setTargets] = useState<readonly PluginTarget[]>(() => [...offered]);
+  const [targets, setTargets] = useState<readonly PluginTarget[]>(personal ? ['device'] : [...offered]);
   const [problem, setProblem] = useState<string>();
   const [pending, setPending] = useState(false);
   const submit = async () => {
@@ -82,23 +85,25 @@ export function UploadDialog({
             />
           </div>
         </Field>
-        <Field label="适用于">
-          <div className="kw-plugin-upload-targets">
-            {PLUGIN_TARGETS.filter((target) => offered.includes(target.value)).map((target) => (
-              <Checkbox
-                key={target.value}
-                checked={targets.includes(target.value)}
-                onCheckedChange={(on) => toggle(target.value, on)}
-                label={
-                  <span className="kw-plugin-upload-target">
-                    <span>{target.label}</span>
-                    <span className="kw-secondary">{TARGET_HELP[target.value]}</span>
-                  </span>
-                }
-              />
-            ))}
-          </div>
-        </Field>
+        {personal ? null : (
+          <Field label="适用于">
+            <div className="kw-plugin-upload-targets">
+              {PLUGIN_TARGETS.filter((target) => offered.includes(target.value)).map((target) => (
+                <Checkbox
+                  key={target.value}
+                  checked={targets.includes(target.value)}
+                  onCheckedChange={(on) => toggle(target.value, on)}
+                  label={
+                    <span className="kw-plugin-upload-target">
+                      <span>{target.label}</span>
+                      <span className="kw-secondary">{TARGET_HELP[target.value]}</span>
+                    </span>
+                  }
+                />
+              ))}
+            </div>
+          </Field>
+        )}
         {targets.includes('cloud') ? (
           <p className="kw-plugin-upload-warning">
             适用于云端对话的插件装进所有人共用的宿主，和宿主同样的权限，能影响空间里每个人的对话。只上传审核过、来源可信的插件。

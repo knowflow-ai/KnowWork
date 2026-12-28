@@ -22,7 +22,7 @@ function PendingSkillCount() {
   return <SidebarCount count={pending.data?.length ?? 0} label="个待审核" />;
 }
 
-/** 「插件」菜单上的待处理数：有成员提交上来的个人插件时提醒管理员去转成空间插件（同技能的待审数）。 */
+/** 「插件」菜单上的待处理数：有成员提交上来的个人插件时提醒管理员去审核（同技能的待审数）。 */
 function PendingPluginCount() {
   const admin = useIsWorkspaceAdmin();
   const pending = usePendingPlugins(admin.data === true);

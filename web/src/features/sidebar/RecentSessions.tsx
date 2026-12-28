@@ -1,6 +1,6 @@
 /**
  * 左栏的会话区：整块直接用官方 dsh-client-ui-workspace 的 WorkspaceBrowser（区头、搜索、视图选项、分组或平铺列表、
- * 水位线、拖拽排序、行与状态、悬浮卡片），和官方的改名对话框、「停止并归档」确认框、提示条、右键菜单；
+ * 水位线、拖拽排序、行与状态、悬浮卡片），和官方的改名、编辑工作区对话框、「停止并归档」确认框、提示条、右键菜单；
  * 我们只把业务服务的数据整理成它要的样子、把动作接到业务服务。
  * 桌面端的本机文件夹由扩展经插槽 app.sidebar.workspaces 给（官方的工作区分组）；网页端没有文件夹，云端对话都在官方的
  * 「未分组」那一组（我们叫「云端对话」），照官方水位线先露 5 条、「展开其余 N 个会话」。分组还是平铺按官方的视图设置。
@@ -10,7 +10,6 @@ import { useMatch, useNavigate } from 'react-router';
 // 只引类型：官方左栏外壳往插槽类型里扩出会话区拿到的外壳属性（wide、usePanelInfo、useSectionScroller……）
 import type { UseSectionScroller } from '@deepseek-ai/dsh-client-ui-sidebar/client';
 import type { WorkspaceView } from '@deepseek-ai/dsh-api-workspace-controller/client';
-import type { SessionId } from '@deepseek-ai/dsh-session/types';
 import type { WorkspaceBrowserProps } from '@deepseek-ai/dsh-client-ui-workspace/src/client/contract/slots.ts';
 import { WorkspaceBrowser } from '@deepseek-ai/dsh-client-ui-workspace/src/client/rows/WorkspaceBrowser.tsx';
 import { SessionRenameDialog } from '@deepseek-ai/dsh-client-ui-workspace/src/client/session-actions/RenameSession.tsx';
@@ -19,7 +18,7 @@ import { WorkspaceToast } from '@deepseek-ai/dsh-client-ui-workspace/src/client/
 import { searchConversations, type ConversationSummary } from '../../api/conversations';
 import { ContextMenuOverlay, useContextMenu, useContextMenuOpener } from '../../official/contextMenu';
 import { valueHook } from '../../official/store';
-import { slotItems } from '../../slots/registry';
+import { slotItems, type SidebarWorkspace } from '../../slots/registry';
 import { useSidebar } from '../../stores/sidebar';
 import { useSidebarOverlays } from './overlays';
 import { useMySchedules } from '../schedules/queries';
@@ -27,6 +26,8 @@ import { makeRenderSlot, renderFactorySlot } from './rowSlots';
 import { activeSchedulesByConversation } from './scheduleFacts';
 import { registerSessionMenu, registerWorkspaceMenu, renderMenuIcon, SIDEBAR_SHORTCUTS } from './sessionMenu';
 import { mergeConversations, organization, toSessionList, toStatusSnapshot } from './sessionModel';
+import { searchFrames } from './sessionSearch';
+import { WorkspaceEditor } from './WorkspaceEditor';
 import { sessionShortcutOf } from './shortcuts';
 import { useSessionActions } from './useSessionActions';
 import { useSidebarSessions } from './useSidebarSessions';
@@ -44,7 +45,11 @@ type ToastProps = Parameters<typeof WorkspaceToast>[0];
 const NO_WORKSPACES: readonly WorkspaceView[] = [];
 const noWorkspaces = () => NO_WORKSPACES;
 const SEARCH_LIMIT = 20;
+// 搜索一次就搜全（没有边建索引边搜），不用隔一会儿再搜
+const noSearchRetry = valueHook(undefined);
 const allowed = () => true;
+// 区头没有别的包登记的按钮
+const noHeaderActions = valueHook(0);
 // 组的排序桌面端还存不了（主进程的工作区接口没有排序），组不给拖
 const workspaceAllowed = (_workspaceId: string, action: string) =>
   action !== 'workspace/insertWorkspaceBefore';
@@ -57,6 +62,21 @@ function useCurrentId(): string | undefined {
 
 /** 官方「未分组」那一组的键（dsh-client-ui-workspace 的 UNGROUPED_KEY）：我们叫它「云端对话」 */
 const UNGROUPED = '';
+
+type Order = ReturnType<typeof organization>;
+const sameIds = (one: readonly unknown[], other: readonly unknown[]) =>
+  one.length === other.length && one.every((id, index) => id === other[index]);
+
+/** 置顶、归档的那两份编号，内容没变就保持原来的引用 */
+function useStableOrder(next: Order): Order {
+  const [kept, setKept] = useState(next);
+  const same =
+    sameIds(kept.pinnedSessionIds, next.pinnedSessionIds) &&
+    sameIds(kept.archivedSessionIds, next.archivedSessionIds);
+  if (same) return kept;
+  setKept(next);
+  return next;
+}
 
 /**
  * @param wide 展开（收起时是窄栏图标）
@@ -99,7 +119,8 @@ export function RecentSessions({
     [items, currentId, data.loading, cwdOf],
   );
   const statuses = useMemo(() => toStatusSnapshot(items), [items]);
-  const order = useMemo(() => organization(items), [items]);
+  // 官方搜索在已归档的那份列表变了时重新搜一遍（按引用比）：搜到的对话并进来以后内容没变就还是同一份，否则搜完又搜、停不下来
+  const order = useStableOrder(useMemo(() => organization(items), [items]));
   const grouped = useMemo(
     () => new Set(workspaces.flatMap((workspace) => workspace.sessionIds)),
     [workspaces],
@@ -140,17 +161,19 @@ export function RecentSessions({
     return () => window.removeEventListener('keydown', onKey);
   }, [actions, currentId, lookup]);
 
-  const searchSessions = useCallback<Props['searchSessions']>(async (query, signal) => {
-    const hits = await searchConversations(query);
-    if (signal.aborted) throw new DOMException('aborted', 'AbortError');
-    setSearchHits(hits);
-    return {
-      items: hits
-        .slice(0, SEARCH_LIMIT)
-        .map((hit) => ({ sessionId: hit.id as unknown as SessionId, snippet: hit.snippet })),
-      hasMore: hits.length > SEARCH_LIMIT,
-    };
-  }, []);
+  const searchSessions = useCallback<Props['searchSessions']>(
+    ({ query }, signal) =>
+      searchFrames(
+        async () => {
+          const hits = await searchConversations(query);
+          if (!signal.aborted) setSearchHits(hits);
+          return hits;
+        },
+        query,
+        signal,
+      ),
+    [],
+  );
 
   const useStore = workspaceView.useStore as unknown as Props['useStore'];
   const flat = workspaceView.useStore((state) => state.groupBy === 'flat');
@@ -220,7 +243,7 @@ export function RecentSessions({
     open: actions.open,
     requestSessionRename: actions.requestSessionRename,
     notifyArchivedNotOpenable: actions.notifyArchivedNotOpenable,
-    renameWorkspace: provider?.renameWorkspace ?? (async () => undefined),
+    useHeaderActionCount: noHeaderActions,
     deleteWorkspace: provider?.removeWorkspace ?? (async () => undefined),
     insertWorkspaceBefore: async () => undefined,
     // 官方选文件夹流程不用（addRequested 一直是 false）：区头「添加文件夹」直接交给扩展弹系统的选文件夹
@@ -230,6 +253,8 @@ export function RecentSessions({
     unarchiveSession: actions.unarchiveSession,
     searchSessions,
     searchResultLimit: SEARCH_LIMIT,
+    useSearchRetryMs: noSearchRetry,
+    useSearchRetryMaxMs: noSearchRetry,
     useDirectoryFlow: valueHook(provider?.addWorkspace !== undefined),
     useHostInfo: valueHook({ home: provider?.home }),
     useShortcuts: valueHook(SIDEBAR_SHORTCUTS),
@@ -290,6 +315,12 @@ export function RecentSessions({
           renameSession: actions.renameSession,
           t: sidebarT,
         } as unknown as RenameProps)}
+      />
+      <WorkspaceEditor
+        workspaces={workspaces as unknown as readonly SidebarWorkspace[]}
+        editing={overlays.editingWorkspace}
+        provider={provider}
+        onClose={overlays.settleWorkspaceEdit}
       />
       <SessionArchiveConfirmDialog
         {...({

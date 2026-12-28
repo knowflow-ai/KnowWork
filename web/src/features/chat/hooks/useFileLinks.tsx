@@ -2,7 +2,7 @@
  * 回答里的文件链接点开以后（照 DSH 官方）：在右侧工作区（features/workspace-pane，官方停靠面板）开一个文件标签，
  * 能编辑的是编辑器，别的是预览；同一个文件再点就聚焦已有的标签。文件在哪、怎么读、怎么转 PDF、怎么打开由对话的来源给
  * （sources.ts 的 ConversationFiles）。来源列得出工作目录时还有文件页（官方文件页，对话头上「文件」，网页 ⌘⌥P、桌面端 ⌘P）。
- * 插件界面、扩展登记的视图也在右侧工作区开标签。标签、分栏、浮窗、全屏、收起都由官方停靠面板管、按对话记在浏览器里；
+ * 扩展登记的视图、插件登记的标签也在右侧工作区。标签、分栏、浮窗、全屏、收起都由官方停靠面板管、按对话记在浏览器里；
  * 窄于 768px 时官方自动全屏。收起后对话头上有官方的展开按钮。
  */
 import { useCallback, useLayoutEffect, useMemo, useState, type ReactNode } from 'react';
@@ -19,7 +19,7 @@ import { editRequestText, useComposerInbox } from '../editRequest';
 import { slotItems } from '../../../slots/registry';
 import { ExpandPaneButton } from '../../workspace-pane/ExpandPaneButton';
 import { FilesButton } from '../../workspace-pane/FilesButton';
-import { openFileIn, openPluginIn, openViewIn } from '../../workspace-pane/pane';
+import { openFileIn, openViewIn } from '../../workspace-pane/pane';
 import { bindWorkspaceFiles, displayPathOf } from '../../workspace-pane/workspaceFiles';
 import {
   PaneContentProvider,
@@ -27,20 +27,7 @@ import {
   type PaneContent,
   type PanePresentation,
 } from '../../workspace-pane/WorkspacePane';
-import { isExtensionTarget, type ExtensionTarget, type PluginTarget } from './paneTargets';
-
-/** 右边这栏里的插件界面（features/plugin-ui 给）：标签的样子与内容 */
-export interface PaneViews {
-  readonly view: (target: PluginTarget) =>
-    | {
-        readonly name: string;
-        readonly icon: ReactNode;
-        readonly content: ReactNode;
-        /** 标签条右端（窄屏是抽屉标题栏）的操作，例如插件界面的「全屏」 */
-        readonly actions?: ReactNode;
-      }
-    | undefined;
-}
+import type { ExtensionTarget } from './paneTargets';
 
 /**
  * 这段对话里的文件：opener 交给回答正文与交付卡片（FileLinks），pane（右侧工作区）摆在对话右边，tools 放对话头上。
@@ -55,7 +42,8 @@ const folderOfPath = (path: string) => (path.includes('/') ? path.slice(0, path.
 export function useFileLinks(
   conversationId: string,
   files: ConversationFiles | undefined,
-  views?: PaneViews,
+  /** 没有文件时也摆右侧工作区：会话页一直有（插件的标签、存下来的布局不等文件来源） */
+  always = false,
 ): {
   readonly opener?: FileOpener;
   readonly preview: ReactNode;
@@ -64,8 +52,6 @@ export function useFileLinks(
   readonly paneWidth: number;
   /** 对话头上的按钮（文件页、收起后的展开按钮） */
   readonly tools: ReactNode;
-  /** 打开一个插件界面（在右侧工作区开标签）：回答下方的「打开」、输入框「+」里的插件用；没给 views 时没有 */
-  readonly openPlugin?: (target: PluginTarget) => void;
 } {
   const offer = useComposerInbox((state) => state.offer);
   const fileOf = useCallback(
@@ -166,13 +152,10 @@ export function useFileLinks(
         : {}),
     };
   }, [conversationId, files, open]);
-  // 插件界面、扩展的视图：在右侧工作区开标签（同文件）
+  // 扩展的视图：在右侧工作区开标签（同文件）
   const openView = useCallback(
-    (target: PluginTarget | ExtensionTarget) =>
-      isExtensionTarget(target)
-        ? openViewIn(conversationId, target.pane, target.id, target.title)
-        : openPluginIn(conversationId, target.plugin, target.ui, views?.view(target)?.name ?? ''),
-    [conversationId, views],
+    (target: ExtensionTarget) => openViewIn(conversationId, target.pane, target.id, target.title),
+    [conversationId],
   );
   const openerWithPanes = useMemo<FileOpener | undefined>(
     () => (opener ? { ...opener, openPane: openView } : undefined),
@@ -187,12 +170,6 @@ export function useFileLinks(
           <FileTab key={file.id} conversationId={conversationId} file={file} useTabInfo={useTabInfo} />
         ) : null;
       },
-      pluginBody: (plugin, ui) => {
-        const parts = views?.view({ plugin, ui });
-        return parts ? (
-          <ViewTabBody name={parts.name} content={parts.content} actions={parts.actions} />
-        ) : null;
-      },
       viewBody: (pane, id, title) => {
         const item = slotItems('chat.pane').find((candidate) => candidate.key === pane);
         if (item === undefined) return null;
@@ -205,12 +182,11 @@ export function useFileLinks(
           />
         );
       },
-      pluginTitle: (plugin, ui) => views?.view({ plugin, ui })?.name,
     }),
-    [fileOf, views, conversationId],
+    [fileOf, conversationId],
   );
   const [presentation, setPresentation] = useState<PanePresentation>({ track: 0, fullscreen: false });
-  const hasPane = files !== undefined || views !== undefined;
+  const hasPane = always || files !== undefined;
   const pane = hasPane ? (
     <PaneContentProvider value={content}>
       <WorkspacePane conversationId={conversationId} hasFiles={browsable} onPresentation={setPresentation} />
@@ -228,6 +204,5 @@ export function useFileLinks(
     pane,
     paneWidth: presentation.track,
     tools,
-    ...(views ? { openPlugin: openView } : {}),
   };
 }
