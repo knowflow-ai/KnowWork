@@ -7,6 +7,7 @@
 import json
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from typing import Any, Literal
@@ -14,7 +15,7 @@ from typing import Any, Literal
 from jsonschema import Draft202012Validator
 
 from ..db.base import enter_workspace
-from ..kernel.tokens import TokenError
+from ..kernel.tokens import HostBinding, TokenError
 from .presentation import normalize
 from .receipts import ActionCall, ActionResult, ReceiptStore, digest
 from .registry import ToolContext, ToolFailure, ToolOutput, ToolRegistry, ToolSpec
@@ -67,6 +68,24 @@ MAX_NOTES = 1000
 # 派发前的最后一道：(带上实际发起调用的子会话的上下文, 工具名) → 不让调时给模型看的原因，能调返回 None。
 # 例如扩展按子会话定的范围（conversations/agent_scopes.py）；工具在不在本会话范围仍由令牌和注册表判，这一道只会更窄
 ToolGate = Callable[[ToolContext, str], Awaitable[str | None]]
+
+
+HostDeadline = Callable[[HostBinding], Awaitable[float]]
+
+
+async def check_callback(claims: ToolTokenClaims, deadline: HostDeadline | None) -> float:
+    """内部租约回调必须带签名绑定。桌面端和普通单机入口也不能接收租约令牌。"""
+    if deadline is None and claims.host is None:
+        return float("inf")
+    if deadline is not None and claims.host is not None:
+        try:
+            until = await deadline(claims.host)
+        except Exception as error:
+            log.warning("暂时无法核对宿主分区租约 (%s)", type(error).__name__)
+            raise ToolAccessError(503, "host_unavailable", "暂时无法核对宿主权限") from error
+        if time.monotonic() < until:
+            return until
+    raise ToolAccessError(403, "host_lease_lost", "宿主分区租约已失效")
 
 
 class ToolService:
@@ -135,7 +154,8 @@ class ToolService:
             return None
         return text[:MAX_NOTES] if text else None
 
-    async def execute(self, claims: ToolTokenClaims, request: ExecuteRequest) -> ActionResult:
+    async def execute(self, claims: ToolTokenClaims, request: ExecuteRequest, *,
+                      deadline: HostDeadline | None = None) -> ActionResult:
         ctx = _context(claims)
         try:
             spec = await self._available_spec(claims, ctx, request.tool_name)
@@ -148,7 +168,9 @@ class ToolService:
                 await self._report(ctx, request, spec.risk, "denied", code="outside_agent_scope")
                 raise ToolAccessError(403, "outside_agent_scope", reason)
         try:
-            result = await self._execute(ctx, spec, request)
+            # 授权与参数准备可能耗时。领取回执前再判一次，不把行锁带到外部工具。
+            until = await check_callback(claims, deadline)
+            result = await self._execute(ctx, spec, request, until)
         except ToolAccessError as error:
             await self._report(ctx, request, spec.risk, "failed", code=error.code)
             raise
@@ -159,7 +181,7 @@ class ToolService:
             await self._report(ctx, request, spec.risk, result.status, action_id=result.action_id)
         return result
 
-    async def _execute(self, ctx: ToolContext, spec: ToolSpec, request: ExecuteRequest) -> ActionResult:
+    async def _execute(self, ctx: ToolContext, spec: ToolSpec, request: ExecuteRequest, until: float) -> ActionResult:
         _validate_call(spec, request)
         call = ActionCall(workspace_id=ctx.workspace_id, session_id=ctx.session_id,
                           agent_session_id=request.agent_session_id,
@@ -172,6 +194,11 @@ class ToolService:
             raise ToolAccessError(409, "idempotency_conflict", "这个调用 ID 已用于另一个操作")
         if claim.kind == "in_progress":
             raise ToolAccessError(409, "action_in_progress", "同一调用正在执行，请稍后再试")
+        if time.monotonic() >= until:
+            # 等待回执锁期间已过期，没有派发工具，必须把占位回执结算为明确失败。
+            reason = "宿主分区租约已失效，未执行工具"
+            await self._receipts.settle(call, claim.action_id, "failed", reason, None)
+            raise ToolAccessError(403, "host_lease_lost", reason)
         call_id = request.call_key.removeprefix(f"{request.agent_session_id}:")
         status, content, presentation = await self._run(
             replace(ctx, agent_session_id=request.agent_session_id, call_id=call_id, answer_mode=request.answer_mode),

@@ -68,3 +68,32 @@ def test_new_connections_get_it_and_unix_sockets_are_left_alone(tcp_pair):
 def test_both_kinds_of_engine_hook_new_connections():
     for engine in (make_engine("postgresql+asyncpg://u@localhost/db"), make_held_engine("postgresql+asyncpg://u@localhost/db")):
         assert event.contains(engine.sync_engine, "connect", _on_connect)
+
+
+@pytest.mark.anyio
+async def test_shared_pool_checks_each_checkout_replaces_dead_connection_and_keeps_rls_local(database_url):
+    from sqlalchemy import text
+
+    from knowwork_server.db.base import in_workspace, make_workspace_sessionmaker
+
+    pool = make_engine(database_url, pool_size=1, max_overflow=0, simple_ping=True)
+    admin = make_held_engine(database_url)
+    sessions = make_workspace_sessionmaker(pool)
+    statement = text("SELECT pg_backend_pid(), current_setting('app.workspace_id', true)")
+    try:
+        with in_workspace("first"):
+            async with sessions() as db:
+                pid, space = (await db.execute(statement)).one()
+                assert space == "first"
+        async with sessions() as db:
+            same, space = (await db.execute(statement)).one()
+            assert same == pid and not space
+        async with admin.connect() as db:
+            assert await db.scalar(text("SELECT pg_terminate_backend(:pid, 3000)"), {"pid": pid})
+        with in_workspace("next"):
+            async with sessions() as db:
+                new_pid, space = (await db.execute(statement)).one()
+                assert new_pid != pid and space == "next"
+    finally:
+        await pool.dispose()
+        await admin.dispose()

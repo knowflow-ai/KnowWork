@@ -158,7 +158,7 @@ async def test_pages_are_only_for_people_the_plugin_is_on_for(env):
     digest = await trialed(True)
     [page] = (await http.get(base, headers=alice)).json()["plugins"]
     assert page == {"id": plugin_id, "name": NAME, "title": NAME, "digest": digest, "service": "desk", "external": ["antd"],
-                    "on_device": False}
+                    "on_device": False, "default_hidden": True}
     code = await http.get(f"{base}/{digest}/client.js", headers=alice)
     assert code.text == CLIENT and "javascript" in code.headers["content-type"] and "immutable" in code.headers["cache-control"]
 
@@ -169,6 +169,25 @@ async def test_pages_are_only_for_people_the_plugin_is_on_for(env):
 
     listed = (await http.get(f"/api/workspaces/{ws}/plugins/uploads", headers={"x-user": "boss"})).json()["plugins"][0]
     assert listed["page"]["client"]["places"] == ["page"], "上架的人看得到它占哪些位置"
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_upgrade_keeps_existing_menu_default(env, sessionmaker, legacy):
+    base, ws, http, _, plugin_id, _ = env
+    if legacy:
+        with in_workspace(ws):
+            async with sessionmaker.begin() as session:
+                row = await session.get(PluginInstallation, plugin_id)
+                row.page = {key: value for key, value in row.page.items() if key != "default_hidden"}
+
+    upgrade = await http.post(f"/api/workspaces/{ws}/plugins/uploads",
+                              headers={"x-user": "boss", "content-type": "application/gzip"},
+                              content=tgz(version="1.1.0"), params={"targets": "cloud,device"})
+    assert upgrade.status_code == 201
+    for params, user in [({"device": "true"}, "alice"), ({"shelf": "true"}, "boss")]:
+        [page] = (await http.get(base, params=params, headers={"x-user": user})).json()["plugins"]
+        assert page["id"] == plugin_id
+        assert page["default_hidden"] is not legacy
 
 
 async def test_the_desktop_app_also_gets_what_only_runs_on_this_computer(env):
@@ -201,6 +220,10 @@ async def test_admins_arrange_menus_of_every_plugin_on_the_shelf(env, sessionmak
     assert (await http.post(f"{base}/{plugin_id}/call", json={"method": "add"}, headers=boss)).status_code == 404
     assert kernel.calls == []
 
+    with in_workspace(ws):
+        async with sessionmaker.begin() as session:
+            (await session.get(PluginInstallation, plugin_id)).targets = ["device"]
+    assert (await shelf()).json()["plugins"][0]["on_device"], "试装成功但只选择了本机，也不能标成能在网页端用"
     assert (await shelf("bob")).json() == {"plugins": []}
     assert (await http.get(f"{base}/{digest}/client.js", headers={"x-user": "bob"})).status_code == 404
     with in_workspace(ws):

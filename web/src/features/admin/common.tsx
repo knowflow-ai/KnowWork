@@ -51,9 +51,11 @@ export function RowActions({
   actions,
   menu = false,
   label = '更多操作',
+  menuText,
 }: {
   readonly actions: readonly RowAction[];
   readonly menu?: boolean;
+  readonly menuText?: string;
   readonly label?: string;
 }) {
   const shown = menu ? [] : actions.length > VISIBLE ? actions.slice(0, VISIBLE - 1) : actions;
@@ -74,7 +76,11 @@ export function RowActions({
       {rest.length > 0 ? (
         <Menu>
           <Menu.Trigger>
-            {menu ? (
+            {menuText ? (
+              <Button color="secondary" variant="outline" size="sm" aria-label={label}>
+                {menuText}
+              </Button>
+            ) : menu ? (
               <Button color="secondary" variant="ghost" size="sm" uniform aria-label={label}>
                 <DotsHorizontal />
               </Button>

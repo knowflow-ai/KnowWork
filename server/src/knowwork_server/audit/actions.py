@@ -85,6 +85,7 @@ ROUTE_ACTIONS: dict[tuple[str, str], ActionSpec] = {
     ("PUT", W + "/assistant/settings"): ActionSpec("assistant.settings_update", "assistant_settings"),
     ("PATCH", W + "/assistant/bots/{bot_id}"): ActionSpec("assistant.admin_update", "assistant", "bot_id"),
     ("DELETE", W + "/assistant/bots/{bot_id}"): ActionSpec("assistant.admin_remove", "assistant", "bot_id"),
+    ("POST", W + "/plugins/uploads/{plugin_id}/trial"): ActionSpec("plugin.trial", "plugin", "plugin_id"),
     ("POST", W + "/plugins/uploads/{plugin_id}/adopt"): ActionSpec("plugin.adopt", "plugin", "plugin_id"),
     ("POST", W + "/me/plugins/uploads/{plugin_id}/submit"): ActionSpec("plugin.submit", "plugin", "plugin_id"),
     ("POST", W + "/me/plugins/uploads"): ActionSpec("plugin.upload_personal", "plugin"),

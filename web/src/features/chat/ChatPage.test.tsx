@@ -28,6 +28,7 @@ const { default: ChatPage } = await import('./ChatPage');
 
 type Call = { url: string; method?: string; body?: string | FormData };
 let calls: Call[] = [];
+let createdPreset = '';
 /** 输入框暂存附件的地址（还没有会话也能传） */
 const STAGE = '/api/workspaces/default/attachments';
 /** 附件上传的应答；测试里按需改成有失败的。 */
@@ -38,12 +39,13 @@ let listReply: unknown = { items: [] };
 beforeEach(() => {
   streams.length = 0;
   calls = [];
+  createdPreset = '';
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: string, init?: RequestInit) => {
       calls.push({ url, method: init?.method, body: init?.body as string | FormData | undefined });
       if (url === '/api/workspaces/default/conversations' && init?.method === 'POST')
-        return jsonResponse({ id: 'c-new', title: 't' }, 201);
+        return jsonResponse({ id: 'c-new', title: 't', preset: createdPreset }, 201);
       if (url === STAGE && init?.method === 'POST') return jsonResponse(uploadReply);
       if (url.startsWith(`${STAGE}?`)) return jsonResponse(listReply);
       if (url.startsWith(`${STAGE}/`) && init?.method === 'DELETE')
@@ -1006,6 +1008,21 @@ describe('会话预设（例如造插件的创造模式）', () => {
     await userEvent.click(within(screen.getByRole('group', { name: '回答方式' })).getByRole('button'));
     expect(await screen.findByRole('option', { name: /测试模式/ })).toBeInTheDocument();
     expect(screen.queryByRole('option', { name: /用不了的模式/ })).not.toBeInTheDocument();
+  });
+
+  it('服务端给普通智能体启用程序化工具调用，进入对话后锁定智能体模式', async () => {
+    createdPreset = 'kw-ptc';
+    renderWithApp(<ChatPage />, {
+      route: '/chat',
+      path: '/chat',
+      extraRoutes: { '/chat/:conversationId': <ChatPage /> },
+    });
+    await userEvent.type(screen.getByRole('textbox'), '核对文件');
+    fireEvent.keyDown(screen.getByRole('textbox'), { key: 'Enter' });
+    await waitFor(() => expect(streams).toHaveLength(1));
+    const group = screen.getByRole('group', { name: '回答方式' });
+    expect(group).toHaveTextContent('智能体');
+    expect(group.querySelector('[aria-disabled="true"]')).not.toBeNull();
   });
 
   it('没选预设的新对话照旧，建对话不带 preset', async () => {

@@ -1,12 +1,10 @@
 """生产入口：`python -m knowwork_server`。
 
-在同一个进程里起两个 uvicorn：公开端口（浏览器与 SDK）与内部端口（只给宿主回调）；扩展提供在线编辑器、又配了
+可选的宿主续租端口使用独立线程和连接池。主循环里起两个 uvicorn：公开端口（浏览器与 SDK）与内部端口（只给宿主回调）；扩展提供在线编辑器、又配了
 编辑器端口时再起第三个（编辑器单独的来源，config.editor_port），
 共享一个运行时容器；运行时在对外服务之前启动、在各个服务都退出之后停止（即进程级 lifespan）。
 授权运行中到期又没续上时，像收到停止信号一样停下，以 EXIT_LICENSE_ENDED 退出，重启后扩展不再启用（extensions/expiry.py）。
 
-当前限制：事件泵、实时广播与待写缓冲都在进程内，所以只能单进程部署，不能开多个 worker
-或多副本；水平扩展需要先把泵的归属与广播移到进程外（第二阶段）。
 """
 
 import asyncio
@@ -49,6 +47,8 @@ async def serve(settings: Settings, stop: asyncio.Event) -> bool:
         # 先起内部端口：宿主在第一轮调用模型时就要回调它；运行时就绪后才开放公开端口与编辑器端口
         tasks.append(asyncio.create_task(internal.serve()))
         await runtime.start()
+        if runtime.backend is not None:
+            runtime.backend.start_listener(runtime, _server, servers, tasks)
         tasks.append(asyncio.create_task(public.serve()))
         if editor is not None:
             tasks.append(asyncio.create_task(editor.serve()))
@@ -56,6 +56,9 @@ async def serve(settings: Settings, stop: asyncio.Event) -> bool:
         stopper = asyncio.create_task(stop.wait())
         await asyncio.wait({*tasks, stopper}, return_when=asyncio.FIRST_COMPLETED)
         stopper.cancel()
+        for task in tasks:
+            if task.done():
+                task.result()
     finally:
         for server in servers:
             server.should_exit = True

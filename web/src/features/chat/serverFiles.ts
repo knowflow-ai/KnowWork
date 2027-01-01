@@ -17,6 +17,7 @@ export const SERVER_FOLDER = '/workspace';
 export const SERVER_FILES: ConversationFiles = {
   read: (conversationId, path) => requestBytes(conversationFileUrl(conversationId, path)),
   pdf: (conversationId, path) => requestBytes(conversationFileUrl(conversationId, path, 'preview')),
+  pdfRangeUrl: (conversationId, path) => conversationFileUrl(conversationId, path, 'preview'),
   save: async (conversationId, path) => {
     const file = await requestFile(conversationFileUrl(conversationId, path));
     saveFile(file.blob, file.filename ?? fileNameOf(path));

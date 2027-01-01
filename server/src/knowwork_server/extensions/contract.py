@@ -246,6 +246,7 @@ class Extension(Protocol):
     rls_tables: tuple[str, ...]       # 要开行级安全的表（迁移里开，测试核对）
     migrations: Path | None           # Alembic 迁移目录，单独一条分支；装了包就升级，不看授权
     # 可选：requires: tuple[str, ...]  依赖的别的扩展名（例如问数要知识库）；依赖的没启用，它也不启用
+    # 可选：runtime_backend，装配宿主、事件流和内部回调的工厂；一个进程至多选择一个。
     # 可选：sandbox_backends: Mapping[str, SandboxBackendProvider]  提供的沙箱后端（名字 → 提供者，sandbox/providers.py）。
     # 部署时 KNOWWORK_SANDBOX_BACKEND=<名字> 选用；业务服务、worker 在装配沙箱之前就读它，所以不经 setup_api
 

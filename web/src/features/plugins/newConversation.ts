@@ -4,10 +4,10 @@
  */
 import { warmConversation } from '../../api/conversations';
 
-export async function startPluginConversation(
-  create: () => Promise<{ readonly id: string }>,
-): Promise<string> {
-  const { id } = await create();
-  await warmConversation(id).catch(() => undefined);
-  return id;
+export async function startPluginConversation<T extends { readonly id: string }>(
+  create: () => Promise<T>,
+): Promise<T> {
+  const created = await create();
+  await warmConversation(created.id).catch(() => undefined);
+  return created;
 }

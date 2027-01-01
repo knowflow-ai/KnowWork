@@ -20,6 +20,8 @@ export interface Box {
 
 export interface PdfLocate {
   readonly type: 'pdf';
+  /** 幻灯片有确定的页序，文字不匹配时不能跳到别页。 */
+  readonly slide?: true;
   /** 页码（从 1 起）：没有框时先在这一页找 */
   readonly page?: number;
   readonly boxes: readonly Box[];
@@ -83,7 +85,13 @@ export function locateOf(value: unknown): PreviewLocate | undefined {
       const boxes = Array.isArray(value.boxes)
         ? value.boxes.map(boxOf).filter((box): box is Box => box !== undefined)
         : [];
-      return { type: 'pdf', page: num(value.page), boxes, quotes };
+      return {
+        type: 'pdf',
+        page: num(value.page),
+        boxes,
+        quotes,
+        ...(value.type === 'slide' && { slide: true as const }),
+      };
     }
     case 'sheet': {
       const sheet = str(value.sheet);

@@ -147,9 +147,17 @@ export async function request<T>(path: string, options: RequestOptions = {}): Pr
 
 /** 取二进制内容（预览用）：鉴权与错误翻译同 request。 */
 export async function requestBytes(path: string, signal?: AbortSignal): Promise<ArrayBuffer> {
+  return (await requestByteResponse(path, signal)).arrayBuffer();
+}
+
+export async function requestByteResponse(
+  path: string,
+  signal?: AbortSignal,
+  headers?: Record<string, string>,
+): Promise<Response> {
   let response: Response;
   try {
-    const auth = credentialsFor();
+    const auth = credentialsFor(headers);
     response = await fetch(path, { headers: auth.headers, credentials: auth.credentials, signal });
   } catch (error) {
     if (error instanceof DOMException && error.name === 'AbortError') throw error;
@@ -159,7 +167,7 @@ export async function requestBytes(path: string, signal?: AbortSignal): Promise<
     if (response.status === 401) useSessionStore.getState().expire();
     throw new ApiError(response.status, messageForStatus(response.status, await readJson(response)));
   }
-  return response.arrayBuffer();
+  return response;
 }
 
 /** 下载下来的一个文件：内容、服务端给的文件名（Content-Disposition 里的 filename*，没有就 null）与响应头。 */

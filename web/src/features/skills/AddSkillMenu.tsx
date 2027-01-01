@@ -1,4 +1,4 @@
-/** 技能页右上角的「添加」（同插件页）：扩展给的（创建技能……，插槽 skills.add）在前，上传技能包在后，上传的只有自己能用 */
+/** 技能页右上角的「添加技能」（同插件页）：扩展给的（创建技能……，插槽 skills.add）在前，上传技能包在后，上传的只有自己能用 */
 import { Fragment, useRef } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { ChevronDown, Plus } from '@openai/apps-sdk-ui/components/Icon';
@@ -21,7 +21,7 @@ export function AddSkillMenu({ onAdded }: { readonly onAdded: () => void }) {
         <Menu.Trigger>
           <Button color="primary" loading={install.pending}>
             <Plus />
-            添加
+            添加技能
             <ChevronDown />
           </Button>
         </Menu.Trigger>

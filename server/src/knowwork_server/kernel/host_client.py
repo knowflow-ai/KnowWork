@@ -263,7 +263,8 @@ class HostKernel:
         return int(response.json()["events"])
 
     async def send(self, session_id: str, turn: TurnInput) -> str:
-        response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/messages", json=turn_body(turn))
+        response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/messages", json=turn_body(turn),
+                                           extensions={"starts_work": True})
         _raise_for(response)
         return str(response.json()["messageId"])
 
@@ -348,10 +349,12 @@ class HostKernel:
 
     async def update_queue(self, session_id: str, item_id: str, action: QueueAction, text: str | None = None) -> None:
         path = f"/v1/sessions/{_segment(session_id)}/queue/{_segment(item_id)}"
-        _raise_for(await self._client.post(path, json={"kind": action, **({"text": text} if text is not None else {})}))
+        payload = {"kind": action, **({"text": text} if text is not None else {})}
+        _raise_for(await self._client.post(path, json=payload, extensions={"starts_work": action != "remove"}))
 
     async def resume_queue(self, session_id: str) -> None:
-        _raise_for(await self._client.post(f"/v1/sessions/{_segment(session_id)}/queue", json={}))
+        _raise_for(await self._client.post(f"/v1/sessions/{_segment(session_id)}/queue", json={},
+                                           extensions={"starts_work": True}))
 
     async def list_work(self, session_id: str) -> tuple[str, ...]:
         response = await self._client.get(f"/v1/sessions/{_segment(session_id)}/work")
@@ -418,14 +421,15 @@ class HostKernel:
         return tuple(_schedule_task(item) for item in response.json().get("items") or [] if isinstance(item, dict))
 
     async def schedule_run(self, owner: ImOwner, task_id: str) -> ScheduleTask:
-        response = await self._client.post(f"/v1/schedules/{_segment(task_id)}/run", json={"owner": _owner_body(owner)})
+        response = await self._client.post(f"/v1/schedules/{_segment(task_id)}/run", json={"owner": _owner_body(owner)},
+                                           extensions={"starts_work": True})
         _raise_for(response)
         return _schedule_task(response.json())
 
     async def schedule_set_active(self, owner: ImOwner, task_id: str, active: bool) -> ScheduleTask:
         action = "resume" if active else "pause"
         response = await self._client.post(f"/v1/schedules/{_segment(task_id)}/{action}",
-                                           json={"owner": _owner_body(owner)})
+                                           json={"owner": _owner_body(owner)}, extensions={"starts_work": active})
         _raise_for(response)
         return _schedule_task(response.json())
 
@@ -435,13 +439,13 @@ class HostKernel:
     # ---- 个人助理（官方 IM）的机器人：宿主 multi-user/im-admin.mjs ----
 
     async def im_start_provision(self, owner: ImOwner, label: str) -> ImProvision:
-        response = await self._client.post("/v1/im/provisions", json={
+        response = await self._client.post("/v1/im/provisions", extensions={"starts_work": True}, json={
             "owner": {"workspaceId": owner.workspace_id, "userId": owner.user_id}, "label": label})
         _raise_for(response)
         return _provision(response.json())
 
     async def im_create_bot(self, owner: ImOwner, label: str, app_id: str, secret: str) -> tuple[ImBot, ImBinding]:
-        response = await self._client.post("/v1/im/bots", json={
+        response = await self._client.post("/v1/im/bots", extensions={"starts_work": True}, json={
             "owner": {"workspaceId": owner.workspace_id, "userId": owner.user_id}, "label": label, "appId": app_id,
             "secret": secret})
         _raise_for(response)
@@ -449,7 +453,7 @@ class HostKernel:
         return _im_bot(body["bot"]), _binding(body["binding"])
 
     async def im_issue_binding(self, bot_id: str) -> ImBinding:
-        response = await self._client.post(f"/v1/im/bots/{_segment(bot_id)}/binding")
+        response = await self._client.post(f"/v1/im/bots/{_segment(bot_id)}/binding", extensions={"starts_work": True})
         _raise_for(response)
         return _binding(response.json())
 
@@ -483,7 +487,8 @@ class HostKernel:
             for item in body.get("issues") or () if isinstance(item, dict)))
 
     async def im_set_enabled(self, bot_id: str, enabled: bool) -> ImBot:
-        response = await self._client.patch(f"/v1/im/bots/{_segment(bot_id)}", json={"enabled": enabled})
+        response = await self._client.patch(f"/v1/im/bots/{_segment(bot_id)}", json={"enabled": enabled},
+                                            extensions={"starts_work": enabled})
         _raise_for(response)
         return _im_bot(response.json())
 
@@ -497,12 +502,12 @@ class HostKernel:
 
     async def run_command(self, session_id: str, line: str) -> CommandOutcome:
         response = await self._client.post(f"/v1/sessions/{_segment(session_id)}/commands", json={"line": line},
-                                           timeout=COMMAND_TIMEOUT)
+                                           timeout=COMMAND_TIMEOUT, extensions={"starts_work": True})
         _raise_for(response)
         return parse_command_outcome(response.json())
 
     async def call_plugin_page(self, call: PluginPageCall) -> PluginPageResult:
-        response = await self._client.post("/v1/plugin-remote", timeout=PLUGIN_TOOL_TIMEOUT, json={
+        response = await self._client.post("/v1/plugin-remote", extensions={"starts_work": True}, timeout=PLUGIN_TOOL_TIMEOUT, json={
             "plugin": {"name": call.plugin.name, "digest": call.plugin.digest}, "method": call.method,
             "args": list(call.args), "owner": _owner_body(call.owner), "token": call.token})
         _raise_for(response)

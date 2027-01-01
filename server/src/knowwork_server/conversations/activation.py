@@ -14,6 +14,7 @@ KnowWork 的每一轮都要业务服务认可：这个人此刻还是空间成�
 
 import logging
 from collections.abc import Callable
+from typing import Protocol
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
@@ -40,6 +41,10 @@ MemberCheck = Callable[[str, str], bool]  # (用户, 空间) → 是不是空间
 Activated = Callable[[str, str, str], None]  # (空间, 对话, 哪类插件)：激活成功以后
 
 
+class Placements(Protocol):
+    async def lookup(self, workspace_id: str, user_id: str) -> str | None: ...
+
+
 class Owner(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
@@ -56,18 +61,21 @@ class ActivationBody(BaseModel):
 
 
 def build_activation_router(service: ConversationService, host_token: str, *, member: MemberCheck,
+                            peers: dict[str, str] | None = None, placements: Placements | None = None,
                             on_activated: Activated | None = None) -> APIRouter:
     router = APIRouter(prefix="/internal/host/v1")
-    require_host = host_token_check(host_token)
+    require_host = host_token_check(host_token, peers)
 
-    @router.post("/activations", dependencies=[Depends(require_host)])
-    async def activate(body: ActivationBody) -> dict[str, bool]:
+    @router.post("/activations")
+    async def activate(body: ActivationBody, partition: str = Depends(require_host)) -> dict[str, bool]:
         """激活对话，让宿主插件在里面发起一轮"""
         if body.kind not in KINDS:
             raise HTTPException(status_code=422, detail=f"不接受这类插件自己发起：{body.kind}")
         workspace_id, user_id = body.owner.workspace_id, body.owner.user_id
         if not member(user_id, workspace_id):
             raise HTTPException(status_code=403, detail="这个人不是这个空间的成员")
+        if placements is not None and await placements.lookup(workspace_id, user_id) != partition:
+            raise HTTPException(status_code=403, detail="不能从该宿主激活此用户的会话")
         with in_workspace(workspace_id):
             try:
                 conversation = await service.get(conversation_id=body.session_id, workspace_id=workspace_id,

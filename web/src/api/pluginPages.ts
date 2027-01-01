@@ -15,6 +15,7 @@ export interface PluginPage {
   readonly external: readonly string[];
   /** 后端在这台电脑上：页面经桌面端调它（插槽 plugins.add 的 call），不经业务服务 */
   readonly onDevice: boolean;
+  readonly defaultHidden?: boolean;
 }
 
 function parsePage(value: unknown): PluginPage | undefined {
@@ -31,6 +32,7 @@ function parsePage(value: unknown): PluginPage | undefined {
     service: text(value.service) ?? '',
     external: strings(value.external),
     onDevice: bool(value.on_device),
+    defaultHidden: bool(value.default_hidden),
   };
 }
 

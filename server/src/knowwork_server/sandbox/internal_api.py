@@ -15,16 +15,18 @@
 配了出网代理时代填的是占位符，其余的是真值；命令输出不经过这里，不打码（12-16 定）。
 """
 
+import asyncio
 import contextlib
 import logging
 import re
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, Protocol
 
 from fastapi import APIRouter, Header, Request, WebSocket, WebSocketDisconnect
 from fastapi.responses import JSONResponse
 
-from ..tools.service import ToolAccessError
+from ..tools.service import HostDeadline, ToolAccessError, check_callback
 from ..tools.tokens import ToolTokenClaims
 from .contract import SandboxError
 from .environment_pipe import EnvironmentPipes, EnvironmentUnavailable, InvalidDigest
@@ -59,8 +61,49 @@ def _error(status: int, code: str, message: str) -> JSONResponse:
 
 
 class _WebSocketPeer:
-    def __init__(self, websocket: WebSocket) -> None:
+    def __init__(self, websocket: WebSocket, until: float) -> None:
         self._ws = websocket
+        self._until = until
+
+    @contextlib.asynccontextmanager
+    async def watch(self, claims: ToolTokenClaims, deadline: HostDeadline | None):
+        """同时约束管道准备和双向转发。空闲时也会过期，续期查询不能延长旧截止时间。"""
+        if deadline is None:
+            yield
+            return
+        loop = asyncio.get_running_loop()
+        limit = asyncio.timeout(max(0, self._until - time.monotonic()))
+
+        async def refresh():
+            while True:
+                await asyncio.sleep(min(2, max(0.25, (self._until - time.monotonic()) / 2)))
+                try:
+                    until = await check_callback(claims, deadline)
+                except ToolAccessError:
+                    until = 0
+                if limit.expired() or time.monotonic() >= self._until:
+                    return
+                self._until = until
+                limit.reschedule(loop.time() + max(0, until - time.monotonic()))
+                if not until:
+                    return
+
+        try:
+            async with limit:
+                task = asyncio.create_task(refresh())
+                try:
+                    yield
+                finally:
+                    task.cancel()
+                    await asyncio.gather(task, return_exceptions=True)
+        except TimeoutError:
+            if not limit.expired():
+                raise
+            self._until = 0
+
+    @property
+    def expired(self) -> bool:
+        return time.monotonic() >= self._until
 
     async def receive(self) -> bytes | None:
         while True:
@@ -68,12 +111,15 @@ class _WebSocketPeer:
                 message = await self._ws.receive()
             except (WebSocketDisconnect, RuntimeError):
                 return None
-            if message["type"] == "websocket.disconnect":
+            # API 进程被暂停时定时器也会推迟，恢复后的第一帧不能越过旧截止时间。
+            if self.expired or message["type"] == "websocket.disconnect":
                 return None
             if message.get("bytes"):
                 return message["bytes"]
 
     async def send(self, data: bytes) -> None:
+        if self.expired:
+            raise ConnectionError("宿主分区租约已失效")
         try:
             await self._ws.send_bytes(data)
         except (WebSocketDisconnect, RuntimeError) as error:
@@ -85,7 +131,8 @@ WS_UNAUTHORIZED, WS_FORBIDDEN, WS_UNAVAILABLE, WS_INVALID = 4401, 4403, 4409, 44
 
 
 def build_internal_router(tokens: TokenVerifier, is_member: MemberCheck, *, skill_env: SkillEnv | None = None,
-                          ssh: SshPipes | None = None, environment: EnvironmentPipes | None = None) -> APIRouter:
+                          ssh: SshPipes | None = None, environment: EnvironmentPipes | None = None,
+                          deadline: HostDeadline | None = None) -> APIRouter:
     router = APIRouter()
 
     def claims_of(authorization: str | None) -> ToolTokenClaims:
@@ -102,6 +149,7 @@ def build_internal_router(tokens: TokenVerifier, is_member: MemberCheck, *, skil
         登录账号与本会话容器的主机公钥（打开流式执行才有）。"""
         try:
             claims = claims_of(authorization)
+            await check_callback(claims, deadline)
             if ssh is None:
                 raise SshUnavailable("这个部署没有打开流式执行")
             identity = await ssh.identity(claims.workspace_id, claims.session_id)
@@ -115,12 +163,14 @@ def build_internal_router(tokens: TokenVerifier, is_member: MemberCheck, *, skil
 
     async def ssh_pipe(websocket: WebSocket) -> None:
         public_key = websocket.headers.get("x-knowwork-ssh-key", "")
-        claims = await _accept(websocket, available=ssh is not None)
-        if claims is None or ssh is None:
+        accepted = await _accept(websocket, available=ssh is not None)
+        if accepted is None or ssh is None:
             return
+        claims, peer = accepted
         try:
-            await ssh.relay(claims.workspace_id, claims.session_id, public_key, _WebSocketPeer(websocket),
-                            still_allowed=lambda: is_member(claims.user_id, claims.workspace_id))
+            async with peer.watch(claims, deadline):
+                await ssh.relay(claims.workspace_id, claims.session_id, public_key, peer,
+                                still_allowed=lambda: is_member(claims.user_id, claims.workspace_id))
         except SshUnavailable:
             code = WS_UNAVAILABLE
         except InvalidKey:
@@ -129,7 +179,7 @@ def build_internal_router(tokens: TokenVerifier, is_member: MemberCheck, *, skil
             log.warning("流式执行管道没有建起来：%s", error)
             code = 1011
         else:
-            code = 1000
+            code = WS_FORBIDDEN if peer.expired else 1000
         with contextlib.suppress(Exception):
             await websocket.close(code=code)
 
@@ -138,14 +188,16 @@ def build_internal_router(tokens: TokenVerifier, is_member: MemberCheck, *, skil
     async def environment_pipe(websocket: WebSocket) -> None:
         digest = websocket.headers.get("x-knowwork-environment-digest") or None
         skills = loaded_skills(websocket.headers.get("x-knowwork-skills"))
-        claims = await _accept(websocket, available=environment is not None)
-        if claims is None or environment is None:
+        accepted = await _accept(websocket, available=environment is not None)
+        if accepted is None or environment is None:
             return
+        claims, peer = accepted
         try:
-            env = await skill_env(claims.workspace_id, claims.user_id, claims.session_id, skills) \
-                if skill_env is not None else {}
-            await environment.relay(claims.workspace_id, claims.session_id, env, _WebSocketPeer(websocket),
-                                    still_allowed=lambda: is_member(claims.user_id, claims.workspace_id), digest=digest)
+            async with peer.watch(claims, deadline):
+                env = await skill_env(claims.workspace_id, claims.user_id, claims.session_id, skills) \
+                    if skill_env is not None else {}
+                await environment.relay(claims.workspace_id, claims.session_id, env, peer,
+                                        still_allowed=lambda: is_member(claims.user_id, claims.workspace_id), digest=digest)
         except EnvironmentUnavailable:
             code = WS_UNAVAILABLE
         except InvalidDigest:
@@ -154,11 +206,11 @@ def build_internal_router(tokens: TokenVerifier, is_member: MemberCheck, *, skil
             log.warning("会话沙箱的管道没有建起来：%s", error)
             code = 1011
         else:
-            code = 1000
+            code = WS_FORBIDDEN if peer.expired else 1000
         with contextlib.suppress(Exception):
             await websocket.close(code=code)
 
-    async def _accept(websocket: WebSocket, *, available: bool) -> ToolTokenClaims | None:
+    async def _accept(websocket: WebSocket, *, available: bool) -> tuple[ToolTokenClaims, _WebSocketPeer] | None:
         """握手阶段认令牌、判成员、看部署支不支持。先接受再按关闭码关：没接受就关，服务器只回 HTTP 403，
         宿主分不清令牌不对、没权限还是部署不支持。"""
         authorization = websocket.headers.get("authorization", "")
@@ -166,15 +218,16 @@ def build_internal_router(tokens: TokenVerifier, is_member: MemberCheck, *, skil
             if not authorization.startswith("Bearer "):
                 raise ToolAccessError(401, "unauthorized", "令牌无效")
             claims = tokens.verify(authorization[7:])
+            until = await check_callback(claims, deadline)
             code = WS_FORBIDDEN if not is_member(claims.user_id, claims.workspace_id) else \
                 WS_UNAVAILABLE if not available else None
-        except ToolAccessError:
-            code = WS_UNAUTHORIZED
+        except ToolAccessError as error:
+            code = {401: WS_UNAUTHORIZED, 403: WS_FORBIDDEN}.get(error.status, 1011)
         await websocket.accept()
         if code is not None:
             await websocket.close(code=code)
             return None
-        return claims
+        return claims, _WebSocketPeer(websocket, until)
 
     router.add_api_websocket_route(f"{PREFIX}/environment", environment_pipe)
     return router

@@ -46,6 +46,12 @@ def host_event_of(kind: str, data: Any, *, seq: int, time_ms: int) -> dict[str, 
     return data
 
 
+def root_log_stats():
+    """还原与离线预检共用序号和记录类型判定，调用者限定根会话。"""
+    return (func.count(), func.min(RunEvent.host_cursor), func.max(RunEvent.host_cursor),
+            func.count().filter(RunEvent.kind.not_in(RESTORABLE_KINDS)))
+
+
 class HostSessionLog:
     def __init__(self, kernel: AgentKernel, sessionmaker: async_sessionmaker,
                  settle: Callable[[str], Awaitable[None]] | None = None) -> None:
@@ -112,8 +118,7 @@ class HostSessionLog:
         async with self._sessionmaker() as session:
             header = await session.scalar(select(Conversation.host_header).where(Conversation.id == conversation_id))
             count, low, high, odd = (await session.execute(
-                select(func.count(), func.min(RunEvent.host_cursor), func.max(RunEvent.host_cursor),
-                       func.count().filter(RunEvent.kind.not_in(RESTORABLE_KINDS)))
+                select(*root_log_stats())
                 .where(RunEvent.conversation_id == conversation_id, RunEvent.host_epoch == ROOT_SOURCE))).one()
         if not header or count == 0 or low != 0 or high != count - 1 or odd:
             log.warning("cannot restore the host session log of %s: header=%s rows=%s seq=%s..%s unrestorable=%s",

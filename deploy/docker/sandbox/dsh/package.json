@@ -3,9 +3,9 @@
   "private": true,
   "description": "沙箱镜像里的 DSH 官方辅助程序（流式执行的 dsh-ssh、PTC、会话沙箱的守护进程、读网页的 dsh-web-fetch-http），装在 /opt/dsh-ssh。@deepseek-ai/* 必须和宿主锁定的 DSH 同一版（宿主按摘要核对守护进程）",
   "dependencies": {
-    "@deepseek-ai/dsh-exec-host": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-ptc-runtime-node": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-ssh": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-web-fetch-http": "0.4.0-rc.1"
+    "@deepseek-ai/dsh-exec-host": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-ptc-runtime-node": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-ssh": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-web-fetch-http": "0.4.0-rc.2"
   }
 }

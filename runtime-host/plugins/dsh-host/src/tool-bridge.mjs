@@ -256,6 +256,8 @@ export function apply(ctx, config) {
     // 这次调用解析到的定义（官方 alpha.3 起执行记录带着，不用按名字再查一遍）
     const tool = owned.get(exec.definition)
     if (tool === undefined || tool.approval === 'never') return decision
+    // 授权只能满足工具本身的询问。外层官方 Auto 仍可把该调用转交人工。
+    if (await resolveRootSession(exec.agent.session)?.reviewGrant?.(exec)) return decision
     return { kind: 'ask', reason: `${RISK_LABEL[tool.risk]}操作「${tool.name}」需要确认` }
   })
 }

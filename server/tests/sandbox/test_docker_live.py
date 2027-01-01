@@ -17,7 +17,7 @@ import pytest
 
 from knowwork_server.sandbox import SandboxSettings, build_sandbox, scripts
 from knowwork_server.sandbox.containers import SandboxKey
-from knowwork_server.sandbox.contract import SandboxError, SandboxTooLarge
+from knowwork_server.sandbox.contract import PdfBatches, SandboxError, SandboxTooLarge
 from knowwork_server.workpath import parse
 
 pytestmark = pytest.mark.anyio
@@ -58,6 +58,8 @@ async def factory():
         module = await _module(**overrides)
         built.append(module)
         pair = ("ws-test", f"s-{uuid.uuid4().hex[:12]}")
+        # 和开发栈共用引擎时，推进清扫时钟只能影响本用例创建的会话。
+        module.sweeper._labels = SandboxKey.of(*pair).labels()
         created.append((module, pair))
         return module, pair
 
@@ -159,7 +161,7 @@ async def test_idle_sweep_deletes_container_and_next_use_recreates(factory):
     assert recreated == [sid]
     key = SandboxKey.of(ws, sid)
     module.sweeper._clock = lambda: time.time() + 4000  # 超过 1800 秒 TTL
-    assert await module.sweeper.sweep() >= 1
+    assert await module.sweeper.sweep() == 1
     assert await module.backend.engine.inspect_container(key.name) is None
     again = await _sh(sandbox, ws, sid, "cat /workspace/k 2>/dev/null || echo gone")
     assert again.stdout.strip() == "gone" and recreated == [sid, sid]  # 工作区不保留，钩子负责重放附件
@@ -351,3 +353,115 @@ async def test_office_toolchain_used_by_the_bundled_skills(factory):
             assert '"success"' in result.stdout and '"total_errors": 0' in result.stdout, result.stdout
         if name == "修订":
             assert int(result.stdout.strip().splitlines()[-1]) >= 1, "修订没有生成 <w:ins>"
+
+
+@pytest.mark.skipif("knowwork-sandbox" not in IMAGE, reason="需要沙箱里的 Python 和 LibreOffice")
+async def test_large_preview_ranges_and_office_cache(factory):
+    from knowwork_server.byte_ranges import ByteRange
+
+    limit = 200 << 20
+    module, (ws, sid) = await factory(max_preview_input_bytes=limit, memory_bytes=1 << 30)
+    sandbox = module.sandbox
+    made = await _sh(sandbox, ws, sid, """python3 - <<'PYTHON'
+import zipfile
+from pptx import Presentation
+with open("large.pdf", "wb") as f:
+    f.write(b"%PDF-")
+    f.seek((200 << 20) - 5)
+    f.write(b"%%EOF")
+ppt = Presentation()
+ppt.slides.add_slide(ppt.slide_layouts[0]).shapes.title.text = "预览"
+ppt.save("test.pptx")
+with zipfile.ZipFile("test.pptx", "a") as z:
+    z.writestr("ppt/media/padding.bin", bytes(21 << 20))
+PYTHON""", timeout=30)
+    assert made.exit_code == 0, made.stderr
+
+    async def part(path, span):
+        return await sandbox.read_pdf_range(ws, sid, parse(path), span, max_bytes=limit, max_pdf_bytes=limit,
+                                             timeout_seconds=600)
+
+    first = await part("large.pdf", ByteRange(0, 5))
+    tail = await part("large.pdf", ByteRange(-5))
+    assert first.data == b"%PDF-" and tail.data == b"%%EOF" and tail.total == limit and first.version == tail.version
+    await _sh(sandbox, ws, sid, "echo x >> large.pdf")
+    with pytest.raises(SandboxTooLarge):
+        await part("large.pdf", ByteRange(0, 5))
+    slide = await part("test.pptx", ByteRange(0, 5))
+    assert slide.data == b"%PDF-" and slide.total > 1000
+    assert (await part("test.pptx", ByteRange(-20))).version == slide.version
+    await _sh(sandbox, ws, sid, "touch test.pptx")
+    assert (await part("test.pptx", ByteRange(0, 5))).version != slide.version
+
+
+@pytest.mark.skipif("knowwork-sandbox" not in IMAGE, reason="需要沙箱里的 LibreOffice Draw")
+async def test_convert_static_svg_to_png(factory):
+    module, (ws, sid) = await factory(max_input_bytes=2 << 20, memory_bytes=768 << 20)
+    svg = (b'<svg xmlns="http://www.w3.org/2000/svg" width="160" height="90">'
+           b'<rect width="160" height="90" fill="red"/></svg>')
+    png = await module.sandbox.convert_svg_to_png(ws, sid, svg, max_bytes=10 << 20, timeout_seconds=30)
+    assert png.startswith(b"\x89PNG\r\n\x1a\n") and len(png) > 64
+
+
+@pytest.mark.skipif("knowwork-sandbox" not in IMAGE, reason="需要沙箱里的 Python 和 LibreOffice")
+async def test_pdf_batches_in_order_and_merged(factory):
+    module, (ws, sid) = await factory(max_input_bytes=2 << 20, memory_bytes=768 << 20)
+    sandbox = module.sandbox
+    made = await _sh(sandbox, ws, sid, """python3 - <<'PYTHON'
+from pptx import Presentation
+ppt = Presentation()
+for n in range(10):
+    slide = ppt.slides.add_slide(ppt.slide_layouts[0])
+    slide.shapes.title.text = f"Slide {n+1}"
+    if n in (1, 3, 4, 5):
+        slide._element.set("show", "0")
+ppt.save("ten.pptx")
+PYTHON""", timeout=30)
+    assert made.exit_code == 0, made.stderr
+    data = await sandbox.read_delivered(ws, sid, parse("ten.pptx"), max_bytes=2 << 20)
+    parts = []
+
+    async def publish(count, pdf):
+        parts.append((count, pdf))
+
+    for hidden in (False, True):
+        pdf = await sandbox.convert_to_pdf(ws, sid, "pptx", data, include_hidden_slides=hidden,
+                                           max_bytes=200 << 20, timeout_seconds=180)
+        name = f"single-{hidden}.pdf"
+        await sandbox.put_input(ws, sid, name, pdf)
+        info = await _sh(sandbox, ws, sid, f"pdftotext input/{name} -")
+        visible = range(1, 11) if hidden else [1, 3, 7, 8, 9, 10]
+        assert info.stdout.split() == [word for n in visible for word in ("Slide", str(n))]
+
+    full = await sandbox.convert_to_pdf(ws, sid, "pptx", data, batches=PdfBatches(3, publish), include_hidden_slides=True,
+                                        max_bytes=200 << 20, timeout_seconds=180)
+    assert [n for n, _ in parts] == [3, 3, 3, 1]
+    for start, (count, pdf) in zip([1, 4, 7, 10, 1], [*parts, (10, full)], strict=True):
+        name = f"pages-{start}-{count}.pdf"
+        await sandbox.put_input(ws, sid, name, pdf)
+        info = await _sh(sandbox, ws, sid, f"pdftotext input/{name} -")
+        assert info.stdout.split() == [word for n in range(start, start + count) for word in ("Slide", str(n))]
+    leftovers = await _sh(sandbox, ws, sid, "ls /tmp | grep -c kw-convert || true")
+    assert leftovers.stdout.strip() == "0"
+
+
+@pytest.mark.skipif("knowwork-sandbox" not in IMAGE, reason="需要带 LibreOffice 的沙箱镜像")
+@pytest.mark.parametrize(("extension", "make", "member", "content"), [
+    ("xls", "from openpyxl import Workbook; w=Workbook(); w.active['A1']='年度销售'; w.save('a.xlsx')",
+     "xl/sharedStrings.xml", "年度销售"),
+    ("ppt", ("from pptx import Presentation; p=Presentation(); s=p.slides.add_slide(p.slide_layouts[0]); "
+            "s.shapes.title.text='项目汇报'; p.save('a.pptx')"), "ppt/slides/slide1.xml", "项目汇报"),
+])
+async def test_upgrade_legacy_office_in_sandbox(factory, extension, make, member, content):
+    module, (ws, sid) = await factory(exec_max_timeout_seconds=300, max_input_bytes=2 << 20, memory_bytes=768 << 20)
+    sandbox = module.sandbox
+    made = await _sh(sandbox, ws, sid, f'cd /workspace && python3 -c "{make}" && '
+                     f'python3 /opt/knowwork/office/soffice.py --headless --convert-to {extension} a.{extension}x')
+    assert made.exit_code == 0, made.stderr
+    original = await sandbox.read_delivered(ws, sid, parse(f"/workspace/a.{extension}"), max_bytes=2 << 20)
+    assert original.startswith(b"\xd0\xcf\x11\xe0")
+    converted = await sandbox.convert_legacy_office(ws, sid, extension, original, max_bytes=20 << 20, timeout_seconds=240)
+    with zipfile.ZipFile(io.BytesIO(converted)) as archive:
+        assert content in archive.read(member).decode("utf-8")
+    with pytest.raises(SandboxError, match="不支持"):
+        await sandbox.convert_legacy_office(ws, sid, "zip", original, max_bytes=20 << 20, timeout_seconds=240)

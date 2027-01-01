@@ -27,6 +27,17 @@ def _digest(**overrides) -> str:
     return ContainerPosture.of(settings(**overrides)).digest
 
 
+def test_ptc_needs_streaming_sandbox():
+    assert not SandboxSettings(docker_enabled=True, ssh_enabled=True).ptc_enabled
+    with pytest.raises(ValueError, match="SSH_ENABLED"):
+        SandboxSettings(docker_enabled=True, ssh_enabled=False, ptc_enabled=True)
+    with pytest.raises(ValueError, match="SSH_ENABLED"):
+        SandboxSettings(docker_enabled=False, ssh_enabled=True, ptc_enabled=True)
+    assert SandboxSettings(docker_enabled=True, ssh_enabled=True, ptc_enabled=True).ptc_enabled
+    # 切换新对话默认值不应该引起工作区重建。
+    assert _digest(ssh_enabled=True, ptc_enabled=True) == _digest(ssh_enabled=True, ptc_enabled=False)
+
+
 def test_docker_backend_is_off_by_default():
     assert SandboxSettings().docker_enabled is False
     assert build_sandbox(SandboxSettings(image="kw-sandbox:1")) is None

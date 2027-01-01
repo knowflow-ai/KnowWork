@@ -5,13 +5,17 @@
 # COMPOSE_FILE 改成只有 docker-compose.yml（install.sh --no-sandbox 会替你改）；这时模型不能执行命令，
 # 也生成不了 Word、Excel 这类文件。连远端 daemon 的做法见 .env.example。
 services:
+  runtime-host:
+    environment:
+      KNOWWORK_HOST_AUTO_REVIEW_ENABLED: ${KNOWWORK_HOST_AUTO_REVIEW_ENABLED:-false}
   api:
     environment:
       KNOWWORK_SANDBOX_DOCKER_ENABLED: ${KNOWWORK_SANDBOX_DOCKER_ENABLED:-true}
       # 流式执行（默认关）：见 .env.example
       KNOWWORK_SANDBOX_SSH_ENABLED: ${KNOWWORK_SANDBOX_SSH_ENABLED:-false}
+      KNOWWORK_SANDBOX_PTC_ENABLED: ${KNOWWORK_SANDBOX_PTC_ENABLED:-false}
       # 空间插件能不能给云端对话用跟着试装开没开（见 .env.example）：api 和 worker 要一致
-      KNOWWORK_PLUGIN_TRIAL: ${KNOWWORK_PLUGIN_TRIAL:-off}
+      KNOWWORK_PLUGIN_TRIAL: ${KNOWWORK_PLUGIN_TRIAL:-docker}
     volumes:
       - ${KNOWWORK_DOCKER_SOCKET:-/var/run/docker.sock}:/var/run/docker.sock
   worker:
@@ -19,11 +23,11 @@ services:
       KNOWWORK_SANDBOX_DOCKER_ENABLED: ${KNOWWORK_SANDBOX_DOCKER_ENABLED:-true}
       # 必须与 api 一致：流式执行改容器姿态，两边不一致会互相把对方建的容器删掉重建（工作区清空）
       KNOWWORK_SANDBOX_SSH_ENABLED: ${KNOWWORK_SANDBOX_SSH_ENABLED:-false}
-      # 空间插件的试装（默认关，见 .env.example）：worker 经同一个 Docker 起一个一次性的宿主容器加载一遍，
+      # 空间插件的试装（默认开启，见 .env.example）：worker 经同一个 Docker 起一个一次性的宿主容器加载一遍，
       # 用宿主的镜像、接在宿主那张内部网络上，回调与调模型的地址同 runtime-host
-      KNOWWORK_PLUGIN_TRIAL: ${KNOWWORK_PLUGIN_TRIAL:-off}
-      KNOWWORK_PLUGIN_HOST_IMAGE: ${KNOWWORK_PLUGIN_HOST_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.3}}
-      KNOWWORK_PLUGIN_HOST_NETWORK: ${KNOWWORK_PLUGIN_HOST_NETWORK:-knowwork_host-link}
+      KNOWWORK_PLUGIN_TRIAL: ${KNOWWORK_PLUGIN_TRIAL:-docker}
+      KNOWWORK_PLUGIN_HOST_IMAGE: ${KNOWWORK_PLUGIN_HOST_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-runtime-host:${KNOWWORK_VERSION:-v0.2.4}}
+      KNOWWORK_PLUGIN_HOST_NETWORK: ${KNOWWORK_PLUGIN_HOST_NETWORK:-${COMPOSE_PROJECT_NAME:-knowwork}_host-link}
       KNOWWORK_PLUGIN_HOST_CALLBACK_URL: http://api:8001
       KNOWWORK_PLUGIN_HOST_MODEL_BASE_URL: http://model-gateway:8002/internal/model/v1
       KNOWWORK_PLUGIN_HOST_MEMORY_MB: ${KNOWWORK_PLUGIN_HOST_MEMORY_MB:-768}
@@ -34,7 +38,7 @@ services:
     # 会话沙箱镜像：api 按会话用它创建容器，这里只为和其他服务一起拉下来、一起更新（docker compose pull、up -d 都带上它）。
     # 启动后马上退出（Exited 0 是正常的）；这个停着的容器留着，清理无用镜像（docker image prune -a）时才不会把镜像删掉。
     # 本地构建：docker build -f deploy/docker/sandbox.Dockerfile -t <KNOWWORK_SANDBOX_IMAGE 的值> .
-    image: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.3}}
+    image: ${KNOWWORK_SANDBOX_IMAGE:-${KNOWWORK_REGISTRY:-crpi-6q638zy09wmnj70w.cn-hangzhou.personal.cr.aliyuncs.com/knowflow-ai}/knowwork-sandbox:${KNOWWORK_VERSION:-v0.2.4}}
     pull_policy: ${KNOWWORK_PULL_POLICY:-missing}
     entrypoint: ["true"]
     command: []

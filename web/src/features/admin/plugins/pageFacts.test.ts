@@ -10,7 +10,7 @@ describe('上架前看插件的页面', () => {
         page: page({ places: ['page', 'pane'], methods: ['approve', 'list'], hosts: ['oa.corp.com'] }),
       }).map((item) => [item.label, item.value]),
     ).toEqual([
-      ['页面', '左栏菜单和整页、对话右侧'],
+      ['页面', '独立页面、对话右侧'],
       ['页面能调的操作', 'approve、list'],
       ['页面代码里的外部地址', 'oa.corp.com'],
     ]);

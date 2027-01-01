@@ -224,6 +224,10 @@ class ProcessLauncher:
         path = f"{self._node_bin}:{os.environ.get('PATH', '')}" if self._node_bin else os.environ.get("PATH", "")
         env = {**os.environ, "PATH": path, **self._env, "DSH_HOME": str(home), "KNOWWORK_HOST_TOKEN": token,
                "KNOWWORK_HOST_PORT": "0"}
+        # 本机试装是一次性进程，不能继承业务服务为共享宿主开启的分区租约和持久化地址。
+        for key in ("KNOWWORK_HOST_LEASE_ENABLED", "KNOWWORK_HOST_ACCESS_PROVIDER",
+                    "KNOWWORK_HOST_STORAGE_BASE_URL", "KNOWWORK_HOST_CREDENTIALS_BASE_URL"):
+            env.pop(key, None)
         args = ["--profile", PROFILE, *(arg for patch in self._patches for arg in ("--patch", patch))]
         proc = await asyncio.create_subprocess_exec(
             str(self._runtime / "node_modules" / ".bin" / "dsh"), *args, cwd=str(self._runtime), env=env,

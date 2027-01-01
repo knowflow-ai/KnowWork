@@ -186,6 +186,7 @@ function pluginsOf(raw) {
  */
 export function provision(contract) {
   const state = createSession(contract.sessionId, contract.policy)
+  state.preset = contract.preset
   state.toolAccess = contract.toolAccess
   state.skillAccess = contract.skillAccess
   state.skillsVersion = contract.skillsVersion

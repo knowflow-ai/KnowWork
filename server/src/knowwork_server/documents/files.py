@@ -9,14 +9,15 @@
 - 没交付过的从会话沙箱现读，不为读文件新建容器：沙箱空闲 30 分钟回收，回收后工作区是空的，这时如实说明；
 - 附件目录 input/ 里的先从附件存储读（inputs，和放进沙箱的是同一份）：点消息上的附件卡片、给附件建编辑用的副本，
   沙箱回收了也读得到；附件存储里没有的（例如知识库取来的文档）照旧从沙箱现读；
-- 转 PDF：交付过的复用产物预览（转一次、缓存）；没交付过的在沙箱里现转、不缓存（文件随时会改）；PDF 原样。
+- 转 PDF：交付过的复用产物预览（转一次、缓存）；没交付过的分段预览按文件版本在沙箱内复用；PDF 原样。
 """
 
 import hashlib
-from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Protocol
 
 from ..artifacts.service import ArtifactService
+from ..byte_ranges import ByteRange, FilePart
 from ..conversations.constants import DEVICE_SOURCE
 from ..conversations.models import Conversation
 from ..sandbox.container_sandbox import CONVERTIBLE
@@ -25,9 +26,11 @@ from ..sessionfiles.names import extension
 from ..workpath import INPUT, InvalidPath, WorkPath, parse
 from .preview import DEFAULT_LIMITS, PreviewLimits, PreviewService, PreviewUnsupported
 
-MIB = 1024 * 1024
+
 # 附件目录里一个名字的文件从附件存储读（attachments.AttachmentService.input_file）；不是附件放进去的返回 None
-InputReader = Callable[[Conversation, str], Awaitable[bytes | None]]
+class InputReader(Protocol):
+    async def __call__(self, conversation: Conversation, name: str, *,
+                       span: ByteRange | None = None) -> bytes | FilePart | None: ...
 
 
 class FileOutside(Exception):
@@ -49,7 +52,7 @@ class FilesOnDevice(Exception):
 @dataclass(frozen=True)
 class FileContent:
     name: str
-    data: bytes
+    data: bytes | FilePart
 
 
 def _pdf_name(name: str) -> str:
@@ -59,7 +62,7 @@ def _pdf_name(name: str) -> str:
 
 class ConversationFiles:
     def __init__(self, artifacts: ArtifactService, sandbox: SessionSandbox, previews: PreviewService, *,
-                 max_bytes: int = 20 * MIB, limits: PreviewLimits = DEFAULT_LIMITS,
+                 max_bytes: int = DEFAULT_LIMITS.max_pdf_bytes, limits: PreviewLimits = DEFAULT_LIMITS,
                  inputs: InputReader | None = None) -> None:
         self._artifacts = artifacts
         self._sandbox = sandbox
@@ -101,22 +104,47 @@ class ConversationFiles:
             return False
         return True
 
-    async def pdf(self, conversation: Conversation, path: WorkPath) -> FileContent:
-        """给 PDF 阅读器的 PDF：Word、PPT 等转换后的，PDF 原样；其他类型抛 PreviewUnsupported。"""
+    async def pdf(self, conversation: Conversation, path: WorkPath, *, span: ByteRange | None = None) -> FileContent:
+        """给 PDF 阅读器的内容。已交付的优先用存储，工作区原件在容器里按段读。"""
         name = path.name
         ext = extension(name)
-        if ext == "pdf":
-            return await self.read(conversation, path)
-        if ext not in CONVERTIBLE:
+        if ext != "pdf" and ext not in CONVERTIBLE:
             raise PreviewUnsupported(ext)
         delivered = await self._artifacts.delivered_at(conversation, path)
         if delivered is not None:
-            _, pdf = await self._previews.pdf(conversation, delivered.id)
+            _, pdf = await self._previews.pdf(conversation, delivered.id, span=span)
             return FileContent(_pdf_name(name), pdf)
+        if span is not None:
+            if self._inputs is not None and path.relative == f"{INPUT.relative}/{name}":
+                if ext == "pdf":
+                    stored = await self._inputs(conversation, name, span=span)
+                    if stored is not None:
+                        return FileContent(name, stored)
+                else:
+                    # 上传的 Office 附件可能已经随沙箱回收。沿用原件读法，单次返回，避免每段重转。
+                    original = await self._inputs(conversation, name)
+                    if original is not None:
+                        return await self._convert(conversation, name, ext, original)
+            try:
+                part = await self._sandbox.read_pdf_range(
+                    conversation.workspace_id, conversation.id, path, span, max_bytes=self._max_bytes,
+                    max_pdf_bytes=self._limits.max_pdf_bytes, timeout_seconds=self._limits.large_timeout_seconds)
+            except SandboxNotStarted as error:
+                raise FileGone(path.relative) from error
+            except SandboxFileError as error:
+                if error.code == "not_found":
+                    raise FileMissing(path.relative) from error
+                raise
+            return FileContent(_pdf_name(name), part)
         data = await self._undelivered(conversation, path)
+        if ext == "pdf":
+            return FileContent(name, data)
+        return await self._convert(conversation, name, ext, data)
+
+    async def _convert(self, conversation: Conversation, name: str, ext: str, data: bytes) -> FileContent:
         pdf = await self._sandbox.convert_to_pdf(conversation.workspace_id, conversation.id, ext, data,
                                                  max_bytes=self._limits.max_pdf_bytes,
-                                                 timeout_seconds=self._limits.timeout_seconds)
+                                                 timeout_seconds=self._limits.timeout_for(len(data)))
         return FileContent(_pdf_name(name), pdf)
 
     async def _undelivered(self, conversation: Conversation, path: WorkPath) -> bytes:

@@ -92,18 +92,23 @@ def test_duplicate_paths_rejected():
 
 
 def test_limits():
-    small = PackageLimits(max_archive_bytes=2000, max_uncompressed_bytes=3000, max_files=3, max_compression_ratio=200)
+    small = PackageLimits(max_archive_bytes=2000, max_uncompressed_bytes=3000, max_compression_ratio=200)
     with pytest.raises(PackageInvalid) as caught:
         validate_skill_zip(make_zip({"SKILL.md": SKILL_MD, "big.bin": b"x" * 5000}, compression=zipfile.ZIP_STORED),
                            small)
     assert caught.value.code == "archive_too_large"
-    loose = PackageLimits(max_archive_bytes=10_000, max_uncompressed_bytes=3000, max_files=3, max_compression_ratio=10**6)
+    loose = PackageLimits(max_archive_bytes=10_000, max_uncompressed_bytes=3000, max_compression_ratio=10**6)
     with pytest.raises(PackageInvalid) as caught:
         validate_skill_zip(make_zip({"SKILL.md": SKILL_MD, "big.txt": "a" * 5000}), loose)
     assert caught.value.code == "expanded_archive_too_large"
-    with pytest.raises(PackageInvalid) as caught:
-        validate_skill_zip(make_zip({"SKILL.md": SKILL_MD, **{f"f{i}": "x" for i in range(4)}}), small)
-    assert caught.value.code == "too_many_files"
+
+
+def test_large_file_count_is_valid_within_size_limits():
+    resources = {f"data/{i}.txt": "x" for i in range(10_001)}
+    archive = make_zip({"SKILL.md": SKILL_MD, **resources}, compression=zipfile.ZIP_STORED)
+    package = validate_skill_zip(archive)
+    assert len(package.files) == len(resources) + 1
+    assert package.files[-1].path == "data/10000.txt"
 
 
 def test_compression_ratio_bomb_rejected():
@@ -116,7 +121,6 @@ def test_default_limits_match_benchmark():
     limits = PackageLimits()
     assert limits.max_archive_bytes == 100 * 1024 * 1024
     assert limits.max_uncompressed_bytes == 200 * 1024 * 1024
-    assert limits.max_files == 10_000
     assert limits.max_compression_ratio == 200
 
 

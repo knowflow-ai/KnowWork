@@ -125,10 +125,14 @@ describe('插件列表里的系统级插件', () => {
     const row = (await screen.findByText('品牌定制')).closest('tr')!;
     expect(within(row).getByText('已启用')).toBeInTheDocument();
     expect(within(row).queryByText('默认安装')).not.toBeInTheDocument();
+    expect(row).toHaveTextContent('系统内置');
+    expect(row).toHaveTextContent('所有空间');
+    expect(within(row).getAllByText('—')).toHaveLength(2);
     await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
     const items = await screen.findAllByRole('menuitem');
-    expect(items.map((item) => item.textContent)).toEqual(['配置']);
-    await userEvent.click(items[0]!);
+    expect(items.map((item) => item.textContent)).toEqual(['停用']);
+    await userEvent.keyboard('{Escape}');
+    await userEvent.click(within(row).getByRole('button', { name: '配置' }));
     expect(await screen.findByLabelText('智能体介绍')).toHaveValue('你是小星');
     expect(calls.find('PUT', path)).toHaveLength(0);
   });

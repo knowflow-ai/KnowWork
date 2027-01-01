@@ -96,20 +96,22 @@ cat -- "$p"
 
 # Office 格式转换：转 PDF（预览用），或把旧格式 Word 转成 docx（知识库按 docx 解析、在浏览器里渲染）。
 # $1 私有临时目录（里面已放好 in.<扩展名>），$2 原生 LibreOffice 的封装脚本（/opt/knowwork/office/soffice.py：
-# 每次独立的配置目录，并发不抢配置锁），$3 原扩展名，$4 结果字节上限，$5 目标格式（pdf、docx，和原扩展名不同）。
-# 成功时 stdout 只有结果文件的字节；失败时转换日志写 stderr。无论成败都删掉临时目录。
+# 每次独立的配置目录，并发不抢配置锁），$3 原扩展名，$4 结果字节上限，$5 目标格式，$6 与外层一致的超时秒数。
+# 成功时 stdout 只有结果文件的字节；失败时转换日志写 stderr。完整转换后删掉临时目录。
 # 退出码：9 结果超限，10 转换失败，11 转换进程被强制终止（多半是内存不够）。
 CONVERT_OFFICE = r'''
 d="$1"
 trap 'rm -rf "$d"' EXIT
-python3 "$2" --headless --convert-to "$5" --outdir "$d" "$d/in.$3" >"$d/log" 2>&1; c=$?
+# --convert-to 允许扩展名后跟过滤器和导出参数，输出文件名只用扩展名。
+out="$d/in.${5%%:*}"
+SOFFICE_TIMEOUT="$6" python3 "$2" --headless --convert-to "$5" --outdir "$d" "$d/in.$3" >"$d/log" 2>&1; c=$?
 # 被强制终止（多半是容器内存不够）：sh 看到的是 137，封装脚本转述 soffice 被杀时是 247（-9）
 [ "$c" -eq 137 ] || [ "$c" -eq 247 ] && { tail -c 2000 "$d/log" >&2; exit 11; }
 [ "$c" -eq 0 ] || { tail -c 2000 "$d/log" >&2; exit 10; }
-[ -f "$d/in.$5" ] || { tail -c 2000 "$d/log" >&2; exit 10; }
-s=$(stat -c %s -- "$d/in.$5") || exit 10
+[ -f "$out" ] || { tail -c 2000 "$d/log" >&2; exit 10; }
+s=$(stat -c %s -- "$out") || exit 10
 [ "$s" -le "$4" ] || exit 9
-cat -- "$d/in.$5"
+cat -- "$out"
 '''
 
 # 直接提取文字（会话附件用，不经版面模型）：有文字层的 PDF 用 pdftotext（-layout 保留表格的列对齐、页与页之间是换页符），
@@ -197,3 +199,85 @@ FILE_ERRORS = {
     7: "没有读取权限",
     9: "文件超出大小上限",
 }
+
+# 仅在会话容器里运行。PDF 从已打开的普通文件定位读取，不把整个文件搬回业务进程。
+# 未交付的 Office 文件随时可改，按路径和文件版本复用转换结果。缓存只在会话容器的临时目录里，
+# 最多保留最近四份，随容器一起回收。重建后的文件标识会变，前端不会把新旧段拼在一起。
+READ_PDF_RANGE = r'''
+import fcntl, hashlib, os, shutil, stat, subprocess, sys, tempfile
+from pathlib import Path
+
+path, ext, tool = sys.argv[1:4]
+start, stop, limit, output_limit, timeout = map(int, sys.argv[4:])
+
+def opened(name, cap):
+    fd = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    info = os.fstat(fd)
+    if not stat.S_ISREG(info.st_mode):
+        sys.exit(5)
+    if info.st_size > cap:
+        sys.exit(9)
+    return os.fdopen(fd, "rb")
+
+def stamp(file):
+    s = os.fstat(file.fileno())
+    return s.st_dev, s.st_ino, s.st_size, s.st_mtime_ns, s.st_ctime_ns
+
+def converted(source, version):
+    cache = Path("/tmp") / ("kw-pdf-" + str(os.getuid()))
+    cache.mkdir(mode=0o700, exist_ok=True)
+    lock = os.open(cache, os.O_DIRECTORY | os.O_NOFOLLOW)
+    fcntl.flock(lock, fcntl.LOCK_EX)
+    target = cache / (hashlib.sha256(repr((path, version)).encode()).hexdigest() + ".pdf")
+    if not target.exists():
+        with tempfile.TemporaryDirectory(dir=cache) as work:
+            original = Path(work) / ("in." + ext)
+            with original.open("wb") as dst:
+                shutil.copyfileobj(source, dst, 1024 * 1024)
+            if stamp(source) != version:
+                sys.exit(12)
+            env = dict(os.environ, SOFFICE_TIMEOUT=str(timeout))
+            cmd = [sys.executable, tool, "--headless", "--convert-to", "pdf", "--outdir", work, str(original)]
+            result = subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env)
+            if result.returncode in (-9, 137, 247):
+                sys.exit(11)
+            pdf = Path(work) / "in.pdf"
+            if result.returncode or not pdf.is_file():
+                sys.exit(10)
+            with opened(pdf, output_limit) as check:
+                if check.read(5) != b"%PDF-":
+                    sys.exit(10)
+            pdf.replace(target)
+        older = sorted((p for p in cache.glob("*.pdf") if p != target), key=lambda p: p.lstat().st_mtime_ns)
+        for old in older[:-3]:
+            old.unlink(missing_ok=True)
+    pdf = opened(target, output_limit)
+    os.close(lock)
+    return pdf
+
+try:
+    source = opened(path, limit)
+    before = stamp(source)
+    file = source if ext == "pdf" else converted(source, before)
+    version = stamp(file)
+    size = version[2]
+    start = max(0, size + start) if start < 0 else start
+    end = min(stop, size) if stop >= 0 else size
+    tag = hashlib.sha256(repr((before, version)).encode()).hexdigest()
+    out = sys.stdout.buffer
+    out.write(f"{size} {tag}\n".encode())
+    if start < end:
+        file.seek(start)
+        while start < end:
+            block = file.read(min(end - start, 1024 * 1024))
+            if not block:
+                sys.exit(12)
+            out.write(block)
+            start += len(block)
+    if stamp(file) != version or stamp(source) != before:
+        sys.exit(12)
+except FileNotFoundError:
+    sys.exit(3)
+except OSError:
+    sys.exit(6)
+'''

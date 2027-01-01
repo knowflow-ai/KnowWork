@@ -56,6 +56,7 @@ RLS_TABLES = (
     "assistant_setting",
     "notification",
     "conversation",
+    "conversation_request",
     "run_event",
     "answer_feedback",
     "run_summary",

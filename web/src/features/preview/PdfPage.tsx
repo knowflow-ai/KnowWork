@@ -10,12 +10,14 @@ import { useEffect, useRef, useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import type { PDFDocumentProxy } from 'pdfjs-dist';
 import type { Box } from './locate';
+import { observePage } from './pdfVisibility';
 import { topmost } from './pdfQuote';
 import { pdfTextRenderer, renderPdfPage, type RenderTask } from './pdfRender';
 
 export function PdfPage({
   pdf,
   page,
+  sourcePage = page,
   requested: initiallyRequested,
   signal,
   zoom,
@@ -26,7 +28,9 @@ export function PdfPage({
 }: {
   readonly pdf: PDFDocumentProxy;
   readonly page: number;
-  /** 一开始就画（第一页）。 */
+  /** 批次 PDF 内的局部页码，界面仍用整份文档的连续页码。 */
+  readonly sourcePage?: number;
+  /** 一开始就画（引用目标页或第一页）。 */
   readonly requested: boolean;
   readonly signal: AbortSignal;
   readonly zoom: number;
@@ -45,10 +49,11 @@ export function PdfPage({
   const host = useRef<HTMLDivElement>(null);
   const canvas = useRef<HTMLCanvasElement>(null);
   const text = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState<number>();
+  const [size, setSize] = useState<{ width: number; height: number }>();
+  const width = size?.width;
+  const aspect = size ? size.height / size.width : ratio;
   const [requested, setRequested] = useState(initiallyRequested);
-  const [visible, setVisible] = useState(initiallyRequested);
-  const renderedZoom = useRef<number>(undefined);
+  const rendered = useRef<{ pdf: PDFDocumentProxy; zoom: number }>(undefined);
   const pendingRender = useRef<Promise<void>>(Promise.resolve());
   const textTask = useRef<RenderTask>(undefined);
   const [ready, setReady] = useState(false);
@@ -56,39 +61,42 @@ export function PdfPage({
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
-    const node = ready ? canvas.current : host.current;
-    if (!node || typeof IntersectionObserver === 'undefined') {
-      setRequested(true);
-      setVisible(true);
-      return undefined;
-    }
-    const observer = new IntersectionObserver(
-      (entries) => {
-        const intersects = entries.some((entry) => entry.isIntersecting);
-        setVisible(intersects);
-        if (intersects) setRequested(true);
-      },
-      { rootMargin: '100% 0px' },
-    );
-    observer.observe(node);
-    return () => observer.disconnect();
-  }, [ready]);
+    if (!host.current) return;
+    return observePage(host.current, (near) => {
+      setRequested(near);
+      if (!near) {
+        setReady(false);
+        setFailed(false);
+      }
+    });
+  }, []);
 
   useEffect(() => () => textTask.current?.cancel(), []);
 
   // 定位到这一页：先把占位滚过来（滚进视口就会画），画好以后再把最靠上的框滚到视口顶部（边距见 .kw-pdf-mark）
   const topMark = useRef<HTMLDivElement>(null);
   const top = marks ? topmost(marks) : -1;
+  const mark = marks?.[top];
+  const aligned = useRef(false);
   useEffect(() => {
-    if (!focused) return;
-    (ready && topMark.current ? topMark.current : host.current)?.scrollIntoView?.({ block: 'start' });
-  }, [focused, ready, marks]);
+    aligned.current = false;
+    if (focused) host.current?.scrollIntoView?.({ block: 'start' });
+  }, [focused, mark?.y0, mark?.x0]);
+  useEffect(() => {
+    // 回收或重画不会再次抢走用户的滚动位置。
+    if (!focused || !ready || aligned.current) return;
+    aligned.current = true;
+    topMark.current?.scrollIntoView?.({ block: 'start' });
+  }, [focused, ready, mark?.y0, mark?.x0]);
 
   useEffect(() => {
     const node = canvas.current;
-    if (!requested || !node) return undefined;
-    setFailed(false);
-    if (renderedZoom.current !== undefined && (!visible || renderedZoom.current === zoom)) return undefined;
+    if (!requested || rendered.current?.pdf !== pdf) {
+      textTask.current?.cancel();
+      textTask.current = undefined;
+      rendered.current = undefined;
+    }
+    if (!requested || !node || rendered.current?.zoom === zoom) return;
     const lifetime = new AbortController();
     const renderSignal = AbortSignal.any([lifetime.signal, signal]);
     let newText: RenderTask | undefined;
@@ -107,7 +115,7 @@ export function PdfPage({
               : undefined;
           const size = await renderPdfPage(
             pdf,
-            page,
+            sourcePage,
             buffer,
             renderSignal,
             window.devicePixelRatio * zoom,
@@ -121,8 +129,9 @@ export function PdfPage({
           context.drawImage(buffer, 0, 0);
           textTask.current ??= newText;
           newText = undefined;
-          renderedZoom.current = zoom;
-          setWidth(size.width);
+          rendered.current = { pdf, zoom };
+          setFailed(false);
+          setSize(size);
           onWidth?.(size.width);
           setReady(true);
         } finally {
@@ -138,15 +147,27 @@ export function PdfPage({
       lifetime.abort();
       newText?.cancel();
     };
-  }, [pdf, page, requested, visible, zoom, signal, attempt, onWidth]);
+  }, [pdf, sourcePage, requested, zoom, signal, attempt, onWidth]);
+
+  useEffect(() => {
+    const node = canvas.current;
+    return () => {
+      if (node) node.width = node.height = 0;
+    };
+  }, [requested]);
 
   return (
     <div ref={host} className="kw-pdf-page" data-pdf-page={page}>
       {!failed && !ready ? (
         <div
-          className="kw-pdf-placeholder"
+          className={size ? 'kw-pdf-placeholder kw-zoom-surface' : 'kw-pdf-placeholder'}
           aria-label={`第 ${page} 页加载中`}
-          style={ratio ? { aspectRatio: `1 / ${ratio}` } : undefined}
+          style={
+            {
+              aspectRatio: aspect ? `1 / ${aspect}` : undefined,
+              '--document-zoom-width': width ? `${width}px` : undefined,
+            } as React.CSSProperties
+          }
         />
       ) : null}
       {failed ? (
@@ -156,35 +177,40 @@ export function PdfPage({
             color="secondary"
             variant="outline"
             size="sm"
-            onClick={() => setAttempt((value) => value + 1)}
+            onClick={() => {
+              setFailed(false);
+              setAttempt((value) => value + 1);
+            }}
           >
             重试
           </Button>
         </div>
       ) : null}
-      <div
-        className="kw-pdf-surface kw-zoom-surface"
-        data-zoom-surface
-        style={{ '--document-zoom-width': `${width ?? 0}px` } as React.CSSProperties}
-        hidden={!ready}
-      >
-        <canvas ref={canvas} className="kw-pdf-canvas" role="img" aria-label={`第 ${page} 页`} />
-        {(marks ?? []).map((box, index) => (
-          <div
-            key={`${box.x0}-${box.y0}-${index}`}
-            ref={index === top ? topMark : undefined}
-            className="kw-pdf-mark"
-            data-pdf-mark
-            style={{
-              left: `${box.x0 * 100}%`,
-              top: `${box.y0 * 100}%`,
-              width: `${(box.x1 - box.x0) * 100}%`,
-              height: `${(box.y1 - box.y0) * 100}%`,
-            }}
-          />
-        ))}
-        <div ref={text} className="kw-pdf-text" />
-      </div>
+      {requested ? (
+        <div
+          className="kw-pdf-surface kw-zoom-surface"
+          data-zoom-surface
+          style={{ '--document-zoom-width': `${width ?? 0}px` } as React.CSSProperties}
+          hidden={!ready}
+        >
+          <canvas ref={canvas} className="kw-pdf-canvas" role="img" aria-label={`第 ${page} 页`} />
+          {(marks ?? []).map((box, index) => (
+            <div
+              key={`${box.x0}-${box.y0}-${index}`}
+              ref={index === top ? topMark : undefined}
+              className="kw-pdf-mark"
+              data-pdf-mark
+              style={{
+                left: `${box.x0 * 100}%`,
+                top: `${box.y0 * 100}%`,
+                width: `${(box.x1 - box.x0) * 100}%`,
+                height: `${(box.y1 - box.y0) * 100}%`,
+              }}
+            />
+          ))}
+          <div ref={text} className="kw-pdf-text" />
+        </div>
+      ) : null}
     </div>
   );
 }

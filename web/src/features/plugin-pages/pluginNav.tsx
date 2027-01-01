@@ -10,7 +10,8 @@ export function usePluginNav(): readonly NavItem[] {
   const menus = usePluginPages((s) => s.menus);
   return useMemo(
     () =>
-      menus.map(({ id, label }) => ({
+      menus.map(({ id, label, onDevice, defaultHidden }) => ({
+        defaultHidden,
         to: pluginPath(id),
         label,
         icon: (
@@ -18,7 +19,9 @@ export function usePluginNav(): readonly NavItem[] {
             <PluginPlace slot="sidebar.panellist" entryKey={id} given={ICON} />
           </span>
         ),
-        note: '来自插件，装了的人才看得到',
+        note: onDevice
+          ? '来自插件，网页端不可用，请在插件管理中查看试装和适用范围'
+          : '插件独立入口，仅已安装的成员可见',
       })),
     [menus],
   );

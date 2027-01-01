@@ -6,7 +6,6 @@ Logo 只收常见图片：PNG、JPEG、WebP、SVG，按文件头核对类型，�
 SVG 能带脚本，除了这里拒掉脚本、事件属性、外部实体，下载接口还加了 CSP sandbox，直接打开也执行不了。
 """
 
-import re
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -14,6 +13,7 @@ from datetime import UTC, datetime
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
+from ..svg import has_active_content, has_svg_root
 from .models import SINGLETON_ID, SystemBrand
 
 DEFAULT_NAME = "KnowWork"
@@ -24,13 +24,6 @@ MAX_PERSONA_LENGTH = 2000
 # 只给预设，不开放自定义色值：预设的几种都核对过白字的对比度
 DEFAULT_THEME = "default"
 THEMES = ("blue", "green", "orange")
-
-# SVG 里不许出现的东西：脚本、事件属性、外链脚本、内嵌 HTML、DOCTYPE 与实体（防实体膨胀）
-_SVG_FORBIDDEN = re.compile(
-    rb"<\s*script|<\s*foreignobject|<!doctype|<!entity|\son[a-z]+\s*=|javascript:|data:text/html",
-    re.IGNORECASE,
-)
-_SVG_ROOT = re.compile(rb"^\s*(<\?xml[^>]*\?>\s*)?(<!--.*?-->\s*)*<svg[\s>]", re.IGNORECASE | re.DOTALL)
 
 
 class Forbidden(Exception):
@@ -96,9 +89,8 @@ def logo_type_of(data: bytes) -> str:
         return "image/jpeg"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
         return "image/webp"
-    head = data[:4096]
-    if _SVG_ROOT.match(head):
-        if _SVG_FORBIDDEN.search(data):
+    if has_svg_root(data):
+        if has_active_content(data):
             raise InvalidBrand("SVG 里不能带脚本、事件或外部内容，请导出成普通 SVG 或 PNG")
         return "image/svg+xml"
     raise InvalidBrand("Logo 只支持 PNG、JPEG、WebP 或 SVG")

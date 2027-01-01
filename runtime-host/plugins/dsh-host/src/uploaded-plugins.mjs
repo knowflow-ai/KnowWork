@@ -17,6 +17,7 @@
  * 已经加载的模块 Node 卸不掉，留在内存里，交付侧在维护窗口重启宿主就清了。
  */
 
+import { hostAccess } from './host-access.mjs'
 import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readlinkSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { mkdtemp } from 'node:fs/promises'
@@ -126,7 +127,8 @@ export function createUploadedPlugins(ctx, options = {}) {
 
   async function download(ref) {
     const response = await fetchImpl(`${baseUrl}/${ref.digest}`, {
-      headers: { authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS),
+      redirect: 'error',
+      headers: { ...await hostAccess.headers(), authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(TIMEOUT_MS),
     })
     if (!response.ok) {
       throw new UploadUnavailable(ref.name, response.status === 404 ? '业务服务里没有这份包' : `取包失败（${response.status}）`)

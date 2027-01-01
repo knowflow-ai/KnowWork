@@ -24,6 +24,9 @@ function statusOf(skill: Skill): string {
   const submission = submissionState(skill);
   return [
     state.text === '已启用' ? undefined : state.text,
+    skill.enabled && !skill.inactive && skill.published?.userInvocable === false
+      ? '智能体按需要自己用'
+      : undefined,
     hasPending(skill)
       ? '已提交，等管理员审核'
       : submission
@@ -80,7 +83,9 @@ export function MySkillCard({
     ...(hasPending(skill)
       ? [{ key: 'withdraw', label: '撤回提交', onClick: () => void withdraw.run(skill) }]
       : []),
-    ...(canSubmit(skill) ? [{ key: 'submit', label: '提交给空间', onClick: () => setSubmitting(true) }] : []),
+    ...(canSubmit(skill)
+      ? [{ key: 'submit', label: '提交给管理员审核', onClick: () => setSubmitting(true) }]
+      : []),
     { key: 'replace', label: '上传新版本', onClick: () => picker.current?.open() },
     { key: 'delete', label: '删除', danger: true, onClick: () => void remove() },
   ];
@@ -98,7 +103,8 @@ export function MySkillCard({
           启用
         </Button>
       );
-    return skill.inactive ? null : <UseButton row={row} />;
+    if (skill.inactive || skill.published?.userInvocable === false) return null;
+    return <UseButton row={row} />;
   };
   return (
     <>
@@ -122,8 +128,8 @@ export function MySkillCard({
         onOpen={() => setViewing(true)}
         actions={
           <>
-            {primary()}
             <RowActions menu actions={more} label={`「${row.title}」的更多操作`} />
+            {primary()}
           </>
         }
       />

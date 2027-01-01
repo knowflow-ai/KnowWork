@@ -7,6 +7,7 @@ import {
   type PluginTarget,
   type PluginUpdate,
   type UploadStatus,
+  type UploadedPlugin,
 } from '../../../api/plugins';
 import type { DescriptionItem } from '../../../ui/DescriptionList';
 
@@ -35,6 +36,7 @@ export function placementFacts(plugin: {
 }
 
 export interface Trialed {
+  readonly trialPassed?: boolean;
   readonly status: UploadStatus;
   readonly reason: string;
   readonly tools: readonly string[];
@@ -51,11 +53,26 @@ export const CHECKING_REFRESH_MS = 2000;
 
 /** 详情里空间插件的试装结果和新增的工具。没开试装时服务端不试装，只在桌面端跑（个人插件只给本机，调用方不给它算这一项） */
 export function trialFacts(plugin: Trialed, cloudAvailable: boolean): readonly DescriptionItem[] {
-  if (!cloudAvailable)
+  if (plugin.update?.retrial) {
+    return [
+      {
+        key: 'trial',
+        label: '试装',
+        value:
+          plugin.update.status === 'checking'
+            ? '正在重新试装'
+            : '补试装未通过，' + (plugin.update.reason || '没有给出原因'),
+      },
+    ];
+  }
+  if (!cloudAvailable && !plugin.trialPassed)
     return [{ key: 'trial', label: '试装', value: '没有在服务端试装：这个部署没有开启插件试装' }];
   if (plugin.status === 'checking') return [{ key: 'trial', label: '试装', value: '正在试装' }];
   if (plugin.status === 'failed')
     return [{ key: 'trial', label: '试装', value: `没通过：${plugin.reason || '没有给出原因'}` }];
+  if (plugin.trialPassed === undefined)
+    return [{ key: 'trial', label: '试装', value: '服务端未提供检查记录' }];
+  if (plugin.trialPassed === false) return [{ key: 'trial', label: '试装', value: '当前版本没有通过记录' }];
   return [
     { key: 'trial', label: '试装', value: '通过' },
     {
@@ -69,7 +86,7 @@ export function trialFacts(plugin: Trialed, cloudAvailable: boolean): readonly D
   ];
 }
 
-const PLACE_TEXT = { page: '左栏菜单和整页', pane: '对话右侧' } as const;
+const PLACE_TEXT = { page: '独立页面', pane: '对话右侧' } as const;
 
 /** 有我们显示得出来的页面 */
 export const hasPage = (plugin: { readonly page?: PluginPageInfo }) => (plugin.page?.places.length ?? 0) > 0;
@@ -111,4 +128,49 @@ export function pageFacts({
     ...listed('pageIgnored', '这里不显示的位置', page.ignored),
     ...settings,
   ];
+}
+
+/** 当前版本是否能在网页端使用。已上架、固定到侧栏都不意味着包已通过试装。 */
+export function webAvailability(p: UploadedPlugin, cloudAvailable: boolean): string {
+  if (p.fetching) return '网页端待检查';
+  if (p.status === 'checking' || (p.update?.retrial && p.update.status === 'checking')) return '网页端试装中';
+  if (p.status === 'failed' || (p.update?.retrial && p.update.status === 'failed')) return '网页端试装未通过';
+  if (!p.targets.includes('cloud') || p.cloudBlockers.length) return '仅限桌面端';
+  if (!p.trialPassed && !cloudAvailable) return '网页端不可用，服务端试装已关闭';
+  if (p.trialPassed === false) return '网页端不可用，当前版本尚未试装';
+  if (p.trialPassed === undefined) return '网页端试装状态未知';
+  if (p.mode === 'off') return '网页端未上架';
+  if (p.mode === 'optional') return '网页端可用，成员需自行安装';
+  return '网页端可用';
+}
+
+export function canRetryTrial(p: UploadedPlugin, cloudAvailable: boolean): boolean {
+  return (
+    cloudAvailable &&
+    p.trialPassed === false &&
+    p.hasArchive !== false &&
+    !p.cloudBlockers.length &&
+    !p.fetching &&
+    p.status !== 'checking' &&
+    (!p.update || (p.update.retrial === true && p.update.status === 'failed'))
+  );
+}
+
+/** 检查新包期间旧版本仍可用。补试装针对同一个包，需要单独提示。 */
+function webStatus(p: UploadedPlugin, cloudAvailable: boolean): string {
+  if (p.fetching) return '待检查';
+  const status = p.update?.retrial ? p.update.status : p.status;
+  if (status === 'checking') return '检查中';
+  if (status === 'failed') return '未通过';
+  if (!p.targets.includes('cloud') || p.cloudBlockers.length) return '不支持';
+  if (p.trialPassed) return '可用';
+  if (!cloudAvailable) return '检查已关闭';
+  return p.trialPassed === false ? '待检查' : '待确认';
+}
+
+/** 桌面端也能用已通过检查的服务端插件。当前版本仍在本机可用时，补试装不影响它。 */
+export function pluginPlatforms(p: UploadedPlugin, cloudAvailable: boolean) {
+  const web = webStatus(p, cloudAvailable);
+  if (p.status !== 'ready' || p.fetching || web === '可用') return { web, desktop: web };
+  return { web, desktop: p.targets.includes('device') ? '仅本机运行' : '不可用' };
 }

@@ -9,12 +9,12 @@ import { usePluginRows, type PluginRow } from './rows';
 import { useRowUse } from './usePluginActions';
 
 export function PinnedPlugins({ collapsed }: { readonly collapsed: boolean }) {
-  const { rows } = usePluginRows();
+  const { rows } = usePluginRows({ inSidebar: true });
   const { actionOf } = useRowUse();
   const location = useLocation();
   const here = `${location.pathname}${location.search}`;
   const pins = rows.flatMap((row: PluginRow): readonly SidebarPin[] => {
-    const use = row.pinned && row.installed ? actionOf(row) : undefined;
+    const use = row.pinned && row.installed && !row.menuPosition ? actionOf(row) : undefined;
     if (!use) return [];
     return [
       {

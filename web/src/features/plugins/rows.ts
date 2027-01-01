@@ -14,6 +14,9 @@ import {
   type MyPlugin,
   type MyUpload,
 } from '../../api/plugins';
+import { useMenuSetting } from '../../layout/menuSetting';
+import { arrangeMenu, fixedLabel } from '../../layout/menu';
+import { usePluginNav } from '../plugin-pages/pluginNav';
 import type { MentionPreset } from '../../api/mentions';
 import { slotItems } from '../../slots/registry';
 import { currentWorkspaceId } from '../../stores/workspace';
@@ -22,7 +25,6 @@ import {
   capabilitiesText,
   CHECKING_REFRESH_MS,
   pageFacts,
-  targetsText,
   trialFacts,
   type Trialed,
 } from '../admin/plugins/labels';
@@ -35,13 +37,6 @@ import { pluginPath, usePluginPages, loadedViews, type PluginViews } from '../pl
 import { pluginTitle } from './title';
 
 export type PluginSource = 'builtin' | 'workspace' | 'personal';
-
-const SOURCE_TEXT: Record<PluginSource, string> = {
-  // 员工只要分清「空间给的」和「自己装的」；预置是来源，只在管理后台写
-  builtin: '空间提供',
-  workspace: '空间提供',
-  personal: '自己装的',
-};
 
 /** 卡片上直接用起来的按钮：去它的整页，或进新对话，带着点名、命令、要在右边打开的插件 */
 export interface PluginUse {
@@ -58,7 +53,7 @@ export interface PluginRow {
   readonly name: string;
   readonly title: string;
   readonly source: PluginSource;
-  /** 卡片名字下面那行：来源 · 版本 */
+  /** 卡片名字下面那行说明用法 */
   readonly meta: string;
   readonly description: string;
   /** 市场里按它筛；没填为空 */
@@ -87,6 +82,11 @@ export interface PluginRow {
   readonly hasSettings?: boolean;
   /** 从卡片直接用；这会儿在这里用不了的没有 */
   readonly use?: PluginUse;
+  /** 同一页面有独立入口时不重复固定。 */
+  readonly menuPosition?: string;
+  /** 管理员隐藏父菜单时，保留原固定选择，但不提供新的固定入口。 */
+  readonly pinParent: string | undefined;
+  readonly chatUse?: PluginUse;
   /** 自己装的：已经提交给管理员 */
   readonly submitted: boolean;
   /** 在我的侧栏里（管理员给所有人固定的，或自己固定的） */
@@ -109,6 +109,7 @@ const onlyOnDesktop = (inCloud: boolean, device: string | undefined) => !inCloud
 
 /** 「已安装」里自己要知道的：改过的新版本还在试装或没通过（原来那一版照常在用）、提交到哪一步 */
 function progressOf(upload: MyUpload): string | undefined {
+  if (upload.update?.retrial) return upload.update.status === 'checking' ? '正在重新试装…' : '补试装未通过';
   if (upload.update?.status === 'checking')
     return upload.scope === 'personal' ? '正在下载新版本…' : '新版本试装中…';
   if (upload.update?.status === 'failed') return '新版本没通过';
@@ -122,17 +123,16 @@ function uploadStatus(upload: MyUpload, desktopOnly: boolean): string {
   if (upload.status === 'failed') return '没通过';
   return join(
     upload.scope === 'personal' && !upload.enabled ? '已停用' : undefined,
-    desktopOnly ? '在桌面端用' : undefined,
+    desktopOnly ? '仅桌面端可用' : undefined,
     progressOf(upload),
   );
 }
 
 /**
- * 能在云端对话里用：开着、没被禁用、试装通过、适用于云端、部署开了试装（空间插件试装通过才进共享宿主；个人插件只给本机，
- * 不会适用于云端）
+ * 云端只认当前包通过试装的记录。连接旧服务时保留原先的部署开关判断。
  */
 export function usableInCloud(upload: MyUpload, cloudAvailable: boolean): boolean {
-  return isOn(upload) && cloudAvailable && upload.targets.includes('cloud');
+  return isOn(upload) && (upload.trialPassed ?? cloudAvailable) && upload.targets.includes('cloud');
 }
 
 /** 有没有设置页，这会儿能在桌面端打开的。自己装的都有：更新在那里 */
@@ -150,21 +150,24 @@ function uploadUse(
   cloudAvailable: boolean,
   device: string | undefined,
   view: PluginViews | undefined,
+  chatOnly = false,
 ): PluginUse | undefined {
   const cloud = usableInCloud(upload, cloudAvailable);
   if (!cloud && (device === undefined || !isOn(upload) || !upload.targets.includes('device')))
     return undefined;
-  if (view?.page) return { to: pluginPath(view.page) };
+  if (!chatOnly && view?.page) return { to: pluginPath(view.page) };
   const to = cloud || device === undefined ? '/chat' : `/chat?place=${encodeURIComponent(device)}`;
   if (view?.pane) return { to, state: { openPlugin: { plugin: upload.id } } };
   const named: PluginUse = {
     to,
     state: { mentions: [{ type: 'plugin', id: upload.id, name: pluginTitle(upload) }] },
   };
-  if (view !== undefined || !upload.page?.places.length) return named;
+  if (chatOnly || !upload.page?.places.length) return named;
   const settle = async () => {
     const loaded = await loadedViews(upload.id);
-    return (loaded && uploadUse(upload, cloudAvailable, device, loaded)) ?? named;
+    if (!loaded?.page && !loaded?.pane) throw new Error('插件页面未能加载，请刷新后重试');
+    if (loaded.page) return { to: pluginPath(loaded.page) };
+    return { to, state: { openPlugin: { plugin: upload.id } } };
   };
   return { ...named, settle };
 }
@@ -177,12 +180,11 @@ function builtinUse(
 ): PluginUse | undefined {
   const local = !plugin.targets.includes('cloud');
   if (!plugin.enabled || (local && device === undefined)) return undefined;
+  const to = local && device !== undefined ? `/chat?place=${encodeURIComponent(device)}` : '/chat';
   const command = plugin.commands[0];
-  if (command) return { to: '/chat', state: { text: `/${command.name} ` } };
+  if (command) return { to, state: { text: `/${command.name} ` } };
   if (!mentionable.some((item) => item.id === plugin.key)) return undefined;
   const mentions: NewChatState['mentions'] = [{ type: 'plugin', id: plugin.key, name: plugin.name }];
-  // 只适用于本机的进本机新对话
-  const to = local && device !== undefined ? `/chat?place=${encodeURIComponent(device)}` : '/chat';
   return { to, state: { mentions } };
 }
 
@@ -191,17 +193,32 @@ function uploadRow(
   cloudAvailable: boolean,
   device: string | undefined,
   view: PluginViews | undefined,
+  menu: ReadonlyMap<string, string>,
+  pinParent: string | undefined,
 ): PluginRow {
   const title = pluginTitle(upload);
   const use = uploadUse(upload, cloudAvailable, device, view);
-  const desktopOnly = onlyOnDesktop(cloudAvailable && upload.targets.includes('cloud'), device);
+  const supportsCloud = (upload.trialPassed ?? cloudAvailable) && upload.targets.includes('cloud');
+  const desktopOnly = upload.targets.includes('device') && onlyOnDesktop(supportsCloud, device);
   const personal = upload.scope === 'personal';
+  const page = !!view?.page || !!upload.page?.places.includes('page');
+  const chatUse =
+    page && (view?.pane || upload.hasChatTools || upload.tools.length)
+      ? uploadUse(upload, cloudAvailable, device, view, true)
+      : undefined;
+  const menuPosition = view?.page ? menu.get(pluginPath(view.page)) : undefined;
   return {
     id: upload.id,
     name: upload.name,
     title,
     source: upload.scope,
-    meta: join(SOURCE_TEXT[upload.scope], upload.version),
+    meta: join(
+      page ? '独立页面' : view?.pane || upload.page?.places.includes('pane') ? '对话侧栏' : '对话工具',
+      personal ? '仅自己可用' : undefined,
+    ),
+    pinParent,
+    menuPosition,
+    chatUse,
     description: upload.description,
     category: upload.category,
     // 试装没通过的装上也用不了，不列进市场
@@ -213,7 +230,9 @@ function uploadRow(
       ? { fetching: true }
       : {}),
     ...(personal && upload.status === 'ready' && !upload.enabled && !upload.blocked ? { stopped: true } : {}),
-    status: uploadStatus(upload, desktopOnly),
+    status:
+      uploadStatus(upload, desktopOnly) ||
+      (!supportsCloud && !upload.targets.includes('device') ? '暂不可用' : ''),
     ...(desktopOnly ? { desktopOnly } : {}),
     // 自己装的不试装：还没好就是在从 npm 下载
     ...(upload.status !== 'ready'
@@ -221,7 +240,9 @@ function uploadRow(
       : {}),
     ...(upload.update?.status === 'failed'
       ? {
-          updateFailed: `新版本${upload.update.version ? ` ${upload.update.version} ` : ''}没通过检查，还在用原来那一版：${upload.update.reason || '没有给出原因'}`,
+          updateFailed: upload.update.retrial
+            ? `补试装未通过，${upload.update.reason || '没有给出原因'}`
+            : `新版本${upload.update.version ? ` ${upload.update.version} ` : ''}没通过检查，还在用原来那一版：${upload.update.reason || '没有给出原因'}`,
         }
       : {}),
     ...(hasSettings(upload) ? { hasSettings: true } : {}),
@@ -242,7 +263,16 @@ function uploadRow(
           label: '来源',
           value: upload.scope === 'personal' ? '你自己装的，只有你能用' : '空间提供（管理员上架的）',
         },
-        { key: 'targets', label: '适用于', value: targetsText(upload.targets) },
+        ...(menuPosition ? [{ key: 'menu', label: '所在菜单', value: menuPosition }] : []),
+        {
+          key: 'targets',
+          label: '可用位置',
+          value: supportsCloud
+            ? '网页端和桌面端'
+            : upload.targets.includes('device')
+              ? '仅桌面端'
+              : '当前版本尚未通过服务器检查',
+        },
         { key: 'capabilities', label: '用到的能力', value: capabilitiesText(upload.capabilities) },
         // 个人插件只给本机对话用，不在服务端试装
         ...(upload.scope === 'personal' ? [] : trialFacts(upload, cloudAvailable)),
@@ -254,7 +284,7 @@ function uploadRow(
 }
 
 /** 插件页两个页签共用；还有在下载、试装的，隔一会儿刷新 */
-export function usePluginRows() {
+export function usePluginRows({ inSidebar = false }: { readonly inSidebar?: boolean } = {}) {
   const client = useQueryClient();
   const workspaceId = currentWorkspaceId();
   const builtin = useQuery({ queryKey: myBuiltinKey(workspaceId), queryFn: listMyPlugins });
@@ -267,6 +297,14 @@ export function usePluginRows() {
   const { options } = useMentionOptions();
   const device = slotItems('chat.sources').find((source) => !source.server)?.id;
   const views = usePluginPages((pages) => pages.views);
+  // 固定项挂在侧栏查询的下方。只订阅父级的缓存，加载失败时避免反复重试和挂载。
+  const setting = useMenuSetting(!inSidebar).data ?? null;
+  const { main, more } = arrangeMenu(usePluginNav(), setting);
+  const parent = setting?.find((item) => item.key === '/plugins');
+  const pinParent = parent?.place === 'hidden' ? undefined : (parent?.label ?? '插件');
+  const menu = new Map<string, string>();
+  for (const item of main) menu.set(item.to, `一级菜单「${item.label}」`);
+  for (const item of more) menu.set(item.to, `「${fixedLabel(setting, '@more')}」中的「${item.label}」`);
   const refresh = () =>
     Promise.all([
       client.invalidateQueries({ queryKey: myBuiltinKey(workspaceId) }),
@@ -287,13 +325,14 @@ export function usePluginRows() {
               name: p.key,
               title: p.name,
               source: 'builtin',
-              meta: SOURCE_TEXT.builtin,
+              pinParent,
+              meta: p.targets.includes('cloud') ? '对话工具' : '需要访问这台电脑',
               description: p.description,
               category: p.category,
               market: true,
               installed: p.enabled,
               enabled: p.enabled,
-              status: desktopOnly ? '在桌面端用' : '',
+              status: desktopOnly ? '仅桌面端可用' : '',
               ...(desktopOnly ? { desktopOnly } : {}),
               ...(p.enabled && p.ownSettings ? { hasSettings: true } : {}),
               submitted: false,
@@ -302,12 +341,18 @@ export function usePluginRows() {
               toggle: (enabled) => switchMyPlugin(p.key, enabled),
               pin: (pinned) => pinMyPlugin(p.key, pinned),
               view: builtinDetailView(p, [
-                { key: 'targets', label: '适用于', value: targetsText(p.targets) },
+                {
+                  key: 'targets',
+                  label: '可用位置',
+                  value: p.targets.includes('cloud') ? '网页端和桌面端' : '仅桌面端，需访问本机',
+                },
               ]),
               ...(use ? { use } : {}),
             };
           }),
-          ...uploads.data.plugins.map((p) => uploadRow(p, uploads.data.cloudAvailable, device, views[p.id])),
+          ...uploads.data.plugins.map((p) =>
+            uploadRow(p, uploads.data.cloudAvailable, device, views[p.id], menu, pinParent),
+          ),
         ]
       : [];
   return {

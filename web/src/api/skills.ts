@@ -35,6 +35,7 @@ export interface SkillFile {
 }
 
 export interface SkillManifest {
+  readonly userInvocable?: boolean;
   readonly name: string;
   readonly description: string;
   readonly version: string;
@@ -124,6 +125,7 @@ function parseManifest(value: unknown): SkillManifest | null {
     name: str(value.name) ?? '',
     description: str(value.description) ?? '',
     version: str(value.version) ?? '',
+    userInvocable: value.userInvocable !== false,
     allowedTools: strings(value.allowedTools),
     completionTools: strings(value.completionTools),
     unlocks: strings(value.unlocks),

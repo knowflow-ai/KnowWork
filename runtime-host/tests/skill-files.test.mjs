@@ -54,6 +54,16 @@ function memoryFs() {
   return fs
 }
 
+test('超过一万个附带文件仍逐个校验并完整加载', () => {
+  const sha256 = digestOf('x')
+  const files = Array.from({ length: 10_001 }, (_, i) => ({ path: `f${i}.md`, content: 'eA==', sha256 }))
+  const loaded = filesOf({ files }, 'demo')
+  assert.equal(loaded.length, files.length)
+  assert.equal(loaded.at(-1).path, 'f10000.md')
+  files.at(-1).sha256 = digestOf('y')
+  assert.throws(() => filesOf({ files }, 'demo'), /f10000.md 校验失败/)
+})
+
 test('附带文件：路径安全、不重复、内容按随附的 SHA-256 核对，不合格整份拒绝', () => {
   const item = (path, data = 'x') => ({ path, sha256: digestOf(data), content: Buffer.from(data).toString('base64') })
   const ok = filesOf({ files: [item('scripts/a.py', 'print(1)'), item('b.md')] }, 'demo')
@@ -71,7 +81,6 @@ test('附带文件：路径安全、不重复、内容按随附的 SHA-256 核�
     { files: [item('a.md'), item('a.md')] },
     { files: [{ ...item('a.md'), sha256: digestOf('别的') }] },
     { files: [{ ...item('a.md'), sha256: 'short' }] },
-    { files: Array.from({ length: 10_001 }, (_, i) => item(`f${i}.md`)) },
   ]
   for (const body of bad) assert.throws(() => filesOf(body, 'demo'), SkillCatalogError, JSON.stringify(body).slice(0, 80))
 })

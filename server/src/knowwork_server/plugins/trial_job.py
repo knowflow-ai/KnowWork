@@ -65,6 +65,9 @@ async def _settle_pending(session: AsyncSession, workspace_id: str, plugin_id: s
         return
     if ok:
         for key in STAGED_FIELDS:
+            # 同包补试装期间管理员可能收窄适用范围，保留其最新设置。
+            if key == "targets" and pending.get("previous_targets") not in (None, row.targets):
+                continue
             if key in pending:
                 setattr(row, key, pending[key])
         row.status, row.status_reason, row.tool_names, row.pending = STATUS_READY, "", list(tools), None

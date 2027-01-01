@@ -106,6 +106,7 @@ def test_happy_path_prepares_env_and_waits_for_ready(sandbox, ready_server):
     # 默认带上沙箱叠加文件：沙箱镜像是里面的一个普通服务，和其他服务一起拉、一起启动
     assert "docker-compose.sandbox.yml" in calls and "--profile" not in calls
     assert "up -d" in calls
+    assert env["KNOWWORK_PLUGIN_TRIAL"] == "docker"
 
 
 def test_no_sandbox_drops_overlay_and_sandbox_image(sandbox, ready_server):
@@ -200,7 +201,8 @@ def test_warns_when_http_meets_secure_cookie(sandbox, ready_server):
 def test_existing_env_values_are_kept(sandbox, ready_server):
     deploy = sandbox[0]
     _run(sandbox, port=ready_server)
-    first = (deploy / ".env").read_text()
+    first = (deploy / ".env").read_text().replace("KNOWWORK_PLUGIN_TRIAL=docker", "KNOWWORK_PLUGIN_TRIAL=off")
+    (deploy / ".env").write_text(first)
     _run(sandbox, port=ready_server)
     assert (deploy / ".env").read_text() == first
 

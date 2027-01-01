@@ -187,3 +187,31 @@ describe('模型 → 文档解析', () => {
     expect(await screen.findByText(/现在保存的部署方式用不了/)).toBeInTheDocument();
   });
 });
+
+it('自动识别 4.5.8，切换为档位选择，保存不带旧版 VLM 地址', async () => {
+  const calls = routeFetch({
+    'GET /api/auth/me': jsonResponse(ME),
+    [`GET ${PATH}`]: jsonResponse({ ...ENV, server_url: 'http://old:30000' }),
+    [`POST ${PATH}/test`]: jsonResponse({
+      ok: true,
+      version: '4.5.8',
+      message: 'MinerU 4.5.8 可访问',
+      tiers: ['flash', 'standard', 'advanced'],
+    }),
+    [`PUT ${PATH}`]: jsonResponse({ ...ENV, source: 'settings', backend: 'v4-advanced' }),
+  });
+  renderWithApp(<ParserTab />);
+  await userEvent.click(await screen.findByRole('button', { name: '测试连接' }));
+  await screen.findByText('MinerU 4.5.8 可访问');
+  expect(screen.getByText(/服务端并发请在 MinerU 部署时配置/)).toBeInTheDocument();
+  expect(screen.queryByLabelText('VLM 服务地址')).not.toBeInTheDocument();
+  expect(screen.queryByText('识别语言')).not.toBeInTheDocument();
+  expect(screen.getByText('Advanced')).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: '保存' }));
+  await waitFor(() =>
+    expect(calls.find('PUT', PATH)[0]?.body).toMatchObject({ backend: 'v4-advanced', server_url: '' }),
+  );
+  expect(await screen.findByText('Advanced')).toBeInTheDocument();
+  await userEvent.clear(screen.getByLabelText('MinerU 地址'));
+  expect(screen.getByLabelText('VLM 服务地址')).toBeInTheDocument();
+});

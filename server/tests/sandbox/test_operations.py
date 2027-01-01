@@ -4,9 +4,9 @@ import asyncio
 
 import pytest
 
-from knowwork_server.sandbox import scripts
+from knowwork_server.sandbox import pdf_batches, scripts
 from knowwork_server.sandbox.containers import SandboxKey
-from knowwork_server.sandbox.contract import SandboxError, SandboxFile, SandboxTooLarge
+from knowwork_server.sandbox.contract import PdfBatches, SandboxError, SandboxFile, SandboxTooLarge
 from knowwork_server.sandbox.execution import WATCHDOG_GRACE_SECONDS
 from knowwork_server.workpath import parse
 
@@ -196,3 +196,112 @@ async def test_docker_unavailable_maps_to_generic_message(make, status):
         await _touch(module)
     assert str(caught.value) == "沙箱服务暂时不可用，请稍后再试"
     assert SandboxKey.of(WS, SID).name not in str(caught.value)
+
+
+async def test_preview_limits_do_not_change_attachment_limits(make):
+    from knowwork_server.documents.preview import DEFAULT_LIMITS
+    from knowwork_server.sandbox import SandboxSettings
+
+    mib = 1024 * 1024
+    settings = SandboxSettings()
+    assert settings.preview_input_limit == DEFAULT_LIMITS.max_pdf_bytes == 200 * mib
+    assert settings.max_input_bytes == 20 * mib
+    assert DEFAULT_LIMITS.timeout_for(20 * mib) == 180
+    assert DEFAULT_LIMITS.timeout_for(200 * mib) == 600
+    assert SandboxSettings(max_input_bytes=123).preview_input_limit == 123
+    table = {scripts.CONVERT_OFFICE: lambda args: Behavior(stdout=b"%PDF-" + args[-1].encode())}
+    _, module = make(FakeDocker(responder=script_responder(table)), max_input_bytes=3, max_preview_input_bytes=4)
+    result = await module.sandbox.convert_to_pdf(WS, SID, "pptx", b"1234", max_bytes=10, timeout_seconds=600)
+    assert result == b"%PDF-600"
+    with pytest.raises(SandboxTooLarge):
+        await module.sandbox.convert_to_pdf(WS, SID, "pptx", b"12345", max_bytes=10, timeout_seconds=600)
+    with pytest.raises(SandboxTooLarge):
+        await module.sandbox.put_input(WS, SID, "file", b"1234")
+
+
+async def test_live_pdf_range_protocol(make):
+    from knowwork_server.byte_ranges import ByteRange
+
+    def respond(argv, user):
+        if len(argv) > 3 and argv[3] == scripts.READ_PDF_RANGE:
+            assert argv[4:6] == ["/workspace/file.pdf", "pdf"]
+            return Behavior(stdout=b"209715200 " + b"a" * 64 + b"\nxyz")
+        return Behavior()
+
+    _, module = make(FakeDocker(responder=respond))
+    await _touch(module)
+    part = await module.sandbox.read_pdf_range(WS, SID, parse("file.pdf"), ByteRange(3, 6),
+                                              max_bytes=200 << 20, max_pdf_bytes=200 << 20, timeout_seconds=600)
+    assert (part.data, part.start, part.total) == (b"xyz", 3, 200 << 20)
+
+
+async def test_pdf_batch_stream_handles_fragmented_headers_and_rejects_truncation():
+    import struct
+    from unittest.mock import AsyncMock
+
+    def frame(count, data):
+        return struct.pack("!II", count, len(data)) + data
+
+    first, second, full = frame(3, b"%PDF-one"), frame(1, b"%PDF-two"), frame(0, b"%PDF-full")
+    pipe = AsyncMock()
+    pipe.read.side_effect = [(1, first[:4]), (2, b"warning"), (1, first[4:] + second + full[:10]), (1, full[10:])]
+    publish = AsyncMock()
+    batches = PdfBatches(3, publish)
+    assert await pdf_batches.receive(pipe, batches, 100) == b"%PDF-full"
+    assert [c.args for c in publish.await_args_list] == [(3, b"%PDF-one"), (1, b"%PDF-two")]
+    for bad in (first[:-1], frame(4, b"%PDF-X"), frame(0, b"x"), struct.pack("!II", 1, 101)):
+        pipe.read.side_effect = [(1, bad), None]
+        with pytest.raises(SandboxError):
+            await pdf_batches.receive(pipe, batches, 100)
+
+
+async def test_partial_export_reuses_original_on_failure(make, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    calls = []
+    convert = AsyncMock(side_effect=SandboxError("引擎不可用"))
+    monkeypatch.setattr(pdf_batches, "convert", convert)
+    table = {scripts.CONVERT_OFFICE: lambda args: calls.append(args) or Behavior(stdout=b"%PDF-full")}
+    fake, module = make(FakeDocker(responder=script_responder(table)))
+    result = await module.sandbox.convert_to_pdf(WS, SID, "pptx", b"slides", max_bytes=100, timeout_seconds=600,
+                                                  batches=PdfBatches(3, AsyncMock()), include_hidden_slides=True)
+    assert convert.await_args.args[-1] is True
+    assert calls[0][4] == "pdf:impress_pdf_Export:" + pdf_batches.HIDDEN_SLIDES
+    assert result == b"%PDF-full" and convert.await_args.args[2] == calls[0][0]
+    name = calls[0][0].lstrip("/") + "/in.pptx"
+    assert [tar_payload(data, name) for _, _, data in fake.archives
+            if name in {m.name for m in tar_members(data)}] == [b"slides"]
+
+
+async def test_partial_export_cancellation_cleans_up_original(make, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    convert = AsyncMock(side_effect=asyncio.CancelledError)
+    monkeypatch.setattr(pdf_batches, "convert", convert)
+    fake, module = make()
+    with pytest.raises(asyncio.CancelledError):
+        await module.sandbox.convert_to_pdf(WS, SID, "pptx", b"slides", max_bytes=100, timeout_seconds=12,
+                                            batches=PdfBatches(3, AsyncMock()))
+    assert fake.exec_by_argv(["rm", "-rf", "--", convert.await_args.args[2]]).workdir == "/"
+
+
+async def test_batch_timeout_does_not_start_another_full_conversion(make, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    async def slow(*args):
+        await asyncio.sleep(0.02)
+        raise TimeoutError
+
+    monkeypatch.setattr(pdf_batches, "convert", slow)
+    fallback = False
+
+    def convert(args):
+        nonlocal fallback
+        fallback = True
+        return Behavior(stdout=b"%PDF-full")
+
+    _, module = make(FakeDocker(responder=script_responder({scripts.CONVERT_OFFICE: convert})))
+    with pytest.raises(SandboxError, match="超时"):
+        await module.sandbox.convert_to_pdf(WS, SID, "pptx", b"slides", max_bytes=100, timeout_seconds=0.01,
+                                            batches=PdfBatches(3, AsyncMock()))
+    assert not fallback

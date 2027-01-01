@@ -20,6 +20,7 @@ from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..access.rls import set_workspace
+from ..byte_ranges import ByteRange, FilePart
 from ..conversations.models import Conversation
 from ..jobs import JobKind, cancel, enqueue
 from ..sandbox.contract import SandboxError, SandboxTooLarge, SessionSandbox
@@ -539,7 +540,8 @@ class AttachmentService:
             if row.digest_name and row.digest_digest else ()
         return original + parsed + digest
 
-    async def input_file(self, conversation: Conversation, name: str) -> bytes | None:
+    async def input_file(self, conversation: Conversation, name: str, *,
+                         span: ByteRange | None = None) -> bytes | FilePart | None:
         """附件目录里这个名字的文件（原件、解析出的 Markdown 或导读），从附件存储读：和放进沙箱的是同一份，沙箱空闲回收了
         也在。不是这段对话的附件放进去的（例如知识库取来的文档）、内容已经没了的返回 None，由调用方照旧去沙箱里读。"""
         async with self._tx(conversation.workspace_id) as session:
@@ -553,7 +555,10 @@ class AttachmentService:
                 if placed != name:
                     continue
                 try:
-                    return await self._stores(conversation.workspace_id, scope_of(row)).get(digest, max_bytes=cap)
+                    store = self._stores(conversation.workspace_id, scope_of(row))
+                    if span is not None:
+                        return await store.get_range(digest, span, max_bytes=cap)
+                    return await store.get(digest, max_bytes=cap)
                 except BlobIntegrityError:
                     return None
         return None

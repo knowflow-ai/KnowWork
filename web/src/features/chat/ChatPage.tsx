@@ -17,7 +17,7 @@ import {
 } from '../../api/conversations';
 import { currentAnswerMode, effectiveAnswerMode, useAnswerMode } from '../../stores/answerMode';
 import { NEW_CHAT, useChatModel } from '../../stores/chatModel';
-import { slotItems } from '../../slots/registry';
+import { slotItems, type ChatPresetItem } from '../../slots/registry';
 import { toast } from '../../ui/toastStore';
 import { CONVERSATIONS_KEY } from '../conversations/queries';
 import { useNewChatPlugins } from '../plugins/newChatMenu';
@@ -69,9 +69,12 @@ export interface NewChatState {
   readonly openPlugin?: { readonly plugin: string };
 }
 
-/** 扩展给这个会话预设起的名字；没登记的不标 */
-const presetItem = (key: string | undefined) =>
-  key ? slotItems('chat.presets').find((item) => item.key === key) : undefined;
+// PTC 是智能体的执行方式，由服务端决定。已有会话固定显示智能体，不能切到快速问答。
+const ptc: ChatPresetItem = { key: 'kw-ptc', label: '智能体', description: '在会话沙箱内编写程序并调用工具' };
+function presetItem(key: string | undefined) {
+  if (key === ptc.key) return ptc;
+  return key ? slotItems('chat.presets').find((item) => item.key === key) : undefined;
+}
 
 function NewChat() {
   // 按了发送、对话还在建：标题那块换成刚发的这条和「思考中」，建好跳到对话页接着显示；建不成就换回来（输入框放回文字）
@@ -134,7 +137,11 @@ function NewChat() {
       }),
     );
     try {
-      const { id, firstMessage } = await source.start({
+      const {
+        id,
+        firstMessage,
+        preset: selected = sessionPreset,
+      } = await source.start({
         text,
         attachments,
         mentions,
@@ -150,7 +157,7 @@ function NewChat() {
         state: {
           firstMessage,
           source: source.id,
-          ...(sessionPreset ? { preset: sessionPreset } : {}),
+          ...(selected ? { preset: selected } : {}),
         } satisfies NavigationState,
       });
     } catch (error) {
@@ -168,7 +175,7 @@ function NewChat() {
     opening.current = true;
     const name = draft.attachments.find((item) => item.id === attachmentId)?.name ?? '';
     try {
-      const { id } = await source.start({
+      const { id, preset: selected } = await source.start({
         text: name,
         attachments: [],
         mentions: draft.mentions,
@@ -178,7 +185,12 @@ function NewChat() {
       void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
       useChatModel.getState().carry(NEW_CHAT, id);
       navigate(`/chat/${encodeURIComponent(id)}`, {
-        state: { source: source.id, draft, openAttachment: attachmentId } satisfies NavigationState,
+        state: {
+          source: source.id,
+          draft,
+          openAttachment: attachmentId,
+          ...(selected ? { preset: selected } : {}),
+        } satisfies NavigationState,
       });
     } catch (error) {
       opening.current = false;
@@ -206,14 +218,16 @@ function NewChat() {
           ...(sessionPreset ? { preset: sessionPreset } : {}),
           ...onDraft,
         });
-      const id = source.server ? await startPluginConversation(create) : (await create()).id;
+      const { id, preset: selected = sessionPreset } = source.server
+        ? await startPluginConversation(create)
+        : await create();
       void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
       useChatModel.getState().carry(NEW_CHAT, id);
       navigate(`/chat/${encodeURIComponent(id)}`, {
         state: {
           source: source.id,
           openPlugin: target,
-          ...(sessionPreset ? { preset: sessionPreset } : {}),
+          ...(selected ? { preset: selected } : {}),
         } satisfies NavigationState,
         replace: true,
       });
@@ -254,7 +268,7 @@ function NewChat() {
                 }),
               );
               try {
-                const { id } = await source.start({
+                const { id, preset: selected } = await source.start({
                   text: '',
                   attachments: [],
                   mentions: [],
@@ -264,7 +278,10 @@ function NewChat() {
                 });
                 void client.invalidateQueries({ queryKey: CONVERSATIONS_KEY });
                 navigate(`/chat/${encodeURIComponent(id)}`, {
-                  state: { source: source.id } satisfies NavigationState,
+                  state: {
+                    source: source.id,
+                    ...(selected ? { preset: selected } : {}),
+                  } satisfies NavigationState,
                 });
               } catch (error) {
                 setPending(null);
@@ -404,7 +421,11 @@ function ExistingChat({ conversationId }: { readonly conversationId: string }) {
       return;
     navigate(location.pathname, {
       replace: true,
-      state: { firstMessage: arrived.firstMessage, source: arrived.source } satisfies NavigationState,
+      state: {
+        firstMessage: arrived.firstMessage,
+        source: arrived.source,
+        ...(arrived.preset ? { preset: arrived.preset } : {}),
+      } satisfies NavigationState,
     });
   }, [arrived, location.pathname, navigate]);
   // 这段对话在哪执行：刚建的由新对话页带过来，别的问业务服务。还不知道（或问不到）时按业务服务处理：读的本来就是它，

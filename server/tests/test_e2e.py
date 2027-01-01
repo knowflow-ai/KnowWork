@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 import io
 import json
+import os
 import secrets
 import zipfile
 
@@ -18,6 +19,7 @@ from knowwork_server.conversations.models import RunEvent
 from knowwork_server.conversations.replay import parse_cursor
 from knowwork_server.db.base import in_workspace, make_workspace_sessionmaker
 from knowwork_server.models.tables import UsageRecord
+from knowwork_server.workpath import parse
 
 from .mcp_stub import TOKEN as MCP_TOKEN
 from .mcp_stub import McpStub
@@ -59,7 +61,15 @@ class SseReader:
 
     async def __aenter__(self):
         self.task = asyncio.create_task(self._run())
-        await asyncio.wait_for(self.connected.wait(), 10)
+        # 订阅失败立即暴露原始 HTTP 错误，不让后台任务的异常变成连接超时。
+        self.task.add_done_callback(lambda _: self.connected.set())
+        try:
+            await asyncio.wait_for(self.connected.wait(), 10)
+        except BaseException:
+            await self.__aexit__()
+            raise
+        if self.task.done():
+            self.task.result()
         return self
 
     async def __aexit__(self, *exc):
@@ -91,17 +101,18 @@ def ordering_key(event):
 
 
 @contextlib.asynccontextmanager
-async def stack(db, texts, *, host_port=0):
+async def stack(db, texts, *, host_port=0, sandbox=False, internal_port=0):
     """db 是全新空库的双账号（conftest.app_db）：运行时按生产路径启动，owner 账号迁移并授权，
     业务全程用普通账号（非超级用户、无 BYPASSRLS、非表 owner），行级安全真实生效。"""
     upstream_key = "sk-upstream-" + secrets.token_hex(8)
     upstream = UpstreamStub(texts, api_key=upstream_key)
-    internal_port, public_port, upstream_port = free_port(), free_port(), free_port()
+    internal_port, public_port, upstream_port = internal_port or free_port(), free_port(), free_port()
     model_base_url = f"http://127.0.0.1:{internal_port}/internal/model/v1"
     tools_url = f"http://127.0.0.1:{internal_port}/internal/extensions/tools"
-    host = HostProcess(model_base_url=model_base_url, model_name="default", port=host_port,
-                       extra_env={"KNOWWORK_TOOLS_BASE_URL": tools_url,
-                                  "KNOWWORK_SKILLS_BASE_URL": tools_url.replace("/tools", "/skills")})
+    host_env = {"KNOWWORK_TOOLS_BASE_URL": tools_url, "KNOWWORK_SKILLS_BASE_URL": tools_url.replace("/tools", "/skills")}
+    if sandbox:
+        host_env["KNOWWORK_SANDBOX_BASE_URL"] = tools_url.replace("/tools", "/sandbox")
+    host = HostProcess(model_base_url=model_base_url, model_name="default", port=host_port, extra_env=host_env)
     async with Served(upstream.app(), upstream_port), host:
         settings = Settings(
             database_url=db.app_url, migration_database_url=db.owner_url, app_db_role=db.role,
@@ -140,6 +151,119 @@ async def stored_rows(runtime, cid):
         async with make_workspace_sessionmaker(runtime.engine)() as session:
             return (await session.execute(select(RunEvent).where(RunEvent.conversation_id == cid)
                                           .order_by(RunEvent.seq))).scalars().all()
+
+
+@pytest.mark.skipif(os.environ.get("KNOWWORK_DOCKER_TESTS") != "1" or not os.environ.get("KNOWWORK_SANDBOX_TEST_IMAGE"),
+                    reason="需开启真实 Docker 测试并指定与宿主配套的沙箱镜像")
+async def test_message_writes_through_the_sandbox_pipe(app_db, monkeypatch):
+    """升级 DSH 时，验证宿主上报的摘要能通过业务服务检查，文件确实写进该会话的容器。"""
+    monkeypatch.setenv("KNOWWORK_SANDBOX_DOCKER_ENABLED", "true")
+    monkeypatch.setenv("KNOWWORK_SANDBOX_IMAGE", os.environ["KNOWWORK_SANDBOX_TEST_IMAGE"])
+    monkeypatch.setenv("KNOWWORK_SANDBOX_ALLOW_INTERNET", "false")
+    content = secrets.token_hex(16)
+    steps = [{"tool": "write", "args": {"file_path": "probe.txt", "content": content}},
+             {"tool": "bash", "args": {"command": "cat probe.txt", "description": "读回探测文件"}}, "完成"]
+    async with stack(app_db, steps, sandbox=True) as s:
+        client, headers = s["client"], s["headers"]
+        sandbox = s["runtime"].sandbox.sandbox
+        created = await client.post(CONV, json={}, headers=headers)
+        assert created.status_code == 201, created.text
+        cid = created.json()["id"]
+        try:
+            async with SseReader(client, f"{CONV}/{cid}/events", headers) as sse:
+                sent = await client.post(f"{CONV}/{cid}/messages", json={"text": "验证工作区"}, headers=headers)
+                assert sent.status_code == 202, sent.text
+                events = await sse.until(run_ended(), timeout=90)
+            assert events[-1]["event"] == "run.completed"
+            messages = s["upstream"].requests[-1]["body"]["messages"]
+            results = [m["content"] for m in messages if m["role"] == "tool"]
+            assert len(results) == 2 and content in str(results[-1]), results
+            actual = await sandbox.read_delivered("default", cid, parse("/workspace/probe.txt"), max_bytes=128)
+            assert actual == content.encode()
+        finally:
+            await sandbox.destroy("default", cid)
+
+
+@pytest.mark.skipif(os.environ.get("KNOWWORK_DOCKER_TESTS") != "1" or not os.environ.get("KNOWWORK_SANDBOX_TEST_IMAGE"),
+                    reason="需指定带 SSH 和 PTC 运行时的配套沙箱镜像")
+@pytest.mark.parametrize("review", [False, True])
+async def test_agent_program_uses_session_sandbox(app_db, monkeypatch, review):
+    """正式预设走 HTTP、真实 SSH、模型网关与 SSE。恢复工具结果时不能重复写入。"""
+    monkeypatch.setenv("KNOWWORK_HOST_AUTO_REVIEW_ENABLED", str(review).lower())
+    for key in ("DOCKER_ENABLED", "SSH_ENABLED", "PTC_ENABLED"):
+        monkeypatch.setenv(f"KNOWWORK_SANDBOX_{key}", "true")
+    monkeypatch.setenv("KNOWWORK_SANDBOX_IMAGE", os.environ["KNOWWORK_SANDBOX_TEST_IMAGE"])
+    monkeypatch.setenv("KNOWWORK_SANDBOX_ALLOW_INTERNET", "false")
+    content = secrets.token_hex(12)
+    code = ('inspect(await tools.bash({command:"echo ' + content
+            + ' >> probe.txt && cat probe.txt",description:"验证工作区"}))')
+    steps = [{"tool": "run_code", "args": {"code": code, "description": "测试程序化工具调用"}}]
+    if review:
+        steps.append('{"risk":"low","decision":"allow"}')
+    steps.append("完成")
+    async with stack(app_db, steps, sandbox=True) as s:
+        client, headers = s["client"], s["headers"]
+        sandbox = s["runtime"].sandbox.sandbox
+        created = await client.post(CONV, json={"first_turn": {"answer_mode": "agent"}}, headers=headers)
+        assert created.status_code == 201, created.text
+        cid = created.json()["id"]
+        try:
+            assert created.json()["preset"] == "kw-ptc"
+            url = f"{CONV}/{cid}/messages"
+            refused = await client.post(url, json={"text": "切换", "answer_mode": "quick"}, headers=headers)
+            assert refused.status_code == 409, refused.text
+            assert not s["upstream"].requests
+            async with SseReader(client, f"{CONV}/{cid}/events", headers) as sse:
+                sent = await client.post(url, json={"text": "验证工作区"}, headers=headers)
+                assert sent.status_code == 202, sent.text
+                events = await sse.until(run_ended(), timeout=90)
+            assert events[-1]["event"] == "run.completed", events[-1]
+            calls = s["upstream"].requests
+            assert [tool["function"]["name"] for tool in calls[0]["body"]["tools"]] == ["run_code"]
+            results = [m["content"] for m in calls[-1]["body"]["messages"] if m["role"] == "tool"]
+            assert len(results) == 1 and content in str(results[0]), results
+            actual = await sandbox.read_delivered("default", cid, parse("/workspace/probe.txt"), max_bytes=128)
+            assert actual == (content + "\n").encode()
+            reviews = [r for r in await stored_rows(s["runtime"], cid) if r.kind == "approval/review"]
+            assert len(reviews) == int(review)
+            if review:
+                assert reviews[0].data["outcome"] == "allow"
+                assert reviews[0].data["toolName"] == "bash"
+                assert not reviews[0].ui
+        finally:
+            await sandbox.destroy("default", cid)
+
+
+@pytest.mark.skipif(os.environ.get("KNOWWORK_DOCKER_TESTS") != "1" or not os.environ.get("KNOWWORK_SANDBOX_TEST_IMAGE"),
+                    reason="需指定带 SSH 和 PTC 运行时的配套沙箱镜像")
+async def test_auto_review_timeout_blocks_session_write(app_db, monkeypatch):
+    """审查流超出网关时限，迟到的允许不能触发执行。"""
+    for key in ("DOCKER_ENABLED", "SSH_ENABLED", "PTC_ENABLED"):
+        monkeypatch.setenv(f"KNOWWORK_SANDBOX_{key}", "true")
+    monkeypatch.setenv("KNOWWORK_HOST_AUTO_REVIEW_ENABLED", "true")
+    monkeypatch.setenv("KNOWWORK_MODEL_CALL_TIMEOUT_SECONDS", "1")
+    monkeypatch.setenv("KNOWWORK_SANDBOX_IMAGE", os.environ["KNOWWORK_SANDBOX_TEST_IMAGE"])
+    monkeypatch.setenv("KNOWWORK_SANDBOX_ALLOW_INTERNET", "false")
+    code = 'inspect(await tools.bash({command:"echo changed >> probe.txt",description:"更新文件"}))'
+    steps = [{"tool": "run_code", "args": {"code": code, "description": "测试超时"}},
+             {"delay": 2, "text": '{"risk":"low","decision":"allow"}'}, "结束"]
+    async with stack(app_db, steps, sandbox=True) as s:
+        client, headers = s["client"], s["headers"]
+        sandbox = s["runtime"].sandbox.sandbox
+        created = await client.post(CONV, json={"first_turn": {"answer_mode": "agent"}}, headers=headers)
+        cid = created.json()["id"]
+        path = parse("/workspace/probe.txt")
+        try:
+            await sandbox.write_file("default", cid, path, b"intact")
+            async with SseReader(client, f"{CONV}/{cid}/events", headers) as sse:
+                sent = await client.post(f"{CONV}/{cid}/messages", json={"text": "更新文件"}, headers=headers)
+                assert sent.status_code == 202, sent.text
+                await sse.until(run_ended(), timeout=60)
+            reviews = [r.data for r in await stored_rows(s["runtime"], cid) if r.kind == "approval/review"]
+            assert [r["outcome"] for r in reviews] == ["failed"]
+            assert await sandbox.read_delivered("default", cid, path, max_bytes=128) == b"intact"
+        finally:
+            await sandbox.destroy("default", cid)
 
 
 async def test_message_round_trip_and_reconnect(app_db):

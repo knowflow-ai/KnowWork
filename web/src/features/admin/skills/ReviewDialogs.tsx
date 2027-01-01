@@ -2,7 +2,7 @@
  * 审核技能提交的两个对话框。
  * - 通过并上架：第一次进空间时一并选「给谁用」（默认全体成员），以后的版本沿用原来的；要不要默认安装每次都当场定、默认不勾，
  *   原来是默认安装的写明不勾会取消。
- * - 退回：必须写原因，作者在「技能 → 已安装」里能看到。
+ * - 退回：必须写原因，作者在「技能 → 我的技能」里能看到。
  */
 import { useState } from 'react';
 import { Textarea } from '@openai/apps-sdk-ui/components/Textarea';
@@ -84,7 +84,7 @@ export function RejectDialog({
       onSubmit={() => void submit()}
       footer={<DialogActions okText="退回" loading={reject.pending} onCancel={() => onDone(false)} />}
     >
-      <Field label="原因" help="作者在「技能 → 已安装」里能看到，写清楚哪里要改。" error={problem}>
+      <Field label="原因" help="作者在「技能 → 我的技能」里能看到，写清楚哪里要改。" error={problem}>
         {(id) => (
           <Textarea
             id={id}

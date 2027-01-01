@@ -31,7 +31,14 @@ class Listener:
         self._backlog = backlog
         self._items: deque[StoredEvent | LiveEvent] = deque()
         self._signal = asyncio.Event()
+        self.route_changed = asyncio.Event()
         self.closed = False
+        self._refresh = False
+        self.refreshed = False
+
+    def wake(self) -> None:
+        self._refresh = True
+        self._signal.set()
 
     def offer(self, event: StoredEvent | LiveEvent) -> bool:
         """放入一条；积压超限时关闭自己并返回 False。"""
@@ -46,16 +53,18 @@ class Listener:
 
     def close(self) -> None:
         self.closed = True
+        self.route_changed.set()
         self._items.clear()
         self._signal.set()
 
     async def next_batch(self) -> list[StoredEvent | LiveEvent] | None:
         """等到有新事件；返回 None 表示已被关闭，调用方应结束推送。"""
-        while not self._items and not self.closed:
+        while not self._items and not self.closed and not self._refresh:
             self._signal.clear()
             await self._signal.wait()
         if self.closed:
             return None
+        self.refreshed, self._refresh = self._refresh, False
         batch = list(self._items)
         self._items.clear()
         return batch
@@ -83,12 +92,24 @@ class Broadcaster:
             if not listener.offer(event):
                 self._discard(event.conversation_id, listener)
 
-    def publish_live(self, conversation_id: str, payload: dict) -> None:
+    def publish_live(self, conversation_id: str, payload: dict, *, after: int = 0) -> None:
         """逐字片段：只推给正在看的浏览器，不落库（live.py）。跟不上的监听者照样踢出，重连后补快照。"""
-        event = LiveEvent(conversation_id, payload)
+        event = LiveEvent(conversation_id, payload, after)
         for listener in list(self._listeners.get(conversation_id, ())):
             if not listener.offer(event):
                 self._discard(conversation_id, listener)
+
+    def wake(self, conversation_id: str) -> None:
+        """远端提交只通知重读，不能向监听者直接注入内容或抬高游标。"""
+        changed = conversation_id.startswith("!")
+        for listener in self._listeners.get(conversation_id.removeprefix("!"), ()):
+            if changed:
+                listener.route_changed.set()
+            listener.wake()
+
+    def wake_all(self) -> None:
+        for cid in self._listeners:
+            self.wake("!" + cid)
 
     def close_all(self) -> None:
         for listeners in self._listeners.values():

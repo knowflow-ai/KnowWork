@@ -65,6 +65,7 @@ export function useFileLinks(
         // 标签头上显示工作文件夹里的完整写法（云端对话是 /workspace/…，同文件页），不显示宿主的内部路径
         location: displayPathOf(conversationId, path),
         read: () => files.read(conversationId, path),
+        pdfRangeUrl: files.pdfRangeUrl?.(conversationId, path),
         ...(pdf ? { pdf: () => pdf(conversationId, path) } : {}),
         ...(edit
           ? {

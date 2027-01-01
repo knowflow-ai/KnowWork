@@ -98,7 +98,7 @@ export function PendingSubmissions() {
           empty={
             pending.isError
               ? readableError(pending.error, '待审核的技能没有加载出来')
-              : '没有待审核的技能。成员在「技能 → 已安装」里把自己的技能提交给空间后，会出现在这里'
+              : '没有待审核的技能。成员在「技能 → 我的技能」里把自己的技能提交给空间后，会出现在这里'
           }
         />
       )}

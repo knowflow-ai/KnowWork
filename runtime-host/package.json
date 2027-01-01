@@ -1,7 +1,7 @@
 {
   "name": "@knowwork/runtime-host",
   "private": true,
-  "version": "0.2.3",
+  "version": "0.2.4",
   "type": "module",
   "engines": {
     "node": "^24.22.3 || >=26.13.1"
@@ -12,23 +12,23 @@
     "@deepseek-ai/cordis-plugin-im-adapter-lark": "~4.1.0",
     "@deepseek-ai/cordis-plugin-im-core": "~5.1.0",
     "@deepseek-ai/cordis-plugin-im-markdown": "~4.1.0",
-    "@deepseek-ai/dsh": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-app-boot": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-host-plugin-inventory": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-im": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-im-connector": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-im-connector-lark": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-im-session-commands": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-session-store": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-ssh": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-subprocess-ssh": "0.4.0-rc.1",
+    "@deepseek-ai/dsh": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-app-boot": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-host-plugin-inventory": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-im": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-im-connector": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-im-connector-lark": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-im-session-commands": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-session-store": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-ssh": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-subprocess-ssh": "0.4.0-rc.2",
     "tar": "7.5.23",
     "zod": "4.6.6"
   },
   "devDependencies": {
-    "@deepseek-ai/dsh-client-ui-im-connector": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-llm-mock-server": "0.4.0-rc.1",
-    "@deepseek-ai/dsh-llm-replay": "0.4.0-rc.1"
+    "@deepseek-ai/dsh-client-ui-im-connector": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-llm-mock-server": "0.4.0-rc.2",
+    "@deepseek-ai/dsh-llm-replay": "0.4.0-rc.2"
   },
   "scripts": {
     "test": "node --test --test-timeout=90000 --test-concurrency=1 tests/*.test.mjs",

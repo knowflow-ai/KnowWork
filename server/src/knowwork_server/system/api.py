@@ -20,6 +20,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response, UploadFile
 from pydantic import BaseModel, Field
 
 from ..auth.principal import Principal
+from ..svg import SVG_CSP
 from .brand import MAX_LOGO_BYTES, Brand, BrandConfig, BrandService, Forbidden, InvalidBrand
 from .brand_package import MAX_PACKAGE_BYTES, pack, unpack
 from .info import SystemInfoService
@@ -29,7 +30,7 @@ NO_API_KEY = "系统设置只能在网页上修改"
 LOGO_PATH = "/api/brand/logo"
 # 自定义 Logo 可能是 SVG：沙箱化，直接打开也不会执行脚本、加载外部资源
 LOGO_HEADERS = {
-    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+    "Content-Security-Policy": SVG_CSP,
     "X-Content-Type-Options": "nosniff",
     # 地址里带版本号，换了 Logo 就是新地址，可以放心缓存
     "Cache-Control": "public, max-age=86400",

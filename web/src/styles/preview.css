@@ -43,6 +43,14 @@
   width: max-content;
 }
 
+.kw-pdf-batch {
+  display: flex;
+  flex-direction: column;
+  gap: inherit;
+  align-self: center;
+  width: 100%;
+}
+
 .kw-pdf-page {
   box-sizing: border-box;
   width: 100%;

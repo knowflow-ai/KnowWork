@@ -26,7 +26,7 @@ export function SubmitDialog({
   };
   return (
     <Dialog
-      title={`把「${title}」提交给空间`}
+      title={`提交「${title}」给管理员审核`}
       onClose={onClose}
       onSubmit={() => void run()}
       footer={<DialogActions okText="提交" loading={submit.pending} onCancel={onClose} />}

@@ -79,7 +79,11 @@ function api(extra = {}) {
 
 const rowOf = async (name: string) => (await screen.findByText(name)).closest('tr') as HTMLElement;
 const openMenu = async (name: string) =>
-  userEvent.click(within(await rowOf(name)).getByRole('button', { name: /更多/ }));
+  userEvent.click(within(await rowOf(name)).getByRole('button', { name: `管理「${name}」` }));
+async function manage(name: string, action: string) {
+  await openMenu(name);
+  await userEvent.click(await screen.findByRole('menuitem', { name: action }));
+}
 const openDetailOf = async (name: string) =>
   userEvent.click(within(await rowOf(name)).getByRole('button', { name }));
 
@@ -105,17 +109,20 @@ describe('技能管理页', () => {
     expect(rows[0]).toHaveTextContent('office-docx内置');
     expect(rows[1]).toHaveTextContent('company-style企业 · 2.0.0');
     expect(rows[2]).toHaveTextContent('weekly-report空间 · 1.0.0');
-    expect(within(weekly).getByText('已上架')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: '技能列表' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('columnheader', { name: '分发方式' })).toBeInTheDocument();
+    expect(screen.getByRole('columnheader', { name: '使用范围' })).toBeInTheDocument();
+    expect(screen.queryByRole('columnheader', { name: '网页端' })).toBeNull();
     expect(within(weekly).getByText('默认安装')).toBeInTheDocument();
     const optional = await rowOf('optional-one');
     expect(optional).toHaveTextContent('空间 · 办公 · 1.0.0');
-    expect(within(optional).queryByText('默认安装')).toBeNull();
+    expect(within(optional).getByText('按需安装')).toBeInTheDocument();
     // 草稿、停用的都是未上架
     for (const name of ['contract-review', 'tender-diff']) {
       expect(within(await rowOf(name)).getByText('未上架')).toBeInTheDocument();
-      expect(within(await rowOf(name)).getByRole('button', { name: '上架' })).toBeInTheDocument();
+      expect(within(await rowOf(name)).getByRole('button', { name: /^管理/ })).toBeInTheDocument();
     }
-    expect(within(weekly).getByRole('button', { name: '下架' })).toBeInTheDocument();
+    expect(within(weekly).getByRole('button', { name: /^管理/ })).toBeInTheDocument();
   });
 
   it('扩展的页签排在内置页签后面（例如扩展自己的技能相关设置）', async () => {
@@ -148,7 +155,7 @@ describe('技能管理页', () => {
       ),
     });
     renderWithApp(<SkillsPage />);
-    await userEvent.click(within(await rowOf('contract-review')).getByRole('button', { name: '上架' }));
+    await manage('contract-review', '上架');
     const dialog = await screen.findByRole('dialog');
     const input = within(dialog).getByLabelText('版本号');
     expect(input).toHaveValue('1.0.0');
@@ -176,12 +183,12 @@ describe('技能管理页', () => {
       [`POST ${B}/skills/sk_3/enable`]: jsonResponse(raw({ id: 'sk_3' })),
     });
     renderWithApp(<SkillsPage />);
-    await userEvent.click(within(await rowOf('weekly-report')).getByRole('button', { name: '下架' }));
+    await manage('weekly-report', '下架');
     expect(await screen.findByText('下架「weekly-report」？已经装了的成员也用不了')).toBeInTheDocument();
     expect(calls.find('POST', `${B}/skills/sk_1/disable`)).toHaveLength(0);
     await userEvent.click(screen.getAllByRole('button', { name: '下架' }).at(-1)!);
     await waitFor(() => expect(calls.find('POST', `${B}/skills/sk_1/disable`)).toHaveLength(1));
-    await userEvent.click(within(await rowOf('tender-diff')).getByRole('button', { name: '上架' }));
+    await manage('tender-diff', '上架');
     const dialog = await screen.findByRole('dialog', { name: /上架/ });
     expect(within(dialog).queryByLabelText('版本号')).toBeNull();
     await userEvent.click(within(dialog).getByRole('button', { name: '上架' }));
@@ -190,7 +197,7 @@ describe('技能管理页', () => {
     );
   });
 
-  it('上架着又传了新的一版：露出来的是「发布新版本」，下架收进「…」；发布不动默认安装', async () => {
+  it('上架后更新，管理菜单保留发布新版本和下架；发布不动默认安装', async () => {
     const calls = api({
       [`GET ${B}/skills`]: jsonResponse({
         skills: [raw({ hasUnpublishedChanges: true, draft: manifest('weekly-report', '1.1.0') })],
@@ -207,7 +214,7 @@ describe('技能管理页', () => {
     await openMenu('weekly-report');
     expect(await screen.findByRole('menuitem', { name: '下架' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
-    await userEvent.click(within(row).getByRole('button', { name: '发布新版本' }));
+    await manage('weekly-report', '发布新版本');
     const dialog = await screen.findByRole('dialog', { name: /新版本/ });
     expect(within(dialog).getByText(/现在用的是 1\.0\.0/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: '发布' }));
@@ -462,10 +469,10 @@ describe('技能审核', () => {
     expect(seen.at(-1)).toEqual({ definition: { title: '合同初审' }, before: null });
   });
 
-  it('「待审核」标签带数量，列出提交人与附言', async () => {
+  it('「发布审核」标签带数量，列出提交人与附言', async () => {
     reviewApi(null);
     renderWithApp(<SkillsPage />, { route: '/admin/skills?tab=pending' });
-    expect(await screen.findByRole('tab', { name: '待审核（1）' })).toBeInTheDocument();
+    expect(await screen.findByRole('tab', { name: '发布审核（1 个待审核）' })).toBeInTheDocument();
     const row = await rowOf('my-notes');
     expect(within(row).getByText('李雷')).toBeInTheDocument();
     expect(within(row).getByText('部门都用得上')).toBeInTheDocument();
@@ -610,17 +617,18 @@ describe('企业技能、内置技能在本空间', () => {
     expect(within(company).getByText('全体成员')).toBeInTheDocument();
     await openMenu('合同初审');
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      '下架',
       '取消默认安装',
       '设置使用范围',
       '改分类',
     ]);
     await userEvent.keyboard('{Escape}');
-    await userEvent.click(within(company).getByRole('button', { name: '下架' }));
+    await manage('合同初审', '下架');
     await userEvent.click((await screen.findAllByRole('button', { name: '下架' })).at(-1)!);
     await waitFor(() =>
       expect(calls.find('POST', `${B}/platform-skills/disable`)[0]?.body).toEqual({ key: 'platform:pk1' }),
     );
-    await userEvent.click(within(await rowOf('office-pptx')).getByRole('button', { name: '上架' }));
+    await manage('office-pptx', '上架');
     const dialog = await screen.findByRole('dialog', { name: /上架/ });
     await userEvent.click(within(dialog).getByRole('checkbox'));
     await userEvent.click(within(dialog).getByRole('button', { name: '上架' }));

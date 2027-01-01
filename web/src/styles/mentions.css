@@ -290,3 +290,51 @@
   color: var(--color-text-secondary);
   font-size: var(--font-text-xs-size);
 }
+
+/* 知识库组内跨目录勾选。只有中间的候选区滚动。 */
+.kw-base-picker {
+  max-height: min(430px, 60dvh);
+}
+.kw-base-picker-head,
+.kw-base-picker-foot {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  padding: 8px 12px;
+}
+.kw-base-picker-head {
+  justify-content: space-between;
+}
+.kw-base-picker-foot {
+  border-top: 1px solid var(--color-border-subtle);
+  color: var(--color-text-secondary);
+  font-size: var(--font-text-xs-size);
+}
+.kw-mention-search {
+  display: flex;
+  flex-shrink: 0;
+  align-items: center;
+  gap: 6px;
+  margin: 0 12px 4px;
+  padding: 7px 10px;
+  border-radius: var(--radius-lg);
+  background: var(--color-surface-secondary);
+  color: var(--color-text-secondary);
+}
+.kw-mention-search svg {
+  width: 16px;
+  height: 16px;
+}
+.kw-mention-search input {
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--font-text-sm-size);
+  min-width: 0;
+  flex: 1;
+  border: 0;
+  outline: none;
+}
+.kw-base-picker-box {
+  display: inline-flex;
+  align-items: center;
+}

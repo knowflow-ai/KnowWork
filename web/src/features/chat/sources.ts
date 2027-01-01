@@ -61,6 +61,8 @@ export interface ConversationFiles {
   readonly read: (conversationId: string, path: string) => Promise<ArrayBuffer>;
   /** Word、PPT 等转成的 PDF（给 PDF 阅读器）；不给就只有 PDF 原件能用 PDF 阅读器 */
   readonly pdf?: (conversationId: string, path: string) => Promise<ArrayBuffer>;
+  /** 来源支持分段预览时提供地址；本机文件继续用原来的字节读取。 */
+  readonly pdfRangeUrl?: (conversationId: string, path: string) => string;
   /** 存到本机：桌面端是另存为（弹保存对话框），网页是下载 */
   readonly save?: (conversationId: string, path: string) => Promise<void>;
   /** 用本机程序打开（app）或在文件管理器里显示（reveal）：只有文件就在这台电脑上时有 */
@@ -299,7 +301,7 @@ export interface ConversationSource {
    *  执行命令时没有第一句 */
   readonly start: (
     input: StartInput,
-  ) => Promise<{ readonly id: string; readonly firstMessage?: FirstMessage }>;
+  ) => Promise<{ readonly id: string; readonly firstMessage?: FirstMessage; readonly preset?: string }>;
   /** 新对话页的 / 命令（还没有对话，问不了执行的一方，按自己开着的插件列）；不给就只有技能，命令要对话开始以后才有 */
   readonly newCommands?: () => Promise<readonly ConversationCommand[]>;
   /**

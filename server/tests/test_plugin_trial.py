@@ -333,7 +333,10 @@ async def test_without_trial_nothing_is_queued(sessionmaker, tmp_path):
 
 # ---- 真起宿主进程试装 ----
 
-async def test_real_trials_report_tools_activation_errors_and_import_failures(tmp_path):
+async def test_real_trials_report_tools_activation_errors_and_import_failures(tmp_path, monkeypatch):
+    monkeypatch.setenv("KNOWWORK_HOST_LEASE_ENABLED", "true")
+    monkeypatch.setenv("KNOWWORK_HOST_STORAGE_BASE_URL", "http://127.0.0.1:1/internal/host/v1")
+    monkeypatch.setenv("KNOWWORK_HOST_CREDENTIALS_BASE_URL", "http://127.0.0.1:1/internal/host/v1")
     launcher = ProcessLauncher(runtime_dir=RUNTIME_HOST, root=tmp_path, node_bin=str(NODE_BIN),
                                env={"KNOWWORK_MODEL": "deepseek-chat", "KNOWWORK_MODEL_BASE_URL": "http://127.0.0.1:1/x"})
     trial = PluginTrial(launcher)
@@ -357,3 +360,112 @@ async def test_real_trials_report_tools_activation_errors_and_import_failures(tm
 
     assert not (tmp_path / "trials").exists() or not any((tmp_path / "trials").iterdir()), "试装的主目录用完就删"
     assert not (tmp_path / "homes").exists(), "不碰任何人的持久目录"
+
+
+async def test_historical_plugin_can_be_trialed_without_interrupting_desktop(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    uploads.cloud = False
+    first = await upload(http, ws, archive())
+    plugin_id = first["id"]
+    await uploads.update("boss", ws, plugin_id, pinned=True, category="效率")
+    path = f"/api/workspaces/{ws}/plugins/uploads/{plugin_id}/trial"
+    boss = {"x-user": "boss"}
+    assert first["status"] == "ready" and first["trial_passed"] is False
+    assert (await http.post(path, headers=boss)).status_code == 422
+    uploads.cloud = True
+    assert (await http.post(path, headers={"x-user": "alice"})).status_code == 403
+    response = await http.post(path, headers=boss)
+    assert response.status_code == 202, response.text
+    assert response.json()["update"]["retrial"] is True
+    assert (await http.post(path, headers=boss)).status_code == 422
+    assert not await uploads.cloud_rows(ws, "alice")
+    assert len(await uploads.effective_rows(ws, "alice", "device")) == 1
+
+    trial = FakeTrial(TrialResult(False, "缺少依赖"))
+    runner = runner_with(sessionmaker, blobs, trial)
+    await runner.run_once(ws)
+    failed, = (await uploads.workspace_list("boss", ws))[0]
+    assert failed.status == "ready" and not failed.trial_passed
+    assert failed.update["reason"] == "缺少依赖" and failed.update["retrial"]
+    assert not await uploads.cloud_rows(ws, "alice")
+    assert len(await uploads.effective_rows(ws, "alice", "device")) == 1
+
+    trial.result = TrialResult(True, "", ("demo_trial_echo",))
+    assert (await http.post(path, headers=boss)).status_code == 202
+    await runner.run_once(ws)
+    ready, = (await uploads.workspace_list("boss", ws))[0]
+    assert ready.trial_passed and ready.update is None
+    assert (ready.id, ready.pinned, ready.category, ready.mode) == (plugin_id, True, "效率", "on")
+    assert (await uploads.mine("alice", ws))[0].trial_passed
+    assert len(await uploads.cloud_rows(ws, "alice")) == 1
+    assert (await http.post(path, headers=boss)).status_code == 422
+    assert await runner.run_once(ws) is None
+
+
+async def test_reupload_only_retries_an_unverified_digest_once(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    uploads.cloud = False
+    data = archive()
+    first = await upload(http, ws, data)
+    uploads.cloud = True
+    for _ in range(2):
+        pending = await upload(http, ws, data)
+        assert pending["id"] == first["id"] and pending["update"]["retrial"]
+    runner = runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",))))
+    assert (await runner.run_once(ws)).status == "succeeded"
+    assert (await upload(http, ws, data))["trial_passed"]
+    assert await runner.run_once(ws) is None
+
+
+async def test_retrial_cannot_publish_personal_or_device_only_or_replace_a_pending_upgrade(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    uploads.cloud = False
+    own = await uploads.install("alice", ws, "personal", archive("personal-only"))
+    desk = await uploads.install("boss", ws, "workspace", archive("device-only"), ["device"])
+    current = await uploads.install("boss", ws, "workspace", archive())
+    uploads.cloud = True
+    await uploads.install("boss", ws, "workspace", archive(apply="  // 新包\n"))
+    before = (await uploads_row(sessionmaker, ws, current.id)).pending
+    for item in (own, desk, current):
+        response = await http.post(f"/api/workspaces/{ws}/plugins/uploads/{item.id}/trial", headers={"x-user": "boss"})
+        assert response.status_code == 422
+    assert (await uploads_row(sessionmaker, ws, current.id)).pending == before
+    runner = runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True)))
+    assert (await runner.run_once(ws)).status == "succeeded"
+    assert await runner.run_once(ws) is None
+
+
+async def test_retrial_can_add_cloud_only_after_explicit_confirmation_and_success(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    uploads.cloud = False
+    current = await uploads.install("boss", ws, "workspace", archive(), ["device"])
+    await uploads.update("boss", ws, current.id, mode="on")
+    blocked = await uploads.install("boss", ws, "workspace",
+                                    archive("local-tools", imports="import { spawn } from 'node:child_process'\n"),
+                                    ["device"])
+    uploads.cloud = True
+    url = f"/api/workspaces/{ws}/plugins/uploads/"
+    boss = {"x-user": "boss"}
+    assert (await http.post(f"{url}{blocked.id}/trial?enable_cloud=true", headers=boss)).status_code == 422
+    path = f"{url}{current.id}/trial"
+    assert (await http.post(path, headers=boss)).status_code == 422
+    assert (await http.post(path + "?enable_cloud=true", headers=boss)).status_code == 202
+    assert (await uploads_row(sessionmaker, ws, current.id)).targets == ["device"]
+    runner = runner_with(sessionmaker, blobs, FakeTrial(TrialResult(True, "", ("demo_trial_echo",))))
+    await runner.run_once(ws)
+    assert (await uploads_row(sessionmaker, ws, current.id)).targets == ["cloud", "device"]
+    assert len(await uploads.cloud_rows(ws, "alice")) == 1
+
+
+async def test_failed_initial_trial_can_be_retried_by_admin(env):
+    ws, http, uploads, blobs, sessionmaker = env
+    current = await upload(http, ws, archive())
+    trial = FakeTrial(TrialResult(False, "启动失败"))
+    runner = runner_with(sessionmaker, blobs, trial)
+    await runner.run_once(ws)
+    assert (await uploads_row(sessionmaker, ws, current["id"])).status == "failed"
+    trial.result = TrialResult(True, "", ("demo_trial_echo",))
+    retry = await uploads.retrial("boss", ws, current["id"])
+    assert retry.status == "checking"
+    await runner.run_once(ws)
+    assert len(await uploads.cloud_rows(ws, "alice")) == 1

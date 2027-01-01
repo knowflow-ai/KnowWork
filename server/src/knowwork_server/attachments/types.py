@@ -21,7 +21,7 @@ class Kind(StrEnum):
 
 
 # 附件在沙箱里直接提取文字（pdftotext、pandoc、markitdown，一两秒就好），不经版面模型：Agent 产品读附件的通行做法。
-# 旧格式 Word 先在转换沙箱里转成 docx（CONVERTED_KINDS）再提取。
+# 旧版流程先把 doc 转成 docx。使用 MinerU 4.5.8 时优先提交原件。
 EXTRACTED_KINDS = frozenset({Kind.PDF, Kind.DOC, Kind.DOCX, Kind.PPTX})
 CONVERTED_KINDS = frozenset({Kind.DOC})
 # 要识别文字（OCR）的：图片，以及提取不出几个字的 PDF（扫描件）。私有化部署的模型多半看不了图，这一步交给 MinerU，
@@ -49,7 +49,11 @@ MIME = {
 _OOXML_PART = {Kind.DOCX: "word/", Kind.PPTX: "ppt/", Kind.XLSX: "xl/"}
 _ZIP = b"PK\x03\x04"
 _OLE = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"  # OLE 复合文档（Office 97-2003 的 .doc、.xls、.ppt）
-_WORD_STREAM = "WordDocument".encode("utf-16-le")  # .doc 必有的流；目录项里的流名是 UTF-16
+_LEGACY = {
+    "doc": ("application/msword", ("WordDocument",)),
+    "xls": ("application/vnd.ms-excel", ("Workbook", "Book")),
+    "ppt": ("application/vnd.ms-powerpoint", ("PowerPoint Document",)),
+}
 _IMAGE_MAGIC = {Kind.PNG: b"\x89PNG\r\n\x1a\n", Kind.JPEG: b"\xff\xd8\xff"}
 # 文本附件里出现这些开头，说明其实是二进制文件改了后缀
 _BINARY_MAGIC = (_ZIP, b"%PDF-", b"\xd0\xcf\x11\xe0", b"\x89PNG", b"\xff\xd8\xff", b"GIF8", b"\x7fELF", b"MZ")
@@ -83,7 +87,7 @@ def detect(filename: str, data: bytes) -> Detected:
     if kind is Kind.PDF:
         _check_pdf(data)
     elif kind is Kind.DOC:
-        _check_legacy_word(data)
+        legacy_office_mime("doc", data)
     elif kind in _IMAGE_MAGIC:
         if not data.startswith(_IMAGE_MAGIC[kind]):
             raise _mismatch()
@@ -103,10 +107,14 @@ def _check_pdf(data: bytes) -> None:
         raise _mismatch()
 
 
-def _check_legacy_word(data: bytes) -> None:
-    """旧格式 Word：OLE 复合文档，里面有 WordDocument 流；.xls、.ppt 改了后缀的对不上。"""
-    if not data.startswith(_OLE) or _WORD_STREAM not in data:
+def legacy_office_mime(ext: str, data: bytes) -> str:
+    """旧 Office 共用 OLE 文件头，再核对各自的 UTF-16 流名。各上传入口单独决定接受的格式。"""
+    if not data:
+        raise AttachmentRejected("empty_file", "文件是空的")
+    mime, streams = _LEGACY[ext]
+    if not data.startswith(_OLE) or not any(stream.encode("utf-16-le") in data for stream in streams):
         raise _mismatch()
+    return mime
 
 
 def _check_ooxml(kind: Kind, data: bytes) -> None:

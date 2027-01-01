@@ -69,6 +69,17 @@ deploy/install.sh --timeout 600
   沙箱容器本身去掉了全部 Linux 能力、禁止提权，按会话隔离。
 - **关闭**：`install.sh --no-sandbox`，或把 `COMPOSE_FILE` 改成只有 `docker-compose.yml`。关闭后模型不能执行命令，
   也生成不了 Word、Excel 这类文件。
+- **程序化工具调用（PTC）**。在 `deploy/.env` 同时设 `KNOWWORK_SANDBOX_SSH_ENABLED=true` 和
+  `KNOWWORK_SANDBOX_PTC_ENABLED=true`，再运行 `docker compose up -d`（在 deploy 目录中）。宿主与沙箱镜像须版本配套。
+  开 SSH 前先等执行结束并保存会话工作文件。SSH 需要给容器增加 `SYS_CHROOT`，切换后旧容器会重建，未保存的文件会丢失。
+  普通云端新对话选「智能体」后，模型可在会话容器里运行程序组合调用工具。该对话固定使用智能体，快速问答请另开对话。
+  已有对话保留原方式。只关闭 PTC 开关可停止给新对话启用，已建的 PTC 对话仍需要 SSH。
+- **Auto 自动审查（实验性，默认关闭）**。确认允许将对话历史、工作目录、工具参数和相关上下文交给该对话的模型审查后，
+  在已部署 PTC 的环境里设置 `KNOWWORK_HOST_AUTO_REVIEW_ENABLED=true`，在 `deploy` 目录执行 `docker compose up -d runtime-host`。
+  变更会重建共享宿主，请先结束运行中的任务。所有空间的新建和恢复的云端 PTC 对话都会生效。关闭时改回 `false` 并执行同一命令。
+  每次程序调用工具会额外发起模型请求，增加用量和等待时间。审查不覆盖外层 `run_code` 程序直接执行的代码，仍须保留容器隔离。
+  审查通过后继续检查原有工具权限。审查要求确认时，即使已有同工具授权也要人工决定。模型返回无效内容或超时会阻止该次调用。
+  若审查插件未加载，PTC 对话无法打开，普通对话不受此限制。
 - **远端 Docker**：去掉 `docker-compose.sandbox.yml`，在 `.env` 里打开 `KNOWWORK_SANDBOX_DOCKER_ENABLED`，
   填 `KNOWWORK_SANDBOX_DOCKER_HOST=tcp://主机:2376` 和 TLS 证书目录。
 - **出网**：`KNOWWORK_SANDBOX_ALLOW_INTERNET=false` 时沙箱完全断网。
@@ -110,7 +121,7 @@ deploy/install.sh --mineru-ascend # 装过以后再跑 install.sh 不用再带
 ## 升级
 
 1. 先备份：在 `deploy/` 下运行 `./backup.sh`（见下一节）；
-2. 换上新版本的部署文件：在仓库目录执行 `git fetch --tags && git checkout v0.2.3`（换成要升级到的版本）。编排文件
+2. 换上新版本的部署文件：在仓库目录执行 `git fetch --tags && git checkout v0.2.4`（换成要升级到的版本）。编排文件
    可能随版本变，只改版本号会用旧的编排文件跑新镜像。`deploy/.env` 不在仓库里，切换版本不会动它；
 3. 把 `deploy/.env` 的 `KNOWWORK_VERSION` 改成新版本；
 4. 重新执行 `deploy/install.sh`：它会拉新镜像（包括会话沙箱镜像）并重启服务。

@@ -31,7 +31,7 @@ export function AddPluginMenu({
         <Menu.Trigger>
           <Button color="primary">
             <Plus />
-            添加
+            添加插件
             <ChevronDown />
           </Button>
         </Menu.Trigger>

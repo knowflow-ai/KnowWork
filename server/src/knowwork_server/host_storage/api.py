@@ -19,7 +19,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from ..kernel.host_auth import host_token_check
+from ..host_storage.access import HostAccess, single_host
 from .models import HostStorageRecord, HostStorageUnit
 
 # 官方 dsh-storage 的 UNIT_NAME_RE，单元名、表名同一个规则
@@ -58,13 +58,16 @@ async def _stamp(session, unit: str, version: int, **values) -> None:
                                                           set_={"version": version, **values}))
 
 
-def build_host_storage_router(sessionmaker: async_sessionmaker, host_token: str) -> APIRouter:
-    router = APIRouter(prefix="/internal/host/v1/storage", dependencies=[Depends(host_token_check(host_token))])
+def build_host_storage_router(sessionmaker: async_sessionmaker, host_token: str, *,
+                              access_provider=None) -> APIRouter:
+    router = APIRouter(prefix="/internal/host/v1/storage")
+    require_host = access_provider or single_host(host_token)
 
     @router.get("/{unit}")
-    async def read_unit(unit: UnitName) -> dict:
+    async def read_unit(unit: UnitName, access: Annotated[HostAccess, Depends(require_host)]) -> dict:
         """读宿主存储的一个单元"""
-        async with sessionmaker() as session:
+        unit = access.prefix + unit
+        async with access.session(sessionmaker) as session:
             found = await session.get(HostStorageUnit, unit)
             if found is None:
                 raise HTTPException(status_code=404, detail="没有这个单元")
@@ -74,13 +77,14 @@ def build_host_storage_router(sessionmaker: async_sessionmaker, host_token: str)
         tables: dict[str, dict[str, Any]] = {}
         for table, key, value in rows:
             tables.setdefault(table, {})[key] = value
-        return {"name": unit, "version": found.version, "global": found.global_value, "tables": tables}
+        return {"name": unit.removeprefix(access.prefix), "version": found.version, "global": found.global_value, "tables": tables}
 
     @router.put("/{unit}", status_code=201, response_class=Response)
     async def import_unit(unit: UnitName, body: UnitBody,
-                          replaces: Annotated[int | None, Query(ge=0)] = None) -> Response:
+                          access: Annotated[HostAccess, Depends(require_host)], replaces: Annotated[int | None, Query(ge=0)] = None) -> Response:
         """整份导入宿主本地的老数据（已有不覆盖），或把旧版的单元整份换成新版"""
-        async with sessionmaker() as session:
+        unit = access.prefix + unit
+        async with access.session(sessionmaker) as session:
             found = await session.get(HostStorageUnit, unit, with_for_update=True)
             if found is None and replaces is not None:
                 raise HTTPException(status_code=409, detail="没有要换的单元")
@@ -98,41 +102,47 @@ def build_host_storage_router(sessionmaker: async_sessionmaker, host_token: str)
                 raise HTTPException(status_code=409, detail="已经有这个单元") from error
             session.add_all([HostStorageRecord(unit=unit, table_name=table, key=key, value=value)
                              for table, rows in body.tables.items() for key, value in rows.items()])
-            await session.commit()
+            await access.commit(session)
         return Response(status_code=201)
 
     @router.put("/{unit}/record", status_code=204, response_class=Response)
-    async def put_record(unit: UnitName, body: RecordBody) -> Response:
+    async def put_record(unit: UnitName, body: RecordBody,
+                          access: Annotated[HostAccess, Depends(require_host)]) -> Response:
         """写宿主存储的一条记录"""
-        async with sessionmaker() as session:
+        unit = access.prefix + unit
+        async with access.session(sessionmaker) as session:
             await _stamp(session, unit, body.version)
             statement = insert(HostStorageRecord).values(unit=unit, table_name=body.table, key=body.key, value=body.value)
             await session.execute(statement.on_conflict_do_update(
                 index_elements=[HostStorageRecord.unit, HostStorageRecord.table_name, HostStorageRecord.key],
                 set_={"value": body.value}))
-            await session.commit()
+            await access.commit(session)
         return Response(status_code=204)
 
     @router.post("/{unit}/delete")
-    async def delete_records(unit: UnitName, body: DeleteBody) -> dict[str, int]:
+    async def delete_records(unit: UnitName, body: DeleteBody,
+                          access: Annotated[HostAccess, Depends(require_host)]) -> dict[str, int]:
         """删宿主存储的一批记录"""
-        if not body.keys:
-            return {"deleted": 0}
-        async with sessionmaker() as session:
+        unit = access.prefix + unit
+        async with access.session(sessionmaker) as session:
+            if not body.keys:
+                return {"deleted": 0}
             result = await session.execute(delete(HostStorageRecord).where(
                 HostStorageRecord.unit == unit, HostStorageRecord.table_name == body.table,
                 HostStorageRecord.key.in_(body.keys)))
             if result.rowcount:
                 await _stamp(session, unit, body.version)
-            await session.commit()
+            await access.commit(session)
         return {"deleted": result.rowcount or 0}
 
     @router.put("/{unit}/global", status_code=204, response_class=Response)
-    async def put_global(unit: UnitName, body: GlobalBody) -> Response:
+    async def put_global(unit: UnitName, body: GlobalBody,
+                          access: Annotated[HostAccess, Depends(require_host)]) -> Response:
         """写宿主存储一个单元的全局值"""
-        async with sessionmaker() as session:
+        unit = access.prefix + unit
+        async with access.session(sessionmaker) as session:
             await _stamp(session, unit, body.version, global_value=body.value)
-            await session.commit()
+            await access.commit(session)
         return Response(status_code=204)
 
     return router

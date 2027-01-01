@@ -741,3 +741,184 @@ describe('@ 菜单给别的页面用（例如扩展的编辑页）', () => {
     );
   });
 });
+describe('对话点名多个知识库', () => {
+  async function picker(count = 3) {
+    const onSend = vi.fn(async () => undefined);
+    const bases = Array.from({ length: count }, (_, i) => ({
+      ...OPTIONS.bases[0]!,
+      id: 'kb' + i,
+      name: ['报销制度', '出差政策', '员工手册'][i] ?? '知识库' + i,
+      description: '',
+      path: i < 2 ? ['财务'] : ['人事'],
+    }));
+    routeFetch({
+      'GET /api/workspaces/default/conversations/mention-options': jsonResponse({ ...OPTIONS, bases }),
+    });
+    renderWithApp(<Composer running={false} onSend={onSend} />);
+    const input = screen.getByRole('textbox', { name: '消息' });
+    await userEvent.type(input, '这周入职 @');
+    await userEvent.click(await screen.findByText('只在选中的知识库或目录里找'));
+    const search = await screen.findByRole('combobox', { name: '搜索知识库或目录' });
+    return { input, onSend, search };
+  }
+
+  it('知识库搜索框为空时按左键返回点名菜单，有搜索词或正在输入中文时保留焦点', async () => {
+    const { input, search } = await picker(1);
+    expect(search).toHaveFocus();
+    fireEvent.keyDown(search, { key: 'ArrowLeft', isComposing: true });
+    expect(search).toHaveFocus();
+    await userEvent.type(search, '报销{ArrowLeft}');
+    expect(search).toHaveFocus();
+    expect(search).toHaveProperty('selectionStart', 1);
+    await userEvent.clear(search);
+    await userEvent.keyboard('{ArrowLeft}');
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input).toHaveValue('这周入职 @');
+    expect(within(menu()).getByText('只在选中的知识库或目录里找')).toBeInTheDocument();
+  });
+
+  it('目录可部分选中，跨目录搜索选择后只发送一次，每份库只出现一次', async () => {
+    const { input, onSend, search } = await picker();
+    await userEvent.click(screen.getByRole('checkbox', { name: '勾选知识库 报销制度' }));
+    expect(screen.getByRole('checkbox', { name: '勾选目录 财务' })).toHaveAttribute('aria-checked', 'mixed');
+    await userEvent.click(screen.getByRole('checkbox', { name: '勾选目录 财务' }));
+    await userEvent.type(search, '员工');
+    await userEvent.click(screen.getByRole('button', { name: '全选搜索结果' }));
+    expect(screen.getByText('已选 3 个')).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: '确认添加' }));
+    expect(input).toHaveValue('这周入职 ');
+    expect(within(chips()).getAllByRole('listitem')).toHaveLength(3);
+    expect(onSend).not.toHaveBeenCalled();
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
+    expect(onSend).toHaveBeenCalledWith(
+      '这周入职 ',
+      'followup',
+      [],
+      [
+        { type: 'knowledge_base', id: 'kb0', name: '报销制度' },
+        { type: 'knowledge_base', id: 'kb1', name: '出差政策' },
+        { type: 'knowledge_base', id: 'kb2', name: '员工手册' },
+      ],
+    );
+  });
+
+  it('再次点名时可修改，取消保留已提交的标签', async () => {
+    const { input } = await picker();
+    await userEvent.click(screen.getByRole('checkbox', { name: '勾选目录 财务' }));
+    await userEvent.click(screen.getByRole('button', { name: '确认添加' }));
+    await userEvent.click(screen.getByRole('button', { name: '@ 点名' }));
+    await userEvent.click(await screen.findByText('只在选中的知识库或目录里找'));
+    await userEvent.click(screen.getByRole('checkbox', { name: '勾选知识库 报销制度' }));
+    fireEvent.keyDown(screen.getByRole('combobox', { name: '搜索知识库或目录' }), { key: 'Escape' });
+    expect(within(chips()).getAllByRole('listitem')).toHaveLength(2);
+    expect(input).toHaveValue('这周入职 ');
+  });
+
+  it('全选超出上限不截断，也不改变原选择', async () => {
+    await picker(31);
+    await userEvent.click(screen.getByRole('button', { name: '全选' }));
+    expect(screen.getByRole('alert')).toHaveTextContent('30');
+    expect(screen.getByText('已选 0 个')).toBeInTheDocument();
+  });
+});
+
+describe('@ 分组搜索框', () => {
+  it.each([
+    ['标签', '简报', '简报'],
+    ['MCP', 'text7', 'Context7'],
+    ['插件', '日历', '项目日历'],
+    ['数据源', '第 3 版', '销售库'],
+  ])('%s 进组后搜索并回车选中，搜索词不进入消息', async (label, query, title) => {
+    routeFetch({
+      'GET /api/workspaces/default/conversations/mention-options': jsonResponse({
+        ...OPTIONS,
+        plugins: [{ id: 'calendar', title: '项目日历', tools: [] }],
+        extensions: [
+          {
+            kind: 'dataset',
+            label: '数据源',
+            effect: '用于查询',
+            items: [{ id: 'sales', name: '销售库', description: '第 3 版' }],
+          },
+        ],
+      }),
+    });
+    renderWithApp(<Composer running={false} onSend={vi.fn()} />);
+    const input = screen.getByRole('textbox', { name: '消息' });
+    await userEvent.type(input, '找一下 @');
+    await userEvent.click(await screen.findByRole('option', { name: new RegExp('^' + label + ' ') }));
+    const search = screen.getByRole('combobox', { name: '搜索' + label });
+    expect(search).toHaveFocus();
+    await userEvent.type(search, '没有这个名字');
+    expect(within(menu()).getByText('没有匹配的内容')).toBeInTheDocument();
+    await userEvent.clear(search);
+    await userEvent.type(search, query);
+    expect(input).toHaveValue('找一下 @');
+    expect(within(menu()).getByText(title)).toBeInTheDocument();
+    fireEvent.keyDown(search, { key: 'Enter', isComposing: true });
+    expect(search).toHaveFocus();
+    await userEvent.keyboard('{Enter}');
+    expect(within(chips()).getByText(title)).toBeInTheDocument();
+    expect(input).toHaveValue('找一下 ');
+    await waitFor(() => expect(input).toHaveFocus());
+  });
+
+  it('组内 Esc 回到原来的跨组搜索词并恢复正文光标', async () => {
+    const services = Array.from({ length: 6 }, (_, i) => ({
+      name: 'srv' + i,
+      title: '查询' + i,
+      tools: 1,
+      status: 'ready',
+    }));
+    routeFetch({
+      'GET /api/workspaces/default/conversations/mention-options': jsonResponse({ ...OPTIONS, services }),
+    });
+    renderWithApp(<Composer running={false} onSend={vi.fn()} />);
+    const input = screen.getByRole('textbox', { name: '消息' });
+    await userEvent.type(input, '说明 @查询');
+    await userEvent.click(await screen.findByText('查看全部 6 项'));
+    const search = screen.getByRole('combobox', { name: '搜索MCP' });
+    expect(search).toHaveValue('查询');
+    await userEvent.type(search, '3');
+    expect(within(menu()).getAllByRole('option')).toHaveLength(1);
+    await userEvent.keyboard('{ArrowLeft}{Escape}');
+    await waitFor(() => expect(input).toHaveFocus());
+    expect(input).toHaveValue('说明 @查询');
+    expect(within(menu()).getByText('查看全部 6 项')).toBeInTheDocument();
+  });
+
+  it('文件搜索等待新结果时，回车不会误选之前的文件', async () => {
+    routeFetch({
+      'GET /api/workspaces/default/conversations/mention-options': jsonResponse(OPTIONS),
+      'GET /api/workspaces/default/conversations/mention-options/documents': ({ query }) =>
+        jsonResponse({
+          documents: [{ id: '1', title: query.get('q') || '最近文件', base: 'builtin.kb1' }],
+        }),
+    });
+    renderWithApp(<Composer running={false} onSend={vi.fn()} />);
+    const input = screen.getByRole('textbox', { name: '消息' });
+    await userEvent.type(input, '帮我看 @');
+    await userEvent.click(await screen.findByText('只在选中的文件里找'));
+    await screen.findByText('最近文件');
+    const search = screen.getByRole('combobox', { name: '搜索文件' });
+    await userEvent.type(search, '项目 简报{Enter}');
+    expect(search).toHaveFocus();
+    await screen.findByText('项目 简报');
+    await userEvent.keyboard('{Enter}');
+    expect(within(chips()).getByText('项目 简报')).toBeInTheDocument();
+    expect(input).toHaveValue('帮我看 ');
+  });
+
+  it('工作文件夹按路径查找，选择后仅插入完整文件路径', async () => {
+    const list = vi.fn(async (query: string): Promise<readonly FileReference[]> =>
+      query === '合同' ? [{ path: '资料/合同.pdf', kind: 'file', insert: '@资料/合同.pdf' }] : [],
+    );
+    const { input } = setup(undefined, undefined, list);
+    await userEvent.type(input, '查 @');
+    await userEvent.click(await screen.findByRole('option', { name: /工作文件夹/ }));
+    await userEvent.type(screen.getByRole('combobox', { name: '搜索文件或路径' }), '合同');
+    await userEvent.click(await screen.findByRole('option', { name: '文件 资料/合同.pdf' }));
+    expect(input).toHaveValue('查 @资料/合同.pdf ');
+  });
+});

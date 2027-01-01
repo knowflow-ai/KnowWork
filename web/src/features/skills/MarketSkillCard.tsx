@@ -1,6 +1,6 @@
 /**
  * 管理员上架的技能的卡片，两个页签共用。右下角始终有一个按钮：没装的是「安装」，装了就地变成「使用」；不能在输入框里点名的
- * （智能体按需要自己用）、有同名的没生效的，是一个点不了的「已安装」。「已安装」页签里多一个「…」，里面是卸载。
+ * （智能体按需要自己用）、有同名的没生效的，是一个点不了的「已安装」。「我的技能」页签里多一个「…」，里面是卸载。
  */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -67,7 +67,6 @@ export function MarketSkillCard({
         onOpen={() => setViewing(true)}
         actions={
           <>
-            {primary()}
             {removable ? (
               <RowActions
                 menu
@@ -83,6 +82,7 @@ export function MarketSkillCard({
                 ]}
               />
             ) : null}
+            {primary()}
           </>
         }
       />

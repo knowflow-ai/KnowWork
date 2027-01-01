@@ -11,8 +11,9 @@ import { usePluginNav } from '../features/plugin-pages/pluginNav';
 import { useMySchedules } from '../features/schedules/queries';
 import { useSidebar } from '../stores/sidebar';
 import { cx } from '../ui/cx';
-import { appNav, SCHEDULES_PATH, useMenuSetting } from './appNav';
-import { arrangeMenu } from './menu';
+import { appNav, SCHEDULES_PATH } from './appNav';
+import { useMenuSetting } from './menuSetting';
+import { arrangeMenu, fixedLabel } from './menu';
 import type { NavItem } from './nav';
 import { Entry } from './SidebarEntry';
 
@@ -26,7 +27,15 @@ function Entries({ items, collapsed }: { readonly items: readonly NavItem[]; rea
 }
 
 /** 「更多」：点开列在旁边；正开着里面的页面时选中。点了里面的去了别的页面就收起 */
-function More({ items, collapsed }: { readonly items: readonly NavItem[]; readonly collapsed: boolean }) {
+function More({
+  items,
+  collapsed,
+  label,
+}: {
+  readonly items: readonly NavItem[];
+  readonly collapsed: boolean;
+  readonly label: string;
+}) {
   const { key, pathname } = useLocation();
   const narrow = useSidebar((s) => s.narrow); // 手机上抽屉旁边放不下，列在下面
   // 记的是在哪次跳转时打开的：跳走以后对不上，自然就关了
@@ -36,24 +45,24 @@ function More({ items, collapsed }: { readonly items: readonly NavItem[]; readon
     <button
       type="button"
       className={cx('kw-sidebar-link', active && 'is-active')}
-      aria-label={collapsed ? '更多' : undefined}
+      aria-label={collapsed ? label : undefined}
     >
       <DotsHorizontal />
-      {collapsed ? null : <span className="kw-sidebar-link-label">更多</span>}
+      {collapsed ? null : <span className="kw-sidebar-link-label">{label}</span>}
     </button>
   );
   const trigger = <Popover.Trigger>{button}</Popover.Trigger>;
   return (
     <Popover open={openedAt === key} onOpenChange={(open) => setOpenedAt(open ? key : undefined)}>
       {collapsed ? (
-        <Tooltip content="更多" side="right" compact>
+        <Tooltip content={label} side="right" compact>
           {trigger}
         </Tooltip>
       ) : (
         trigger
       )}
       <Popover.Content width={200} minWidth={200} side={narrow ? 'bottom' : 'right'} align="start">
-        <div className="kw-sidebar-more" role="group" aria-label="更多菜单">
+        <div className="kw-sidebar-more" role="group" aria-label={`${label}菜单`}>
           <Entries items={items} collapsed={false} />
         </div>
       </Popover.Content>
@@ -75,7 +84,9 @@ export function SidebarMenu({ collapsed }: { readonly collapsed: boolean }) {
   return (
     <>
       <Entries items={main} collapsed={collapsed} />
-      {more.length > 0 ? <More items={more} collapsed={collapsed} /> : null}
+      {more.length > 0 ? (
+        <More items={more} collapsed={collapsed} label={fixedLabel(setting.data ?? null, '@more')} />
+      ) : null}
     </>
   );
 }

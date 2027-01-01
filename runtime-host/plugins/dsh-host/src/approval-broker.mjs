@@ -21,10 +21,12 @@
  * - 官方工具自己发起的审批（命令要跳出沙箱这类，工具层直接调审批服务）pre-execute 拦不到：这里在等用户之前再问一次，有授权
  *   就直接答 allowed-once，日志里照样一问一答，另发一个只带官方编号的标记 approval/auto，卡片据此写「自动批准」（不是第二份
  *   审批记录，也不带第二个编号）。pre-execute 已经查过的调用不再查。
+ * 开启 Auto 的对话只在业务工具桥内查授权。官方审查提出的确认必须交给用户，以上两处均不代答。
  * 查询失败、超时一律当作没有授权，照常问人（失败关闭的方向是多问，不是放行）。
  */
 
 import { setImmediate as nextTurn } from 'node:timers/promises'
+import { PTC_PRESET } from './plugin-presets.mjs'
 import { createBridgeClient } from './tool-bridge-client.mjs'
 import { recordFact, resolveRootSession } from './state.mjs'
 
@@ -38,7 +40,7 @@ const MAX_ASKED = 64
 const MAX_CHECKED = 256
 const ALLOW = Object.freeze({ kind: 'allow' })
 
-/** @param {import('@deepseek-ai/cordis').Context} ctx @param {{ timeoutMs?: number, toolsBaseUrl?: string }} [config] */
+/** @param {import('@deepseek-ai/cordis').Context} ctx @param {{ timeoutMs?: number, toolsBaseUrl?: string, autoReview?: boolean }} [config] */
 export function apply(ctx, config) {
   const timeoutMs = config?.timeoutMs ?? 30 * 60 * 1000
   if (!Number.isInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > MAX_TIMEOUT_MS) {
@@ -83,11 +85,56 @@ export function apply(ctx, config) {
     }
   }
 
+  if (config?.autoReview) {
+    // 官方预设只能在审查插件注册后选用。只为业务服务指定的会话及其子智能体选择，
+    // 不接受消息参数切换权限。缺少插件时拒绝打开，不能静默退回无审查执行。
+    let installed = false
+    const remembered = new WeakSet()
+    ctx.on('agent/created', ({ agent }) => {
+      const state = resolveRootSession(agent.session)
+      const presets = ctx.get('permissionPresets')
+      if (state?.preset !== PTC_PRESET) {
+        // 日志里的旧预设不能扩大当前会话合同的审查范围。
+        if (presets?.current(agent.session) === 'auto') throw new Error('自动审查与会话预设不匹配')
+        return
+      }
+      if (!presets?.names.includes('auto')) throw new Error('自动审查未就绪')
+      presets.set(agent.session, 'auto')
+      state.reviewGrant ??= async exec => {
+        const covered = await granted(state, { toolName: exec.name, signal: exec.signal })
+        if (covered) remembered.add(exec)
+        return covered
+      }
+      // 第一个会话创建时官方 prepend 监听者已就绪。只装一次，按调用找根会话。
+      if (installed) return
+      installed = true
+      ctx.on('tools/pre-execute', async (exec, next) => {
+        const session = exec.agent?.session
+        const root = session && resolveRootSession(session)
+        if (!root?.reviewGrant) return next()
+        const ready = ctx.get('permissionPresets')?.current(session) === 'auto'
+        // 官方只审查 PTC 内部调用，外层程序由会话容器隔离。
+        if (ready && exec.parent === undefined && exec.name === 'run_code') return next()
+        const result = ready ? await next() : { kind: 'deny', reason: '自动审查不可用，已阻止执行' }
+        // 记录审查与下游权限合并后的结果。审查异常时官方未进入下游权限检查，必须保留 deny。
+        const outcome = !ready || result.info?.code === 'AUTO_REVIEW_FAILED' ? 'failed' : result.kind
+        recordFact(root, 'approval/review', {
+          sessionId: String(session.id), callId: exec.callId, toolName: exec.name,
+          outcome, remembered: remembered.has(exec),
+        })
+        if (result.kind === 'ask' && result.displayReason?.zh) {
+          return { ...result, reason: result.displayReason.zh }
+        }
+        return result
+      }, { prepend: true })
+    })
+  }
+
   ctx.on('tools/pre-execute', async (exec, next) => {
     const decision = await next()
     if (decision.kind !== 'ask' || exec.agent === undefined) return decision
     const state = resolveRootSession(exec.agent.session)
-    if (state === undefined) return decision
+    if (state === undefined || state.reviewGrant) return decision
     if (await granted(state, { toolName: exec.name, signal: exec.signal })) return ALLOW
     if (typeof exec.callId === 'string') {
       checked.add(exec.callId)
@@ -108,7 +155,7 @@ export function apply(ctx, config) {
       return 'unavailable'
     }
     const seen = typeof req.callId === 'string' && checked.delete(req.callId)
-    if (!seen && await granted(state, req)) {
+    if (!state.reviewGrant && !seen && await granted(state, req)) {
       recordFact(state, 'approval/auto', { id, sessionId })
       return 'allowed-once'
     }

@@ -21,6 +21,7 @@ import { createHash } from 'node:crypto'
 import { BUILTIN_PLUGINS } from './plugin-catalog.mjs'
 
 export const EMPTY_PRESET = 'kw-none'
+export const PTC_PRESET = 'kw-ptc'
 
 /**
  * 环境层登记的会话预设（例如造插件的创造模式）：键 → 要装进预设的插件条目，同预置插件目录的写法。合同里的 preset 用它；

@@ -151,7 +151,7 @@ async function approveAndGrant({ id, grantTo, defaultInstall }: ApproveInput): P
     await setResourceUsers(`skill:${skill.id}`, grantTo);
   } catch (error) {
     const status = error instanceof ApiError ? error.status : 0;
-    throw new ApiError(status, '已通过，但「给谁用」没能保存，请到「技能」里改');
+    throw new ApiError(status, '已通过，但「给谁用」没能保存，请到「技能列表」里改');
   }
   return skill;
 }

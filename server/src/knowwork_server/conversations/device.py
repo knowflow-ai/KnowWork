@@ -26,6 +26,7 @@ from ..kernel.contract import HostModel, KernelEvent, TurnInput
 from ..kernel.wire import models_body, session_body, turn_body
 from ..profile.snapshot import NO_SELECTION, TurnSelection
 from .constants import DEVICE_SOURCE
+from .event_errors import InvalidSequence
 from .models import Conversation
 from .pump import EventPump
 from .scopes import ScopeClaim
@@ -170,7 +171,10 @@ class DeviceConversations:
         """收下设备送来的一批官方会话事件，返回这个会话已收到的最后一个序号。session 是子 Agent 的会话编号，不给是根会话。"""
         if conversation.source != DEVICE_SOURCE:
             raise InvalidEvents("这段对话不在设备上执行")
-        return await self._pump.push(conversation.id, conversation.workspace_id, frames_of(events, session))
+        try:
+            return await self._pump.push(conversation.id, conversation.workspace_id, frames_of(events, session))
+        except InvalidSequence as error:
+            raise InvalidEvents(str(error)) from error
 
     async def push_live(self, conversation: Conversation, frames: Sequence[Any]) -> None:
         """收下设备送来的逐字片段：模型正在写的正文、思考，只推给正在看的页面，不落库（正式的消息随后作为事件送来）。

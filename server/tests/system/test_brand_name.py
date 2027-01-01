@@ -9,6 +9,7 @@ ROOT = Path(knowwork_server.__file__).parent
 # 默认品牌本身；内部端口的应用名、安装时的日志、沙箱代理证书的签发者：只有运维看得到
 ALLOWED = {"system/brand.py": {"KnowWork"}, "app.py": {"KnowWork", "KnowWork internal"},
            "ops/bootstrap.py": {"KnowWork 部署密钥已就绪。"}, "ops/model_gateway.py": {"KnowWork model gateway"},
+           # 宿主与内部接口约定的协议头，不能随部署品牌更名。
            "sandbox/egress/__main__.py": {"KnowWork", "KnowWork sandbox egress CA"}}
 
 

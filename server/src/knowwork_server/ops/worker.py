@@ -31,7 +31,7 @@ from ..db.base import make_engine, make_held_engine, make_sessionmaker, make_wor
 from ..docparse import DocumentParsers
 from ..extensions import Extensions, WorkerContext, installed_extensions
 from ..extensions.expiry import EXIT_LICENSE_ENDED, stop_when_license_ends
-from ..hosts.assembly import build_launcher
+from ..hosts.assembly import build_launcher, trial_enabled
 from ..hosts.trial import PluginTrial
 from ..identity.directory_accounts import DirectoryAccounts
 from ..identity.lookup import identity_lookup
@@ -135,14 +135,15 @@ def build_worker(settings: Settings, jobs: JobSettings | None = None, *,
     checker = AnswerChecker(scoped, models)
     checker.register(runner)
     attachments.digest_job(models).register(runner)  # 长附件的导读：要调模型，模型客户端建好以后再接
-    if settings.plugin_trial != "off":
+    trial = trial_enabled(settings.plugin_trial, sandbox_enabled=sandbox is not None)
+    if trial:
         # 开了试装：空间插件在这里试装（起一次性的宿主），api 进程上传时排任务
         launcher = build_launcher(settings, docker_engine=sandbox.docker_engine if sandbox else None, sandbox=sandbox)
         TrialJob(scoped, plugin_store(settings), PluginTrial(launcher)).register(runner)
     if sandbox is not None:
         # 从 npm 添加插件：在一次性的会话沙箱里取包、补齐依赖，取好了当一次上传处理
         uploads = UploadService(scoped, AccessService(plain, mirror=False), plugin_store(settings),
-                                cloud=settings.plugin_trial != "off", npm=True)
+                                cloud=trial, npm=True)
         NpmJob(scoped, uploads, NpmFetcher(sandbox.sandbox, settings.plugin_npm_registry)).register(runner)
     context = WorkerContext(settings=settings, engine=engine, sessionmaker=scoped, runner=runner, stores=stores,
                             sandbox=session_sandbox, models=models, gate=gate, mineru=attachments.mineru,

@@ -17,7 +17,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from ..kernel.host_auth import host_token_check
+from ..host_storage.access import HostAccess, single_host
 from ..knowledge.crypto import SecretBox, SecretError
 from .models import HostCredentialRecord
 
@@ -54,23 +54,27 @@ def _plain(record: ApiKeyRecord | GrantRecord) -> str:
     return text
 
 
-def build_host_credentials_router(sessionmaker: async_sessionmaker, host_token: str, box: SecretBox) -> APIRouter:
-    router = APIRouter(prefix="/internal/host/v1/credentials/records",
-                       dependencies=[Depends(host_token_check(host_token))])
+def build_host_credentials_router(sessionmaker: async_sessionmaker, host_token: str, box: SecretBox, *,
+                                  access_provider=None) -> APIRouter:
+    router = APIRouter(prefix="/internal/host/v1/credentials/records")
+    require_host = access_provider or single_host(host_token)
 
     @router.get("")
-    async def list_records() -> list[dict[str, str]]:
+    async def list_records(access: Annotated[HostAccess, Depends(require_host)]) -> list[dict[str, str]]:
         """列出宿主凭据记录（不带值）"""
-        async with sessionmaker() as session:
+        prefix = access.prefix
+        key_column = HostCredentialRecord.key
+        visible = key_column.startswith(prefix) if prefix else ~key_column.startswith("@")
+        async with access.session(sessionmaker) as session:
             rows = (await session.execute(select(HostCredentialRecord.key, HostCredentialRecord.kind)
-                                          .order_by(HostCredentialRecord.key))).all()
-        return [{"key": key, "kind": kind} for key, kind in rows]
+                                          .where(visible).order_by(key_column))).all()
+        return [{"key": key.removeprefix(prefix), "kind": kind} for key, kind in rows]
 
     @router.get("/{scope}/{record_id}")
-    async def read_record(scope: Segment, record_id: Segment) -> dict[str, Any]:
+    async def read_record(scope: Segment, record_id: Segment, access: Annotated[HostAccess, Depends(require_host)]) -> dict[str, Any]:
         """读一条宿主凭据记录"""
-        key = f"{scope}/{record_id}"
-        async with sessionmaker() as session:
+        key = f"{access.prefix}{scope}/{record_id}"
+        async with access.session(sessionmaker) as session:
             found = await session.get(HostCredentialRecord, key)
         if found is None:
             raise HTTPException(status_code=404, detail="没有这条记录")
@@ -81,15 +85,16 @@ def build_host_credentials_router(sessionmaker: async_sessionmaker, host_token: 
         return {"record": record, "version": found.version}
 
     @router.put("/{scope}/{record_id}")
-    async def put_record(scope: Segment, record_id: Segment, body: PutBody) -> dict[str, int]:
+    async def put_record(scope: Segment, record_id: Segment, body: PutBody,
+                         access: Annotated[HostAccess, Depends(require_host)]) -> dict[str, int]:
         """写一条宿主凭据记录（按宿主读到的版本比较后写）"""
-        key = f"{scope}/{record_id}"
+        key = f"{access.prefix}{scope}/{record_id}"
         sealed = box.seal(_plain(body.record), context=key)
-        async with sessionmaker() as session:
+        async with access.session(sessionmaker) as session:
             if body.version is None:
                 session.add(HostCredentialRecord(key=key, kind=body.record.kind, sealed=sealed, version=1))
                 try:
-                    await session.commit()
+                    await access.commit(session)
                 except IntegrityError as error:  # 宿主以为没有、其实别人刚写了一条
                     raise HTTPException(status_code=409, detail="记录已经变了，重读再写") from error
                 return {"version": 1}
@@ -98,16 +103,16 @@ def build_host_credentials_router(sessionmaker: async_sessionmaker, host_token: 
             ).values(kind=body.record.kind, sealed=sealed, version=body.version + 1))
             if not result.rowcount:
                 raise HTTPException(status_code=409, detail="记录已经变了，重读再写")
-            await session.commit()
+            await access.commit(session)
         return {"version": body.version + 1}
 
     @router.delete("/{scope}/{record_id}")
-    async def delete_record(scope: Segment, record_id: Segment) -> dict[str, bool]:
+    async def delete_record(scope: Segment, record_id: Segment, access: Annotated[HostAccess, Depends(require_host)]) -> dict[str, bool]:
         """删一条宿主凭据记录"""
-        async with sessionmaker() as session:
+        async with access.session(sessionmaker) as session:
             result = await session.execute(delete(HostCredentialRecord).where(
-                HostCredentialRecord.key == f"{scope}/{record_id}"))
-            await session.commit()
+                HostCredentialRecord.key == f"{access.prefix}{scope}/{record_id}"))
+            await access.commit(session)
         return {"deleted": bool(result.rowcount)}
 
     return router

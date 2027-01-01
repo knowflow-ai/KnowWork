@@ -64,18 +64,19 @@ export async function startConversation({
   command,
   blank,
   preset,
-}: Start): Promise<{ readonly id: string; readonly firstMessage?: FirstMessage }> {
+}: Start): Promise<{ readonly id: string; readonly firstMessage?: FirstMessage; readonly preset?: string }> {
   // @ 与要挂的东西一起带给建会话：第一条就 @、就按专家来时不用先开再重开宿主会话。
   // 标题先用第一句话的前 30 个字占位，官方起的标题到了会换掉（对话标题以官方为准，业务服务从会话日志同步）
   const title = truncate(command ?? text, 30);
-  const id = (await createConversation(title, { answerMode, mentions }, scope, preset)).id;
+  const { id, preset: selected } = await createConversation(title, { answerMode, mentions }, scope, preset);
+  const created = { id, ...(selected ? { preset: selected } : {}) };
   await onCreated?.(id);
-  if (blank) return { id };
+  if (blank) return created;
   // 直接执行命令：对话建好（宿主上开着）就执行，结果随事件进对话；没有第一句
   if (command) {
     await runCommand(id, command);
-    return { id };
+    return created;
   }
   const { messageId } = await sendMessage(id, firstTurn({ text, attachments, mentions, answerMode }));
-  return { id, firstMessage: { text, attachments: chipsOf(attachments), mentions, messageId } };
+  return { ...created, firstMessage: { text, attachments: chipsOf(attachments), mentions, messageId } };
 }

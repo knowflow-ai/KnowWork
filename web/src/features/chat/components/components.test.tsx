@@ -185,6 +185,77 @@ describe('ProcessSummary', () => {
 });
 
 describe('Composer', () => {
+  it('粘贴截图只上传一次，保留输入的文字，发送时带上图片', async () => {
+    const image = new File(['png'], 'image.png', { type: 'image/png' });
+    const { find } = routeFetch({
+      'POST /api/workspaces/default/attachments': jsonResponse({
+        items: [{ id: 'att_image', filename: image.name, size: image.size, status: 'staged' }],
+        failures: [],
+      }),
+    });
+    const onSend = vi.fn(async () => undefined);
+    renderWithApp(<Composer running={false} onSend={onSend} />);
+    const input = screen.getByRole('textbox');
+    await userEvent.click(input);
+    await userEvent.paste('看这张图');
+    const clipboardData = { items: [{ kind: 'file', getAsFile: () => image }], files: [image] };
+    expect(fireEvent.paste(input, { clipboardData })).toBe(false);
+    expect(input).toHaveValue('看这张图');
+    const rail = screen.getByRole('list', { name: '待发送的附件' });
+    expect(within(rail).getByText(image.name)).toBeInTheDocument();
+    await waitFor(() => expect(within(rail).queryByText('上传中')).not.toBeInTheDocument());
+    expect(find('POST', '/api/workspaces/default/attachments')).toHaveLength(1);
+    fireEvent.keyDown(input, { key: 'Enter' });
+    await waitFor(() =>
+      expect(onSend).toHaveBeenCalledWith(
+        '看这张图',
+        'followup',
+        [{ id: 'att_image', name: image.name, size: image.size }],
+        [],
+      ),
+    );
+    vi.unstubAllGlobals();
+  });
+
+  it('图文混合粘贴保留浏览器的文字处理，只上传图片，补齐无扩展名的截图', async () => {
+    const path = '/api/workspaces/default/attachments';
+    const { find } = routeFetch({
+      [`POST ${path}`]: ({ body }) => {
+        const file = (body as FormData).get('files') as File;
+        return jsonResponse({ items: [{ id: file.name, filename: file.name, size: file.size }] });
+      },
+    });
+    renderWithApp(<Composer running={false} onSend={vi.fn()} />);
+    const clipboardData = {
+      types: ['Files', 'text/plain'],
+      files: [
+        new File(['png'], '', { type: 'image/png' }),
+        new File(['pdf'], '文档.pdf', { type: 'application/pdf' }),
+        new File(['jpg'], '照片', { type: 'image/jpeg' }),
+      ],
+    };
+    expect(fireEvent.paste(screen.getByRole('textbox'), { clipboardData })).toBe(true);
+    const rail = screen.getByRole('list', { name: '待发送的附件' });
+    await waitFor(() => expect(within(rail).queryAllByText('上传中')).toHaveLength(0));
+    const uploads = find('POST', path).map(({ body }) => (body as FormData).get('files') as File);
+    expect(uploads.map((file) => file.name)).toEqual(['截图.png', '照片.jpg']);
+    vi.unstubAllGlobals();
+  });
+
+  it('快速问答里粘贴图片提示不能带附件，不上传，也不拦截文字粘贴', async () => {
+    const { find } = routeFetch({});
+    renderWithApp(<Composer running={false} answerMode="quick" onSend={vi.fn()} />);
+    const input = screen.getByRole('textbox');
+    const image = new File(['png'], 'image.png', { type: 'image/png' });
+    fireEvent.paste(input, { clipboardData: { files: [image] } });
+    expect(await screen.findByText('快速问答不能带附件，去掉附件或切换到智能体再发')).toBeInTheDocument();
+    await userEvent.click(input);
+    await userEvent.paste('正常文字');
+    expect(input).toHaveValue('正常文字');
+    expect(find('POST', '/api/workspaces/default/attachments')).toHaveLength(0);
+    vi.unstubAllGlobals();
+  });
+
   it('来源给了 dropFiles：拖进来的文件写成 @路径插在光标处，不当附件；写不成的提示', async () => {
     const dropFiles = vi.fn(async () => ({
       mentions: ['@数据/汇总.xlsx', '@"/data/共享/报 价.pdf"'],

@@ -16,7 +16,6 @@
 import asyncio
 import logging
 import uuid
-import weakref
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -57,13 +56,15 @@ from ..profile.snapshot import NO_SELECTION, RuntimeProfile, TurnSelection
 from . import organize
 from .answer_modes import AnswerModes, ModeContext
 from .constants import DEVICE_SOURCE
+from .gate import ConversationGate
 from .host_log import HostSessionLog
 from .mention_kinds import MentionKinds, MentionRejected
 from .models import Conversation, RunEvent
 from .pump import EventPump
 from .quota import QuotaPolicies, Trigger, TurnStart
 from .replay import Cursor, EventFeed, Outgoing
-from .scopes import ConversationScopes, ScopeClaim
+from .requests import Requests
+from .scopes import ConversationScopes, ScopeClaim, ScopeRejected
 from .search import SearchHit, search_conversations
 from .states import ConversationStates
 from .tool_credentials import ToolCredentials
@@ -75,6 +76,11 @@ Eraser = Callable[[Conversation], Awaitable[None]]
 # 用户要发消息前预热的东西（会话沙箱容器等），由装配方按模块给出；没配沙箱的部署没有
 Warmer = Callable[[Conversation], Awaitable[None]]
 MAX_PAGE = 100
+PTC_PRESET = "kw-ptc"
+
+
+class PresetUnavailable(Exception):
+    """对话的执行方式与本轮请求或当前部署不兼容。"""
 
 
 @dataclass(frozen=True)
@@ -160,8 +166,9 @@ class GrantRecorder(Protocol):
 
 class ConversationService:
     def __init__(self, kernel: AgentKernel, sessionmaker: async_sessionmaker, pump: EventPump, feed: EventFeed, *,
+                 admit_turn: Callable[[Conversation], Awaitable[None]] | None = None,
                  on_host_restart: Callable[[], Awaitable[None]] | None = None,
-                 refresh_model_credential: Callable[[], Awaitable[None]] | None = None,
+                 refresh_model_credential: Callable[[str], Awaitable[None]] | None = None,
                  tool_credentials: ToolCredentials | None = None,
                  skill_credentials: ToolCredentials | None = None,
                  erasers: tuple[Eraser, ...] = (),
@@ -173,6 +180,9 @@ class ConversationService:
                  turn_context: TurnContextHook | None = None,
                  turn_state: TurnStateHook | None = None,
                  answer_modes: AnswerModes | None = None,
+                 gate: ConversationGate | None = None,
+                 ptc_enabled: bool = False,
+                 streaming_available: bool = False,
                  mention_kinds: MentionKinds | None = None,
                  plugin_mentions: PluginMentionsOf | None = None,
                  scopes: ConversationScopes | None = None,
@@ -188,6 +198,8 @@ class ConversationService:
         # （空间, 人）→ 在这个空间的本机对话里生效的上传插件：本机宿主同样装着各空间的并集，合同里写明放行哪几个
         self._device_uploads = device_uploads
         self._sessionmaker = sessionmaker
+        self.requests = Requests(sessionmaker)
+        self._admit_turn = admit_turn
         # 侧栏会话状态与已读（states.py）
         self.states = ConversationStates(sessionmaker)
         self._host_log = HostSessionLog(kernel, sessionmaker, settle=pump.settle)
@@ -210,11 +222,13 @@ class ConversationService:
         # 扩展在服务建好之后才登记（app.py）：登记表这时是空的，不能用 or——MentionKinds 空时为假，会换成另一个空表，
         # 后来登记的 @ 类型这里就看不到（@ 了数据源报「不认识这种 @」）
         self._answer_modes = answer_modes if answer_modes is not None else AnswerModes()
+        self._streaming_available = streaming_available
+        self._ptc_enabled = ptc_enabled and streaming_available
         self._mention_kinds = mention_kinds if mention_kinds is not None else MentionKinds()
         self._plugin_mentions = plugin_mentions
         self._scopes = scopes if scopes is not None else ConversationScopes()
         self._quota = quota if quota is not None else QuotaPolicies()
-        self._locks: weakref.WeakValueDictionary[str, asyncio.Lock] = weakref.WeakValueDictionary()
+        self._gate = gate or ConversationGate()
 
     @staticmethod
     def policy_for(profile: RuntimeProfile | None) -> SessionPolicy:
@@ -264,6 +278,12 @@ class ConversationService:
         同后台对话：聊天页的下拉里没有这种方式，在那里打开接着发会换成别的方式答；链接照样能打开。
         scope：要挂的东西（例如专家，scopes.py）：建出对话后、编译运行配置前挂上，挂不上抛 ScopeRejected、对话收回。
         preset：会话预设（例如造插件的创造模式）：之后不改，开会话时带进合同，宿主不认识就开不了、对话收回。"""
+        # 只在首轮选一次，恢复按库里的 preset。保留扩展预设、渠道、后台任务和无首轮的 API 调用。
+        if preset == PTC_PRESET:
+            raise PresetUnavailable("程序化工具调用由服务端为新智能体对话配置，请勿直接指定预设")
+        if (self._ptc_enabled and answer_mode == "agent" and not preset and not background
+                and not source and channel_id is None and scope is None):
+            preset = PTC_PRESET
         hidden = background or (answer_mode is not None and not self._answer_modes.listed(answer_mode))
         conversation = Conversation(id=conversation_id or f"c_{uuid.uuid4().hex}", workspace_id=workspace_id,
                                     user_id=user_id, title=title, background=hidden, channel_id=channel_id,
@@ -289,7 +309,9 @@ class ConversationService:
             await self._forget(conversation.id)
             raise
         self._opened(conversation)
-        self._pump.ensure(conversation.id, workspace_id)
+        # 共享模式只在实际有工作时领取写入权，避免大量空会话同时占用订阅、续租连接。
+        if self._pump.journal is None:
+            self._pump.ensure(conversation.id, workspace_id)
         return conversation
 
     async def create_on_device(self, *, workspace_id: str, user_id: str, title: str = "",
@@ -298,6 +320,8 @@ class ConversationService:
         scope 同 create：建出来就挂上，挂不上抛 ScopeRejected、对话收回。preset 同 create：之后不改，随合同交给设备，
         设备上的宿主不认识就开不了，由设备收回对话。blank：空白对话（照 DSH 官方新会话先备着的空白会话），开始之前
         （start_on_device）不进「最近」和搜索，同后台会话用 background 这一列。"""
+        if preset == PTC_PRESET:
+            raise ScopeRejected("云端智能体预设不能用于本机对话")
         conversation = Conversation(id=f"c_{uuid.uuid4().hex}", workspace_id=workspace_id, user_id=user_id,
                                     title=" ".join(title.split())[:200], source=DEVICE_SOURCE, preset=preset,
                                     background=blank)
@@ -366,13 +390,6 @@ class ConversationService:
             raise ConversationNotFound(conversation_id)
         return conversation
 
-    def _lock(self, conversation_id: str) -> asyncio.Lock:
-        lock = self._locks.get(conversation_id)
-        if lock is None:
-            lock = asyncio.Lock()
-            self._locks[conversation_id] = lock
-        return lock
-
     async def send(self, conversation: Conversation, turn: TurnInput,
                    selection: TurnSelection = NO_SELECTION, attachment_ids: tuple[str, ...] = (), *,
                    visitor: str | None = None, trigger: Trigger = "user") -> str:
@@ -380,17 +397,25 @@ class ConversationService:
         visitor：网页嵌入公开访问的访客，附件只认他自己暂存的（访客共用渠道账号）。
         trigger：这一轮是谁发起的，交给额度判定（后台对话里系统替本人复盘的是 learning）。"""
         self._host(conversation)  # 设备上执行的对话在这里就拒绝，后面的步骤都在宿主上
+        if self._admit_turn is not None:
+            await self._admit_turn(conversation)
+        if conversation.preset == PTC_PRESET:
+            if not self._streaming_available:
+                raise PresetUnavailable("此对话需要 SSH 会话沙箱，请联系管理员恢复流式执行")
+            if turn.answer_mode != "agent":
+                raise PresetUnavailable("此对话使用智能体模式，切换回答方式请新建对话")
         # 额度最先判：认领附件会把附件挂进这段对话、放进沙箱，额度用完被拦的一轮不该先占掉附件
         await self._within_quota(conversation, trigger=trigger)
         turn = await self._checked(conversation, turn,
                                    await self._attached(conversation, attachment_ids, visitor, turn.model))
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
             profile = await self._profile(conversation, selection)
             # 插话（steer）发生在进行中的回合里，重开或改绑定都会打断它：新配置留到下一轮生效，执行时的重判照样拦得住
             if profile is not None and turn.mode == "followup":
                 await self._follow(conversation, profile)
             await self._refresh_credentials(conversation)
             turn = await self._packed(conversation, turn, profile)
+            await self._expect_events(conversation)
             try:
                 message_id = await self._deliver(conversation, turn, profile)
             except ModelUnknown:
@@ -412,7 +437,7 @@ class ConversationService:
             raise ValueError("这段对话不在设备上执行")
         await self._within_quota(conversation)
         turn = await self._checked(conversation, turn, ())
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
             profile = await self._profile(conversation, selection)
             session = None
             # 插话进的是设备上正在跑的那一轮：同云端，不动会话、不改绑定
@@ -427,7 +452,7 @@ class ConversationService:
         """在设备上执行的对话怎么开会话（设备刚建好这段对话时要）：按这个人此刻的运行配置编译并绑定。"""
         if not self._on_device(conversation):
             raise ValueError("这段对话不在设备上执行")
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
             profile = await self._profile(conversation, NO_SELECTION)
             await self._rebind(conversation, profile)
             return await self._device_spec(conversation, profile)
@@ -503,6 +528,10 @@ class ConversationService:
         turn = await self._with_context(conversation, turn)
         return await self._with_state(conversation, turn)
 
+    async def _expect_events(self, conversation: Conversation) -> None:
+        if self._pump.journal is not None:
+            await self._pump.journal.expect_turn(conversation.workspace_id, conversation.id)
+
     async def _deliver(self, conversation: Conversation, turn: TurnInput, profile: RuntimeProfile | None) -> str:
         try:
             return await self._kernel.send(conversation.id, turn)
@@ -515,6 +544,7 @@ class ConversationService:
         self._host(conversation)  # 设备上执行的对话在这里就拒绝
         await self._within_quota(conversation, trigger=trigger)
         await self._ensure_open(conversation)
+        await self._expect_events(conversation)
         await self._touch(conversation.id)
         self._pump.ensure(conversation.id, conversation.workspace_id)
 
@@ -557,7 +587,7 @@ class ConversationService:
 
         开着时不跟着配置重开：可能正跑着一轮，重开会打断它；新配置等用户下次发问时生效，工具执行时的重判照样拦得住。
         和发送共用会话锁：预热和发送撞上时，发送等预热把对话打开再发，不会两边各开一次。"""
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
             profile = await self._profile(conversation, NO_SELECTION)
             await self._resume_then(conversation, profile, _nothing)
             await self._refresh_credentials(conversation)
@@ -635,7 +665,7 @@ class ConversationService:
         重启过时续期表是空的，宿主上还开着的会话也在这里换上新令牌（tool_credentials.py）。
         这里的失败只记日志，不挡这一轮（令牌没过期就照常能用）。"""
         if self._refresh_model_credential is not None:
-            await self._refresh_model_credential()
+            await self._refresh_model_credential(conversation.id)
         for credentials in (self._tool_credentials, self._skill_credentials):
             if credentials is not None:
                 await credentials.ensure_fresh(conversation)
@@ -804,10 +834,12 @@ class ConversationService:
             log.exception("host restart hook failed")
 
     def events(self, conversation: Conversation, cursor: Cursor) -> AsyncIterator[Outgoing]:
-        """打开事件流：确保泵在跑，再交出回放 + 实时的迭代器。在设备上执行的对话没有泵可拉，事件由设备送来时推过来。"""
-        if not self._on_device(conversation):
+        """共享事件流通过通知、回放和实时转发订阅。投递方启动写者，失联时由恢复任务接管。"""
+        if self._on_device(conversation):
+            return self._feed.iterate(conversation.id, cursor)
+        if self._pump.journal is None:
             self._pump.ensure(conversation.id, conversation.workspace_id)
-        return self._feed.iterate(conversation.id, cursor)
+        return self._feed.iterate(conversation.id, cursor, cloud_workspace=conversation.workspace_id)
 
     async def cancel(self, conversation: Conversation, *, keep_queue: bool = False) -> CancelResult:
         """停止正在跑的一轮。keep_queue：用户在页面上点停止时排着的消息照官方留着（resume_queue 接着发）；机器人、后台任务
@@ -840,7 +872,7 @@ class ConversationService:
     async def commands(self, conversation: Conversation) -> tuple[HostCommand, ...]:
         """这段对话能用的 / 命令（宿主按会话列，插件登记的）。宿主上不开着就先按此刻的配置恢复打开：插件的命令要装上了才列得出。"""
         host = self._host(conversation)
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
             try:
                 return await host.commands(conversation.id)
             except SessionNotFound:
@@ -859,7 +891,8 @@ class ConversationService:
         """执行一行 / 命令：直接作用在宿主上这段会话的智能体上，不发给模型、不算一轮（官方 dsh-commands）。官方把执行记进
         会话日志（command/run、command/done），事件泵照常收进对话历史，页面据此画命令气泡。"""
         host = self._host(conversation)
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
+            await self._expect_events(conversation)
             try:
                 outcome = await host.run_command(conversation.id, line)
             except SessionNotFound:
@@ -892,7 +925,8 @@ class ConversationService:
     async def resume_queue(self, conversation: Conversation) -> None:
         """停止以后接着发排着的消息（官方 resumeQueue）。宿主上不开着这段会话（宿主重启过）就先恢复打开，排着的从会话日志里回来。"""
         host = self._host(conversation)
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
+            await self._expect_events(conversation)
             try:
                 await host.resume_queue(conversation.id)
             except SessionNotFound:
@@ -943,7 +977,7 @@ class ConversationService:
     async def answer(self, conversation: Conversation, question_id: str, answer: QuestionAnswer) -> None:
         """交回用户对一次提问的回答。与发送共用会话锁，宿主恢复会话时不会和发送撞上。"""
         host = self._host(conversation)
-        async with self._lock(conversation.id):
+        async with self._gate.hold(conversation.id):
             try:
                 await host.answer_question(conversation.id, question_id, answer)
             except SessionNotFound:

@@ -91,11 +91,15 @@ class Settings(BaseSettings):
     # worker 连业务服务内部端口的地址：扩展经它替用户发起后台对话（conversations/background.py）
     internal_url: str = "http://127.0.0.1:8001"
 
+    # 并发控制只在配置上限时启用。
+    turn_concurrency: int = Field(default=0, ge=0, le=1000)
+    turn_queue_size: int = Field(default=64, ge=0, le=10000)
+    turn_queue_timeout: float = Field(default=8.0, gt=0, le=120)
     host_base_url: str = "http://runtime-host:7300"
     host_token: SecretStr = Field(min_length=32)
 
     # 上传插件的试装（方案 tech-design-shared-host-plugins）：空间插件进共享宿主之前，worker 起一个装着它的一次性宿主真
-    # 加载一遍，通过了才给云端对话用。off（默认）不试装：空间插件只给桌面端的本机对话用；docker 起容器（部署用，要能连
+    # 加载一遍，通过了才给云端对话用。裸进程默认 off。标准部署由编排启用试装；docker 起容器（要能连
     # Docker，同会话沙箱）；process 直接起进程（只给本机开发，插件代码没有隔离）；别的名字是扩展提供的沙箱后端
     # （sandbox/providers.py），试装宿主起在它上面，要会话沙箱也用它
     plugin_trial: str = Field(default="off", pattern=r"^[a-z][a-z0-9_-]{0,31}$")

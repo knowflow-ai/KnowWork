@@ -14,6 +14,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { readableError } from '../../../api/http';
 import {
   getDocumentParser,
+  MINERU_TIERS,
   PARSER_BACKENDS,
   PARSER_LANGS,
   saveDocumentParser,
@@ -49,6 +50,7 @@ function sourceNote(parser: DocumentParser): string {
 
 interface SelfHostedProps {
   readonly baseUrl: string;
+  readonly probe?: ParserProbe;
   readonly onBaseUrl: (value: string) => void;
   readonly problem?: string;
   readonly backend: ParserBackend;
@@ -65,7 +67,7 @@ function SelfHostedFields(props: SelfHostedProps) {
       <Field
         label="MinerU 地址"
         error={props.problem}
-        help="MinerU 3.x 的 API 地址，业务服务与 worker 都要能访问到"
+        help="支持 MinerU 3.x 和 4.5.8。测试连接后自动识别版本，业务服务与 worker 都要能访问到"
       >
         {(id) => (
           <Input
@@ -77,32 +79,54 @@ function SelfHostedFields(props: SelfHostedProps) {
           />
         )}
       </Field>
-      <Field
-        label="解析模式"
-        help="会话附件与知识库都按这里的模式解析；自动时各按用途选。hybrid 自动判断版面效果不好时，可以改用 VLM"
-      >
-        <Select
-          block
-          options={PARSER_BACKENDS.map((b) => ({ ...b }))}
-          value={props.backend}
-          onChange={(option) => props.onBackend(option.value as ParserBackend)}
-        />
-      </Field>
-      <Field
-        label="VLM 服务地址"
-        error={props.serverProblem}
-        help="MinerU 的 VLM 推理服务（sglang 或 vllm，常见 30000 端口）。这是 MinerU 去访问的地址，和 MinerU 装在同一台机器时填 http://127.0.0.1:30000。VLM、hybrid 模式必填；自动模式下不填就用 pipeline"
-      >
-        {(id) => (
-          <Input
-            id={id}
-            placeholder="http://127.0.0.1:30000"
-            value={props.serverUrl}
-            invalid={Boolean(props.serverProblem)}
-            onChange={(event) => props.onServerUrl(event.target.value)}
+      {props.backend.startsWith('v4-') ? (
+        <Field
+          label="PDF 与图片解析档位"
+          help="默认使用 Advanced，支持插图说明和图表提取。图片分析由 MinerU 4.5.8 服务端统一开启。Word、PPT 和表格固定使用 Flash。"
+        >
+          <Select
+            block
+            options={[
+              { value: 'v4-auto', label: '自动（由解析服务选择）' },
+              ...(props.probe?.tiers ?? MINERU_TIERS).map((t) => ({
+                value: 'v4-' + t,
+                label: t[0]!.toUpperCase() + t.slice(1),
+              })),
+            ]}
+            value={props.backend}
+            onChange={(option) => props.onBackend(option.value as ParserBackend)}
           />
-        )}
-      </Field>
+        </Field>
+      ) : (
+        <>
+          <Field
+            label="解析模式"
+            help="会话附件与知识库都按这里的模式解析；自动时各按用途选。hybrid 自动判断版面效果不好时，可以改用 VLM"
+          >
+            <Select
+              block
+              options={PARSER_BACKENDS.map((b) => ({ ...b }))}
+              value={props.backend}
+              onChange={(option) => props.onBackend(option.value as ParserBackend)}
+            />
+          </Field>
+          <Field
+            label="VLM 服务地址"
+            error={props.serverProblem}
+            help="MinerU 的 VLM 推理服务（sglang 或 vllm，常见 30000 端口）。这是 MinerU 去访问的地址，和 MinerU 装在同一台机器时填 http://127.0.0.1:30000。VLM、hybrid 模式必填；自动模式下不填就用 pipeline"
+          >
+            {(id) => (
+              <Input
+                id={id}
+                placeholder="http://127.0.0.1:30000"
+                value={props.serverUrl}
+                invalid={Boolean(props.serverProblem)}
+                onChange={(event) => props.onServerUrl(event.target.value)}
+              />
+            )}
+          </Field>
+        </>
+      )}
     </>
   );
 }
@@ -169,13 +193,32 @@ function ParserForm({ parser }: { readonly parser: DocumentParser }) {
     onError: (error) => toast.error(readableError(error, '配置没能保存')),
   });
   const test = useMutation({
-    mutationFn: () => testDocumentParser(kind, fixed ? '' : baseUrl, apiKey.trim() || undefined),
-    onSuccess: setProbe,
+    mutationFn: (input: { kind: string; address: string; token?: string }) =>
+      testDocumentParser(input.kind, input.address, input.token),
+    onSuccess: (result, input) => {
+      if (
+        input.kind !== kind ||
+        input.address !== (fixed ? '' : baseUrl) ||
+        input.token !== (clearKey && !fixed ? '' : apiKey.trim() || undefined)
+      )
+        return;
+      setProbe(result);
+      if (!result.ok || fixed) return;
+      if (result.version === '4.5.8') {
+        setBackend((current) =>
+          current === 'v4-auto' || result.tiers?.some((t) => 'v4-' + t === current) ? current : 'v4-advanced',
+        );
+        setServerProblem(undefined);
+      } else if (backend.startsWith('v4-')) setBackend('auto');
+    },
     onError: (error) => setProbe({ ok: false, message: readableError(error, '没有测成'), latencyMs: 0 }),
   });
   const check = () => {
     const found = enabled && !fixed ? validateParserUrl(baseUrl) : undefined;
-    const vlm = fixed ? undefined : validateServerUrl(serverUrl, enabled ? backend : 'auto');
+    const vlm =
+      fixed || backend.startsWith('v4-')
+        ? undefined
+        : validateServerUrl(serverUrl, enabled ? backend : 'auto');
     const token = fixed && enabled && !savedHere && !apiKey.trim() ? '要填 Token' : undefined;
     setProblem(found);
     setServerProblem(vlm);
@@ -188,7 +231,7 @@ function ParserForm({ parser }: { readonly parser: DocumentParser }) {
       kind,
       enabled,
       baseUrl: fixed ? '' : baseUrl.trim() || (savedSelfHosted ? parser.baseUrl : ''),
-      serverUrl: fixed ? '' : serverUrl.trim(),
+      serverUrl: fixed || backend.startsWith('v4-') ? '' : serverUrl.trim(),
       backend: fixed ? 'auto' : backend,
       apiKey: !fixed && clearKey ? '' : apiKey.trim() || undefined,
       lang,
@@ -220,7 +263,12 @@ function ParserForm({ parser }: { readonly parser: DocumentParser }) {
         {fixed ? null : (
           <SelfHostedFields
             baseUrl={baseUrl}
-            onBaseUrl={setBaseUrl}
+            probe={probe}
+            onBaseUrl={(value) => {
+              setBaseUrl(value);
+              setProbe(undefined);
+              if (backend.startsWith('v4-')) setBackend('auto');
+            }}
             problem={problem}
             backend={backend}
             onBackend={(value) => {
@@ -236,7 +284,10 @@ function ParserForm({ parser }: { readonly parser: DocumentParser }) {
           <TokenField
             option={option}
             value={apiKey}
-            onChange={setApiKey}
+            onChange={(value) => {
+              setApiKey(value);
+              setProbe(undefined);
+            }}
             error={tokenProblem}
             saved={savedHere}
             last4={parser.apiKeyLast4}
@@ -244,22 +295,31 @@ function ParserForm({ parser }: { readonly parser: DocumentParser }) {
           />
         ) : null}
         {savedHere && !fixed ? (
-          <Switch label="清除已保存的令牌" checked={clearKey} onCheckedChange={setClearKey} />
-        ) : null}
-        <Field label="识别语言" help="扫描件、图片里文字的语言">
-          <Select
-            block
-            options={[...PARSER_LANGS]}
-            value={lang}
-            onChange={(picked) => setLang(picked.value)}
+          <Switch
+            label="清除已保存的令牌"
+            checked={clearKey}
+            onCheckedChange={(value) => {
+              setClearKey(value);
+              setProbe(undefined);
+            }}
           />
-        </Field>
+        ) : null}
+        {(fixed || !backend.startsWith('v4-')) && (
+          <Field label="识别语言" help="扫描件、图片里文字的语言">
+            <Select
+              block
+              options={[...PARSER_LANGS]}
+              value={lang}
+              onChange={(picked) => setLang(picked.value)}
+            />
+          </Field>
+        )}
         <Field
           label="同时解析上限"
           help={
-            fixed
-              ? '同时提交给它解析的文件数；附件与知识库、所有 worker 一起算'
-              : '按 MinerU 的 max_concurrent_requests 设；附件与知识库、所有 worker 一起算'
+            fixed || !backend.startsWith('v4-')
+              ? '限制同时提交的文件数，附件与知识库共用'
+              : '限制平台同时提交的文件数，附件与知识库共用。服务端并发请在 MinerU 部署时配置。'
           }
         >
           {(id) => <NumberInput id={id} min={1} max={64} value={concurrency} onChange={setConcurrency} />}
@@ -277,12 +337,17 @@ function ParserForm({ parser }: { readonly parser: DocumentParser }) {
           variant="outline"
           loading={test.isPending}
           onClick={() => {
-            if (fixed || !validateParserUrl(baseUrl) || check()) test.mutate();
+            if (fixed || !validateParserUrl(baseUrl) || check())
+              test.mutate({
+                kind,
+                address: fixed ? '' : baseUrl,
+                token: clearKey && !fixed ? '' : apiKey.trim() || undefined,
+              });
           }}
         >
           测试连接
         </Button>
-        <Button color="primary" loading={save.isPending} onClick={submit}>
+        <Button color="primary" loading={save.isPending} disabled={test.isPending} onClick={submit}>
           保存
         </Button>
       </div>

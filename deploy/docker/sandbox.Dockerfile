@@ -62,7 +62,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # defusedxml，读文档用的 markitdown（pdf 扩展装 pdfminer.six，提取能直接取文字的 PDF；扫描件走业务服务的文档解析）。
 # requirements.txt 连同间接依赖锁了版本与哈希；只取 wheel，不在构建机上编译。
 COPY deploy/docker/sandbox/python/requirements.txt /tmp/sandbox-python/requirements.txt
-RUN pip install --no-cache-dir --require-hashes --only-binary :all: -r /tmp/sandbox-python/requirements.txt \
+# 大文件在慢链路上可能超过 pip 默认的读取超时。重试构建时复用已下载的包，仍按锁文件校验，缓存不进镜像。
+# hadolint ignore=DL3042
+RUN --mount=type=cache,target=/var/cache/knowwork-pip \
+    pip install --cache-dir=/var/cache/knowwork-pip --timeout=120 --require-hashes --only-binary :all: -r /tmp/sandbox-python/requirements.txt \
  && rm -rf /root/.cache /tmp/sandbox-python
 
 # 生成 Word 与 PPT 的 Node 库（node/，版本照 KnowFlow，和桌面端随包运行时同一份锁）。装在 /opt/knowwork/node；

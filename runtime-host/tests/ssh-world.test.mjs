@@ -1,6 +1,6 @@
 /**
  * 流式执行端到端：宿主的 remote-subprocess 把管道、控制管道、终端交给 DSH 官方 SSH 执行环境，经业务服务的字节管道
- * （这里由 sandbox-stub 照业务服务的做法扮演）连进真实会话容器里的 sshd -i；收集模式的 bash 照旧走 HTTP 执行接口。
+ * （这里由 sandbox-stub 照业务服务的做法扮演）连进真实会话容器里的 sshd -i；收集模式的 bash 走同一容器里的守护进程。
  * 容器按生产姿态起（去掉全部能力、加回业务服务的那几项和 SYS_CHROOT、no-new-privileges、断网、启动时生成主机密钥）。
  *
  * 要本机有 Docker、OpenSSH 客户端与 nc，并已构建带 sshd 的沙箱镜像（见 support/ssh-container.mjs）；缺任何一样就跳过。
@@ -27,13 +27,14 @@ test('流式执行：PTC 控制管道、stdin/stdout 管道、终端经官方 SS
     { tool: 'kw_ptc_probe', args: {} },
     { tool: 'kw_pipe_probe', args: {} },
     { tool: 'kw_terminal_probe', args: {} },
-    { tool: 'bash', args: { command: 'echo collected', description: '收集模式' } },
+    { tool: 'bash', args: { command: 'echo collected > collected.txt && cat collected.txt', description: '收集模式' } },
     { text: '完成' },
     { tool: 'kw_pipe_probe', args: {} },
     { text: '断开重连后也完成' },
   ] })
   const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [] } })
-  const sandbox = await startSandboxStub({ sessionsByToken: { [TOKEN]: SESSION }, ssh: { containers: { [SESSION]: CONTAINER } } })
+  const containers = { [SESSION]: CONTAINER }
+  const sandbox = await startSandboxStub({ sessionsByToken: { [TOKEN]: SESSION }, ssh: { containers }, environment: { containers } })
   const host = await startHost({ sequence: ['success'] }, {
     KNOWWORK_MODEL_PROVIDER: 'knowwork-gateway',
     KNOWWORK_MODEL: 'kw-chat',
@@ -57,8 +58,8 @@ test('流式执行：PTC 控制管道、stdin/stdout 管道、终端经官方 SS
 
     assert.equal(sandbox.requests.filter(r => r.operation === 'ssh-identity').length, 1, '一个会话只开一个执行环境')
     assert.equal(sandbox.requests.filter(r => r.operation === 'ssh').length, 1)
-    assert.ok(sandbox.requests.some(r => r.operation === 'exec' && r.body.argv.join(' ').includes('echo collected')),
-      '收集模式的 bash 应当照旧走 HTTP 执行接口')
+    assert.equal(sandbox.requests.filter(r => r.operation === 'environment').length, 1, '收集模式走守护进程管道')
+    assert.equal(run('docker', ['exec', CONTAINER, 'cat', '/workspace/collected.txt']), 'collected')
     assert.ok(helperRunning(), '执行环境开着时容器里有官方辅助程序')
 
     // 连接断了（业务服务重启、容器被换）：杀掉容器里的辅助程序，官方连接随之失败；下一次流式执行要自动重开

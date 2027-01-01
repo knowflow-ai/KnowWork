@@ -26,6 +26,8 @@ import { slotItems } from '../slots/registry';
 export interface NavItem {
   readonly to: string;
   readonly label: string;
+  /** 没有显式菜单配置时只在插件页列出 */
+  readonly defaultHidden?: boolean;
   readonly icon: ReactNode;
   /** 只在正好是这个地址时选中（下面挂的子项各自选中时，这一项不跟着亮） */
   readonly end?: boolean;
@@ -65,9 +67,9 @@ export const ADMIN_NAV: readonly NavGroup[] = [
   {
     label: '智能体与能力',
     items: [
-      { to: '/admin/skills', label: '技能', icon: <Bolt /> },
+      { to: '/admin/skills', label: '技能管理', icon: <Bolt /> },
       { to: '/admin/tools', label: '工具与 MCP', icon: <Tools /> },
-      { to: '/admin/plugins', label: '插件', icon: <Plugin /> },
+      { to: '/admin/plugins', label: '插件管理', icon: <Plugin /> },
     ],
   },
   {

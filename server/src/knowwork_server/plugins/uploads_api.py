@@ -5,6 +5,7 @@
 - POST   /api/workspaces/{ws}/plugins/uploads          上传一个空间插件（请求体是 .tgz 或 .zip）
 - POST   /api/workspaces/{ws}/plugins/uploads/npm      从 npm 添加一个空间插件（填包名和版本）
 - PUT    /api/workspaces/{ws}/plugins/uploads/{id}     改档、适用于、给谁用
+- POST   /api/workspaces/{ws}/plugins/uploads/{id}/trial  重新试装空间插件
 - DELETE /api/workspaces/{ws}/plugins/uploads/{id}     删除
 - POST   /api/workspaces/{ws}/plugins/uploads/{id}/adopt  把成员的个人插件转成空间插件
 - POST   /api/workspaces/{ws}/plugins/uploads/{id}/reject 退回成员提交的个人插件（要写原因）
@@ -179,6 +180,14 @@ def build_uploads_router(service: UploadService, current_principal: Callable[...
         return asdict(await _call(service.update(who.user_id, workspace_id, plugin_id, mode=body.mode,
                                                  targets=body.targets, grants=grants,
                                                  category=body.category, pinned=body.pinned), denied))
+
+    @router.post("/uploads/{plugin_id}/trial", status_code=202)
+    async def retry_workspace_plugin_trial(workspace_id: IdPath, plugin_id: PluginId, who: Who,
+                                           enable_cloud: bool = False) -> dict:
+        """重新试装空间插件
+        仅空间管理员可操作。保留已生效的版本。仅本机插件须显式传 enable_cloud=true，试装通过后才可用于云端。"""
+        return asdict(await _call(service.retrial(who.user_id, workspace_id, plugin_id, enable_cloud=enable_cloud),
+                                  denied))
 
     @router.delete("/uploads/{plugin_id}", status_code=204)
     async def delete_workspace_plugin(workspace_id: IdPath, plugin_id: PluginId, who: Who) -> Response:

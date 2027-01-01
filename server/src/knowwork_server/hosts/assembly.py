@@ -20,6 +20,11 @@ class Settings(Protocol):
     host_model_alias: str
 
 
+def trial_enabled(mode: str, *, sandbox_enabled: bool) -> bool:
+    """Docker 试装依赖沙箱。保留叠加文件但显式关掉沙箱时，API 和 worker 都不能启用它。"""
+    return mode != "off" and (mode != "docker" or sandbox_enabled)
+
+
 def host_env(settings: Settings) -> dict[str, str]:
     """一次性宿主的环境变量：和共享宿主同一套回调入口（编排里 runtime-host 的那几项）。"""
     callback = (settings.plugin_host_callback_url or settings.internal_url).rstrip("/")

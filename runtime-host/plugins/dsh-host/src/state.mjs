@@ -90,6 +90,8 @@ export function mergeByTime(lists) {
  * @typedef {object} SessionState
  * @property {string} id
  * @property {SessionPolicy} policy
+ * @property {string} [preset] 业务服务下发的会话预设
+ * @property {(exec: object) => Promise<boolean>} [reviewGrant] Auto 下只在工具桥内部查授权，审查转人工时不再查
  * @property {Set<Subscriber>} subscribers
  * @property {Map<string, { id: string, sessionId: string, toolName: string, callId?: string, reason?: string, resolve: (outcome: string) => void }>} approvals
  * @property {Map<string, PendingQuestion>} questions 正在前台等待回答的提问，键是 ask_user_question 的工具调用 id

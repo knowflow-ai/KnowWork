@@ -6,8 +6,11 @@
 - 其余位置是模型的工作目录。
 """
 
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Protocol
+
+from ..byte_ranges import ByteRange, FilePart
 
 if TYPE_CHECKING:  # workpath 引用本模块的 SandboxError，这里只在类型检查时反过来引用它
     from ..workpath import WorkPath
@@ -53,6 +56,14 @@ class SandboxConversionFailed(SandboxError):
     超时、内存不够、沙箱不可用仍报 SandboxError，那些可以重试。"""
 
 
+@dataclass(frozen=True)
+class PdfBatches:
+    """每批交付一个独立 PDF 和实际页数。convert_to_pdf 仍返回完整 PDF。"""
+
+    pages: int
+    publish: Callable[[int, bytes], Awaitable[None]]
+
+
 class SessionSandbox(Protocol):
     """一个会话的沙箱。实现负责按需创建容器、空闲回收与会话删除时销毁。"""
 
@@ -60,6 +71,9 @@ class SessionSandbox(Protocol):
 
     async def read_delivered(self, workspace_id: str, session_id: str, path: "WorkPath", *,
                              max_bytes: int) -> bytes: ...
+
+    async def read_pdf_range(self, workspace_id: str, session_id: str, path: "WorkPath", span: ByteRange, *,
+                             max_bytes: int, max_pdf_bytes: int, timeout_seconds: float) -> FilePart: ...
 
     # 往会话的工作区（附件目录以外）写一个文件，沙箱没起就起一个；返回写了多少字节。给扩展把它管的文件放进对话用
     # （例如把上一次运行的产出拷进新对话接着用），模型下一步就读得到
@@ -73,7 +87,14 @@ class SessionSandbox(Protocol):
                    max_output_bytes: int) -> ExecResult: ...
 
     async def convert_to_pdf(self, workspace_id: str, session_id: str, extension: str, data: bytes, *,
-                             max_bytes: int, timeout_seconds: float) -> bytes: ...
+                             max_bytes: int, timeout_seconds: float, batches: PdfBatches | None = None,
+                             include_hidden_slides: bool = False) -> bytes: ...
+
+    async def convert_svg_to_png(self, workspace_id: str, session_id: str, data: bytes, *,
+                                 max_bytes: int, timeout_seconds: float) -> bytes: ...
+
+    async def convert_legacy_office(self, workspace_id: str, session_id: str, extension: str, data: bytes, *,
+                                    max_bytes: int, timeout_seconds: float) -> bytes: ...
 
     async def convert_doc_to_docx(self, workspace_id: str, session_id: str, data: bytes, *, max_bytes: int,
                                   timeout_seconds: float) -> bytes: ...

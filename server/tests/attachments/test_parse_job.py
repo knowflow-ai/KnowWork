@@ -343,3 +343,22 @@ async def test_legacy_rows_restage_only_the_markdown(files_db, tmp_path):
 
 def test_page_count_is_the_form_feeds_pdftotext_writes():
     assert (page_count(b"a\fb\f"), page_count(b"\f\f\f"), page_count(b"no pages")) == (2, 3, None)
+
+
+async def test_native_legacy_attachment_does_not_call_office(files_db, tmp_path):
+    from knowwork_server.attachments.mineru import MinerUResult
+
+    class Native:
+        native_formats = frozenset({"doc"})
+
+        async def parse_full(self, name, data, mime):
+            assert name == "旧合同.doc" and data == original
+            return MinerUResult("直接读取的合同", {"pages": [{"blocks": []}]}, {})
+
+    conv = await files_db.conversation()
+    service, runner, sandbox, _, _ = make(files_db, tmp_path, Native())
+    original = legacy_doc()
+    await queued(service, conv, "旧合同.doc", original)
+    assert (await runner.run_once("ws1")).status == "succeeded"
+    assert not sandbox.conversions and not sandbox.extractions
+    assert sandbox.inputs[("ws1", conv.id)]["旧合同.md"] == "直接读取的合同".encode()

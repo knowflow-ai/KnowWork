@@ -2,7 +2,7 @@
  * @ 菜单的状态。刚打 @ 时列分组（知识库、文件、标签、扩展登记的、MCP、插件），各带一句选了会怎样（技能在 / 里，见 slash.ts）；
  * 接着打字就跨组查（每组露前几项，「查看全部」进组）；进了组只看这一组。↑↓ 选，回车、Tab 或 → 确定（→ 只进分组），
  * ← 退回分组列表，Esc 先退出分组再关。
- * 键盘事件由输入框转过来（焦点一直在输入框里，边打字边选）。
+ * 进入分组后由搜索框接管按键，组内查找不改动消息正文。
  */
 import { createContext, useContext, useEffect, useMemo, useState, type KeyboardEvent } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -131,6 +131,9 @@ export interface MentionMenu {
   /** 扩展登记的类型（分组标题与小标签要用它们的名字和效果） */
   readonly options: MentionOptions;
   readonly group: MentionGroup | null;
+  readonly query: string;
+  search(value: string): void;
+  dismiss(): void;
   readonly rows: readonly Row[];
   readonly active: number;
   readonly loading: boolean;
@@ -177,12 +180,17 @@ export function useMentionMenu(
   const onlyGroups = scope.narrowing?.groups;
   const open = trigger !== null;
   const start = trigger?.start;
-  const query = trigger?.query ?? '';
   // 进了哪一组、高亮第几项都跟着「这一个 @、这一个查找词」记：打新的 @ 从分组列表开始，改了字从第一项开始
-  const [entered, setEntered] = useState<{ readonly start?: number; readonly group: MentionGroup | null }>({
+  const [entered, setEntered] = useState<{
+    readonly start?: number;
+    readonly group: MentionGroup | null;
+    readonly search?: string;
+  }>({
     group: null,
   });
   const group = entered.start === start ? entered.group : null;
+  const query = (group ? entered.search : undefined) ?? trigger?.query ?? '';
+  const search = (value: string) => setEntered({ start, group, search: value });
   const view = `${start}|${query}|${group}`;
   const [cursor, setCursor] = useState({ view: '', index: 0 });
   const active = cursor.view === view ? cursor.index : 0;
@@ -190,21 +198,23 @@ export function useMentionMenu(
   const setGroup = (next: MentionGroup | null) => setEntered({ start, group: next });
   const searched = useDebounced(query.trim(), SEARCH_DELAY);
   // 进了「文件」组就列（没打字时是最近更新的）；直接输入查找时有字才搜
-  const wantsDocuments = open && (group === 'documents' || (group === null && searched.length > 0));
+  const wantsDocuments = open && (group === 'documents' || (group === null && query.trim().length > 0));
+  const waitingDocuments = wantsDocuments && searched !== query.trim();
   const documents = useQuery({
     queryKey: ['mention-documents', searched, scope.conversationId ?? null],
     queryFn: () => findMentionDocuments(searched, scope.conversationId),
-    enabled: wantsDocuments,
+    enabled: wantsDocuments && !waitingDocuments,
     staleTime: 30_000,
   });
   // 进了「工作文件夹」组就列（没打字时是文件夹最上一层）；直接输入查找时有字才列，路径的斜杠要留着，不去空白
   const filesQuery = useDebounced(query, SEARCH_DELAY);
   const wantsFiles =
-    open && files !== undefined && (group === 'workspace' || (group === null && filesQuery.length > 0));
+    open && files !== undefined && (group === 'workspace' || (group === null && query.length > 0));
+  const waitingFiles = wantsFiles && filesQuery !== query;
   const references = useQuery({
     queryKey: ['file-references', scope.conversationId ?? null, filesQuery],
     queryFn: () => files!.list(filesQuery),
-    enabled: wantsFiles,
+    enabled: wantsFiles && !waitingFiles,
     staleTime: 10_000,
   });
   const bases = scope.narrowing?.bases;
@@ -219,11 +229,12 @@ export function useMentionMenu(
   const listedRows = useMemo<readonly Row[]>(() => {
     if (!open) return [];
     if (group === null && !query) return rootRows(options, files !== undefined, pickable);
-    const fileRows = (wantsFiles ? (references.data ?? []) : [])
+    // 等待新搜索词生效时不能让回车选到上一次请求的结果。
+    const fileRows = (wantsFiles && !waitingFiles ? (references.data ?? []) : [])
       .slice(0, group === 'workspace' ? undefined : FLAT_FILES)
       .map((file): Row => ({ kind: 'file', group: 'workspace', file }));
     if (group === 'workspace') return fileRows;
-    const found = sections(options, wantsDocuments ? docs : [], query, group, pickable);
+    const found = sections(options, wantsDocuments && !waitingDocuments ? docs : [], query, group, pickable);
     return fileRows.concat(
       found.flatMap((section): Row[] => [
         ...section.items.map((candidate): Row => ({ kind: 'item', group: section.group, candidate })),
@@ -232,13 +243,31 @@ export function useMentionMenu(
           : []),
       ]),
     );
-  }, [open, group, query, options, wantsDocuments, docs, files, wantsFiles, references.data, pickable]);
+  }, [
+    open,
+    group,
+    query,
+    options,
+    wantsDocuments,
+    waitingDocuments,
+    docs,
+    files,
+    wantsFiles,
+    waitingFiles,
+    references.data,
+    pickable,
+  ]);
   const rows = useMemo(
     () => (onlyGroups ? listedRows.filter((row) => onlyGroups(row.group)) : listedRows),
     [listedRows, onlyGroups],
   );
 
-  const busy = loading || (wantsDocuments && documents.isFetching) || (wantsFiles && references.isFetching);
+  const busy =
+    loading ||
+    waitingDocuments ||
+    waitingFiles ||
+    (wantsDocuments && documents.isFetching) ||
+    (wantsFiles && references.isFetching);
   const empty = rows.length > 0 || busy ? null : '没有匹配的内容';
   // 老用户照旧打 @技能名：提示技能在 / 里
   const needle = query.trim().toLowerCase();
@@ -256,11 +285,20 @@ export function useMentionMenu(
         : null;
 
   const choose = (row: Row) => {
-    if (row.kind === 'item') onPick(row.candidate.mention);
-    else if (row.kind === 'file') files?.insert(row.file);
-    else setGroup(row.group);
+    if (row.kind === 'item') {
+      setGroup(null);
+      onPick(row.candidate.mention);
+    } else if (row.kind === 'file') {
+      // 文件夹会在正文中补入路径，下一层从新的路径继续查找。
+      setGroup(row.file.kind === 'directory' ? group : null);
+      files?.insert(row.file);
+    } else setGroup(row.group);
   };
   const leave = () => setGroup(null);
+  const dismiss = () => {
+    leave();
+    onDismiss();
+  };
 
   const onKey = (event: KeyboardEvent): boolean => {
     if (!open || event.nativeEvent.isComposing) return false;
@@ -299,5 +337,21 @@ export function useMentionMenu(
     }
   };
 
-  return { open, options, group, rows, active, loading: busy, empty, note, setActive, choose, leave, onKey };
+  return {
+    open,
+    options,
+    group,
+    query,
+    search,
+    dismiss,
+    rows,
+    active,
+    loading: busy,
+    empty,
+    note,
+    setActive,
+    choose,
+    leave,
+    onKey,
+  };
 }

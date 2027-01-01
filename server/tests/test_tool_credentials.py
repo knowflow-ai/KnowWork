@@ -355,7 +355,8 @@ async def test_each_turn_refreshes_tokens_that_expired_while_the_computer_slept(
     credentials = ToolCredentials(kernel, issuer, interval=300, clock=clock)
     model_refreshes = []
 
-    async def refresh_model():
+    async def refresh_model(cid):
+        assert cid == conversation.id
         model_refreshes.append(clock.now)
 
     service = ConversationService(kernel, sessionmaker, pump, feed, tool_credentials=credentials,

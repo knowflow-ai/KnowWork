@@ -13,7 +13,7 @@ from typing import Any, Protocol
 
 from ..kernel.contract import ImOwner, PluginPageCall, PluginPageResult, UploadRef
 from .archive import read_files
-from .models import TARGET_DEVICE, PluginInstallation
+from .models import TARGET_CLOUD, TARGET_DEVICE, PluginInstallation
 from .page_manifest import MAX_CLIENT_BYTES
 
 CACHE_BYTES = 64 * 1024 * 1024
@@ -45,6 +45,7 @@ class PluginPage:
     digest: str
     service: str  # 后端的服务名：页面里的 ctx.remote.<service>；没有后端是空
     external: tuple[str, ...]  # 要平台另外给的共享模块（antd 这类用到才下载的）
+    default_hidden: bool  # 未配置菜单位置时，是否只出现在插件页
     on_device: bool  # 后端在他电脑上的本机宿主里，页面经桌面端调
 
 
@@ -67,6 +68,7 @@ def _with_code(digest: str, rows: tuple[PluginInstallation, ...]) -> PluginInsta
 def _page(row: PluginInstallation, *, on_device: bool) -> PluginPage:
     return PluginPage(id=row.id, name=row.plugin, title=row.title or row.plugin, digest=row.archive_digest or "",
                       service=str((row.page.get("backend") or {}).get("service") or ""),
+                      default_hidden=bool(row.page.get("default_hidden")),
                       external=tuple(row.page["client"].get("external") or ()), on_device=on_device)
 
 
@@ -100,7 +102,7 @@ class PluginPages:
 
     async def shelf(self, workspace_id: str, user_id: str) -> tuple[PluginPage, ...]:
         """空间里上架的全部插件页面，管理员排左栏菜单用；不是管理员是空的。只为列出菜单，后端照样只给插件对他生效的人调。"""
-        return tuple(_page(row, on_device=row.trialed_digest != row.archive_digest)
+        return tuple(_page(row, on_device=TARGET_CLOUD not in row.targets or row.trialed_digest != row.archive_digest)
                      for row in await self._uploads.shelf_rows(workspace_id, user_id) if _has_client(row))
 
     async def code(self, workspace_id: str, user_id: str, digest: str) -> bytes:

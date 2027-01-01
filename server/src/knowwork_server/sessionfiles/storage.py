@@ -14,6 +14,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Protocol
 
+from ..byte_ranges import ByteRange, FilePart
 from ..skills.blobstore import LocalBlobStore, S3BlobStore
 
 SEGMENT = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -24,6 +25,8 @@ class SessionObjectStore(Protocol):
     async def put(self, data: bytes) -> str: ...
 
     async def get(self, digest: str, *, max_bytes: int) -> bytes: ...
+
+    async def get_range(self, digest: str, span: ByteRange, *, max_bytes: int) -> FilePart: ...
 
     async def delete(self, digest: str) -> None: ...
 

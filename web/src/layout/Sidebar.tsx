@@ -26,6 +26,8 @@ import { RecentSessions } from '../features/sidebar/RecentSessions';
 import { NEW_CHAT_ARIA, NEW_CHAT_KEYS, SIDEBAR_SHORTCUT_TEXT } from './shortcuts';
 import { Entry } from './SidebarEntry';
 import { SidebarMenu } from './SidebarMenu';
+import { useMenuSetting } from './menuSetting';
+import { fixedLabel } from './menu';
 import { SidebarStatus } from './SidebarStatus';
 import { UserMenu } from './UserMenu';
 import './shell.css';
@@ -69,6 +71,7 @@ function Head({ collapsed, onToggle }: { readonly collapsed: boolean; readonly o
 
 export function Sidebar() {
   useBrandHead();
+  const menu = useMenuSetting();
   const narrow = useSidebar((s) => s.narrow);
   const drawerOpen = useSidebar((s) => s.drawerOpen);
   // 抽屉里总是展开的；宽屏时按用户的选择或页面的暂时收起
@@ -106,7 +109,7 @@ export function Sidebar() {
         to="/chat"
         end
         icon={<ComposeEditSquare />}
-        label="新对话"
+        label={fixedLabel(menu.data ?? null, '@new-chat')}
         collapsed={collapsed}
         shortcut={NEW_CHAT_SHORTCUT}
         // 抽屉打开时焦点先落在这里。官方落在「收起侧栏」上，但我们那个按钮带组件库的悬停提示，聚焦就弹出、

@@ -10,10 +10,19 @@ function range(text: string, focus?: TextLocate): readonly [number, number] | un
   if (
     focus.start !== undefined &&
     focus.end !== undefined &&
+    focus.start >= 0 &&
     focus.end > focus.start &&
     focus.end <= text.length
   ) {
-    return [focus.start, focus.end];
+    // 后端按 Unicode 码点计数，slice 按 UTF-16 码元计数。只扫描到选区末尾。
+    let offset = 0;
+    let start = 0;
+    let index = 0;
+    for (const char of text) {
+      if (index === focus.start) start = offset;
+      offset += char.length;
+      if (++index === focus.end) return [start, offset];
+    }
   }
   const words = focus.quote.trim().split(/\s+/).filter(Boolean);
   if (words.length === 0) return undefined;

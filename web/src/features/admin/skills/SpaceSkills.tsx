@@ -1,7 +1,7 @@
 /**
  * 到达这个空间的技能，一个列表（同插件，capabilities/EntryList）：内置的、企业的（系统管理员发来的）、本空间的。
  * 内置和企业的只能定上不上架、给谁用、默认安装、分类，改不了内容，所以没有上传新版本、删除；本空间的有新的一版没发布时，
- * 直接露出来的动作是「发布新版本」，下架收进「…」。空间技能行尾还有扩展按类型给的动作（插槽 admin.skills.item.actions）。
+ * 把「发布新版本」放在管理菜单的第一项。空间技能行尾还有扩展按类型给的动作（插槽 admin.skills.item.actions）。
  */
 import { useRef, useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';

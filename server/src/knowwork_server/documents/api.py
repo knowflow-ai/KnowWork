@@ -9,18 +9,20 @@ GET …/files/list?path= 与 POST …/files/search 是云端对话的文件页�
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from ..artifacts.api import ARTIFACT_ID, DownloadHook, download_headers
 from ..artifacts.collector import ArtifactView
 from ..artifacts.service import ArtifactNotFound, ArtifactUnavailable
+from ..byte_ranges import ByteRange, FilePart
 from ..conversations.api import Actor, ActorDependency
 from ..kernel.contract import KernelError, SessionNotFound, WorkspaceSearch
 from ..sandbox.contract import SandboxError
 from ..sessionfiles.lookup import ConversationLookup, owned_conversation
-from ..sessionfiles.names import content_disposition
+from ..sessionfiles.names import content_disposition, extension
+from ..sessionfiles.partial import partial_response
 from .errors import describe
 from .files import ConversationFiles, FileContent
 from .preview import PreviewService, PreviewUnsupported
@@ -56,9 +58,12 @@ class SearchBody(BaseModel):
     respect_gitignore: bool = True
 
 
-def _file_response(file: FileContent, media_type: str) -> Response:
+def _file_response(file: FileContent, media_type: str, request: Request | None = None) -> Response:
     headers = {"content-disposition": content_disposition(file.name), "x-content-type-options": "nosniff",
                "content-security-policy": "sandbox; default-src 'none'", "cache-control": "private, no-store"}
+    if isinstance(file.data, FilePart):
+        return partial_response(file.data, request.headers.get("if-match") if request else None,
+                                media_type=media_type, headers=headers)
     return Response(content=file.data, media_type=media_type, headers=headers)
 
 
@@ -98,11 +103,11 @@ def build_router(preview: PreviewService, conversations: ConversationLookup, cur
     Who = Annotated[Actor, Depends(current_actor)]
 
     @router.get("/{conversation_id}/artifacts/{artifact_id}/preview")
-    async def preview_pdf(conversation_id: str, who: Who, artifact_id: Annotated[str, ARTIFACT_ID]):
+    async def preview_pdf(conversation_id: str, who: Who, request: Request, artifact_id: Annotated[str, ARTIFACT_ID]):
         """预览产物文件"""
         conversation = await owned_conversation(conversations, conversation_id, who)
         try:
-            artifact, pdf = await preview.pdf(conversation, artifact_id)
+            artifact, pdf = await preview.pdf(conversation, artifact_id, span=ByteRange.parse(request.headers.get("range")))
         except ArtifactNotFound as error:
             raise HTTPException(status_code=404, detail="产物不存在") from error
         except ArtifactUnavailable as error:
@@ -113,29 +118,37 @@ def build_router(preview: PreviewService, conversations: ConversationLookup, cur
             raise HTTPException(status_code=503, detail=f"预览暂时不可用：{error}") from error
         if on_view is not None:
             await on_view(who, artifact)
-        return Response(content=pdf, media_type="application/pdf", headers=download_headers(_as_pdf(artifact)))
+        headers = download_headers(_as_pdf(artifact))
+        if isinstance(pdf, FilePart):
+            return partial_response(pdf, request.headers.get("if-match"), media_type="application/pdf", headers=headers)
+        return Response(content=pdf, media_type="application/pdf", headers=headers)
 
     if files is not None:
 
         @router.get("/{conversation_id}/files/content")
-        async def file_content(conversation_id: str, who: Who, path: Annotated[str, FILE_PATH]):
+        async def file_content(conversation_id: str, who: Who, request: Request, path: Annotated[str, FILE_PATH]):
             """读对话里的文件
 
             回答里的文件链接、交付卡片按路径读原件：交付过的读收好的那份，没交付过的从会话沙箱现读。
             """
             conversation = await owned_conversation(conversations, conversation_id, who)
-            file = await _serve(lambda: files.read(conversation, files.locate(conversation, path)))
-            return _file_response(file, "application/octet-stream")
+            span = ByteRange.parse(request.headers.get("range"))
+            if span and extension(path) == "pdf":
+                file = await _serve(lambda: files.pdf(conversation, files.locate(conversation, path), span=span))
+            else:
+                file = await _serve(lambda: files.read(conversation, files.locate(conversation, path)))
+            return _file_response(file, "application/octet-stream", request)
 
         @router.get("/{conversation_id}/files/preview")
-        async def file_preview(conversation_id: str, who: Who, path: Annotated[str, FILE_PATH]):
+        async def file_preview(conversation_id: str, who: Who, request: Request, path: Annotated[str, FILE_PATH]):
             """预览对话里的文件
 
             Word、PPT 等转成的 PDF，PDF 原样；交付过的复用产物预览的缓存。
             """
             conversation = await owned_conversation(conversations, conversation_id, who)
-            file = await _serve(lambda: files.pdf(conversation, files.locate(conversation, path)))
-            return _file_response(file, "application/pdf")
+            span = ByteRange.parse(request.headers.get("range"))
+            file = await _serve(lambda: files.pdf(conversation, files.locate(conversation, path), span=span))
+            return _file_response(file, "application/pdf", request)
 
     if workspace is not None:
 

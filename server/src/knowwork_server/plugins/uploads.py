@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..db.base import in_workspace
 from ..jobs import enqueue
+from ..skills.errors import BlobIntegrityError
 from .archive import MAX_ARCHIVE_BYTES, ArchiveInvalid, InspectedArchive, inspect_archive
 from .catalog import CATALOG, SYSTEM_CATALOG
 from .data_tables import tables_from_json
@@ -167,6 +168,7 @@ class Installed:
     tools: tuple[str, ...]
     status: str
     reason: str
+    trial_passed: bool  # 仅当前归档真实试装通过时为真，ready 还可能是旧版免试装记录
     size: int
     narrowed: bool = False
     # 空间插件给谁用、各是什么档：[{subject, action}]，action 是 use 使用 / edit 编辑 / owner 管理（只有管理员的列表里带）
@@ -201,12 +203,14 @@ class Mine:
     capabilities: tuple[str, ...]
     status: str
     reason: str
+    trial_passed: bool  # 仅当前归档真实试装通过时为真，ready 还可能是旧版免试装记录
     enabled: bool
     blocked: bool  # 包名在禁用清单里：开着也不生效
     submitted: bool = False  # 自己装的：已经提交给管理员
     rejection: str = ""  # 自己装的：管理员退回了最近一次提交，这是原因；没退回为空
     title: str = ""
     components: tuple[dict, ...] = ()
+    has_chat_tools: bool = False  # 未试装的本机插件也可能在清单中声明了对话工具
     tools: tuple[str, ...] = ()  # 试装时看到它新增的工具
     page: dict = field(default_factory=dict)  # 同 Installed.page
     update: dict | None = None  # 同 Installed.update
@@ -252,7 +256,7 @@ def _view(row: PluginInstallation, *, blocked: frozenset[str] = frozenset(),
     return Installed(id=row.id, name=row.plugin, version=row.version, description=row.description,
                      scope=SCOPE_PERSONAL if row.owner_user_id else SCOPE_WORKSPACE, owner=row.owner_user_id,
                      mode=row.mode, targets=tuple(row.targets), capabilities=tuple(row.capabilities),
-                     tools=tuple(row.tool_names), status=row.status, reason=row.status_reason,
+                     tools=tuple(row.tool_names), status=row.status, reason=row.status_reason, trial_passed=_shared(row),
                      size=row.archive_bytes, narrowed=row.narrowed, grants=grants,
                      blocked=bool(row.owner_user_id) and row.plugin in blocked,
                      submitted=row.submitted_at is not None, rejection=row.reject_reason or "",
@@ -269,7 +273,8 @@ def _update_of(row: PluginInstallation) -> dict | None:
     if not pending:
         return None
     return {"version": str(pending.get("version") or ""), "status": str(pending.get("status") or ""),
-            "reason": str(pending.get("status_reason") or "")}
+            "reason": str(pending.get("status_reason") or ""),
+            **({"retrial": True} if pending.get("archive_digest") == row.archive_digest else {})}
 
 
 # 再提交或被转成空间插件时，清掉上次退回的记录
@@ -603,6 +608,32 @@ class UploadService:
             return await self._accept_personal(actor, workspace_id, inspected, data)
         return await self._accept(actor, workspace_id, inspected, data, _targets(targets))
 
+    async def retrial(self, actor: str, workspace_id: str, plugin_id: str, *, enable_cloud: bool = False) -> Installed:
+        """对现有空间插件补做试装。复用归档和试装任务，桌面端继续使用当前版本。"""
+        self._require_admin(actor, workspace_id)
+        if not self.cloud:
+            raise Invalid("当前部署未开启插件试装")
+        row = await self._row(workspace_id, plugin_id)
+        if row.owner_user_id or not row.archive_digest:
+            raise Invalid("只能对已有安装包的空间插件重新试装")
+        if TARGET_CLOUD not in row.targets and not enable_cloud:
+            raise Invalid("此插件仅适用于本机对话，请先确认云端适用范围")
+        try:
+            data = await self._blobs.get(row.archive_digest, max_bytes=MAX_ARCHIVE_BYTES)
+            inspected = await asyncio.to_thread(inspect_archive, data)
+        except BlobIntegrityError as error:
+            raise Invalid("安装包不可用，请重新上传") from error
+        except ArchiveInvalid as error:
+            raise Invalid(str(error)) from error
+        if (inspected.digest, inspected.name, inspected.version) != (row.archive_digest, row.plugin, row.version):
+            raise Invalid("安装包与登记信息不一致，请重新上传")
+        _require_inserts_only(inspected)
+        await self._require_unique_tools(workspace_id, "", inspected)
+        targets = _targets([*row.targets, TARGET_CLOUD])
+        # 管理员明确要求给云端使用时，不允许悄悄降级为仅本机。
+        _placed(_placement(inspected), [TARGET_CLOUD])
+        return await self._save(actor, workspace_id, "", inspected, targets, retry=row)
+
     async def _require_unique_tools(self, workspace_id: str, owner: str, inspected: InspectedArchive) -> None:
         """工具名在一个人用的插件里不能重复：宿主里工具名是全局的，后加载的同名工具登记失败、整个插件跑不起来（报
         「tool ... is already registered」）。装的时候就拦，说清和哪个插件的哪几个重名，智能体照着换前缀。
@@ -622,7 +653,7 @@ class UploadService:
 
     async def _save(self, actor: str, workspace_id: str, owner: str, inspected: InspectedArchive,
                     targets: list[str], *, checked: PluginInstallation | None = None, mode: str | None = None,
-                    awaited: str | None = None) -> Installed:
+                    awaited: str | None = None, retry: PluginInstallation | None = None) -> Installed:
         """同一个属主下同名的再传一次是升级：换版本与压缩包，档位、给谁用、个人开关不动。mode 是新装时的档（不给按默认：
         个人插件本人自己开关、空间插件未上架），升级时不用。
         空间插件在开了试装时记成检查中、同一事务里排试装（个人插件只给本机用，不试装）；checked 是同一份包已经试装通过的
@@ -651,8 +682,25 @@ class UploadService:
                 live = await session.scalar(select(PluginInstallation).where(
                     PluginInstallation.workspace_id == workspace_id, PluginInstallation.owner_user_id == owner,
                     PluginInstallation.plugin == inspected.name).with_for_update())
+                # 新页面只在插件页展示，管理员可另设独立菜单。升级和补试装沿用原位置，
+                # 老版本没有标记，按原来的默认显示，避免升级后已使用的入口消失。
+                if values["page"].get("client"):
+                    previous = (live.page or {}) if live is not None else {}
+                    if not previous.get("client") or previous.get("default_hidden"):
+                        values["page"]["default_hidden"] = True
                 if awaited and (live is None or live.id != awaited or not awaiting(live, inspected.version)):
                     raise _Superseded()
+                if retry:
+                    if (live is None or live.id != retry.id or live.archive_digest != inspected.digest
+                            or live.targets != retry.targets):
+                        raise Invalid("插件已更改，请刷新后再试")
+                    if _shared(live):
+                        raise Invalid("当前版本已通过试装")
+                    if live.status == STATUS_CHECKING or (live.pending or {}).get("status") == STATUS_CHECKING:
+                        raise Invalid("正在检查插件，请等待结果")
+                    if live.pending and live.pending.get("archive_digest") != live.archive_digest:
+                        raise Invalid("已有待处理的新版本，请先处理新版本")
+                    values["source"] = live.source
                 if live is not None and checked is None and self.cloud and not owner and live.status == STATUS_READY:
                     await self._stage(session, live, values, actor)
                     plugin_id = live.id
@@ -662,13 +710,24 @@ class UploadService:
 
     @staticmethod
     async def _stage(session, live: PluginInstallation, values: dict[str, Any], actor: str) -> None:
-        """原来那一版能用：新包放进 pending 排试装（同一份包再传一次什么都不用变）。"""
+        """新版本和历史包的补试装都先写到 pending。相同且已验证的包不重复执行。"""
         digest = values["archive_digest"]
-        if live.archive_digest == digest:
-            if live.pending and not live.pending.get("archive_digest"):  # 占着等 npm 取包的，不用再等
-                live.pending = None
+        pending = live.pending or {}
+        if pending.get("archive_digest") == digest and pending.get("status") == STATUS_CHECKING:
             return
+        if live.archive_digest == digest:
+            if _shared(live) or TARGET_CLOUD not in values["targets"]:
+                if pending and not pending.get("archive_digest"):  # npm 取回的仍是现有包
+                    live.pending = None
+                return
+            if pending.get("archive_digest") not in (None, digest):
+                raise Invalid("已有待处理的新版本，请先处理新版本")
+            # 同一包补试装不改变管理员原先选定的适用范围。
+            if TARGET_CLOUD in live.targets:
+                values["targets"] = live.targets
         live.pending = {**{key: values[key] for key in STAGED_FIELDS}, "status": STATUS_CHECKING, "status_reason": ""}
+        if live.archive_digest == digest:
+            live.pending["previous_targets"] = list(live.targets)
         live.updated_by = actor
         await enqueue(session, TRIAL_KIND, workspace_id=live.workspace_id, subject_id=live.id,
                       payload={"digest": digest, "pending": True})
@@ -800,11 +859,12 @@ class UploadService:
               settings: PluginSettings) -> Mine:
         return Mine(id=row.id, name=row.plugin, version=row.version, description=row.description,
                     scope=SCOPE_PERSONAL if row.owner_user_id else SCOPE_WORKSPACE, targets=tuple(row.targets),
-                    capabilities=tuple(row.capabilities), status=row.status, reason=row.status_reason,
+                    capabilities=tuple(row.capabilities), status=row.status, reason=row.status_reason, trial_passed=_shared(row),
                     enabled=_installed(row, switches),
                     blocked=bool(row.owner_user_id) and (row.plugin in settings.blocked or not settings.allow_personal),
                     submitted=row.submitted_at is not None, rejection=row.reject_reason or "", title=row.title,
                     components=tuple(row.components or ()), tools=tuple(row.tool_names),
+                    has_chat_tools=bool(row.declared_tools or row.tool_names),
                     page=dict(row.page or {}), update=_update_of(row), category=row.category,
                     pinned=pins.get(row.plugin, row.pinned), pinned_for_all=row.pinned)
 

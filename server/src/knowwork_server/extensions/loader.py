@@ -52,6 +52,13 @@ class Extensions:
         return tuple(ext.migrations for ext in self.installed if ext.migrations is not None)
 
     @property
+    def runtime_backend(self):
+        providers = [p for ext in self.active if (p := getattr(ext, "runtime_backend", None)) is not None]
+        if len(providers) > 1:
+            raise ValueError("同一进程只能安装一个运行时协调扩展")
+        return providers[0] if providers else None
+
+    @property
     def sandbox_backends(self) -> dict[str, Any]:
         """启用的扩展提供的沙箱后端（可选属性 sandbox_backends，sandbox/providers.py）。同名的两个扩展都提供时报错：
         选哪个说不清，宁可启动失败。"""

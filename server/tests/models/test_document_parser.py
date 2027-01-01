@@ -105,6 +105,8 @@ async def test_provider_follows_the_current_settings(sessionmaker, access):
     seen = []
 
     def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/v1/health":
+            return httpx.Response(404)
         seen.append((str(request.url.host), request.headers.get("authorization")))
         return httpx.Response(200, json={"results": {"a.pdf": {"md_content": "# 文"}}})
 
@@ -138,7 +140,7 @@ async def test_parse_mode_can_be_forced_and_vlm_modes_need_the_vlm_server(sessio
     with pytest.raises(ValidationError):
         ParserSave(base_url="http://m:8000", backend="vlm-auto-engine")  # 在 MinerU 进程里跑模型的不开放
     parsers = DocumentParsers(sessionmaker, MASTER_KEY, AttachmentSettings(), clock=Clock())
-    provider = MinerUProvider(parsers, transport=httpx.MockTransport(lambda request: httpx.Response(200)))
+    provider = MinerUProvider(parsers, transport=httpx.MockTransport(lambda request: httpx.Response(404)))
     view = await parsers.save("root", ParserSave(base_url="http://m:8000", server_url="http://vlm:30000",
                                                        backend="vlm-http-client"))
     assert view.backend == (await parsers.current("ws1")).backend == "vlm-http-client"
@@ -184,3 +186,53 @@ async def test_api_is_for_the_system_admin(sessionmaker, access):
         assert (await http.put(root, headers={"x-user": "root"}, json={"base_url": "ftp://x"})).status_code == 422
         tested = await http.post(f"{root}/test", headers={"x-user": "root"}, json={"base_url": "http://mineru:8000"})
         assert tested.json()["ok"] is True
+
+
+async def test_v4_probe_with_no_openapi_and_auto_routing(sessionmaker, access):
+    paths = []
+
+    def handler(request):
+        paths.append(request.url.path)
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"version": "4.5.8", "status": "ok"})
+        if request.url.path == "/v1/tiers":
+            return httpx.Response(200, json={"data": [{"id": "flash"}, {"id": "advanced"}]})
+        if request.url.path == "/v1/usage":
+            return httpx.Response(200 if request.headers.get("authorization") == "Bearer good" else 401)
+        return httpx.Response(404)
+
+    transport = httpx.MockTransport(handler)
+    url = "http://parser:8000"
+    async with httpx.AsyncClient(transport=transport) as http:
+        parsers = DocumentParsers(sessionmaker, MASTER_KEY, AttachmentSettings(), http=http)
+        assert not (await parsers.probe(ParserTest(base_url=url))).ok
+        probe = await parsers.probe(ParserTest(base_url=url, api_key="good"))
+        assert probe.ok and probe.version == "4.5.8" and probe.tiers == ("flash", "advanced")
+        await parsers.save("root", ParserSave(base_url=url, api_key="good"))
+        provider = MinerUProvider(parsers, transport=transport)
+        before = len(paths)
+        for _ in range(2):
+            client = await provider.get("ws1", MinerUOptions())
+            assert "ppt" in client.native_formats
+            assert client._tier == "advanced"
+        assert paths[before:] == ["/v1/health", "/v1/tiers"]
+        await parsers.save("root", ParserSave(base_url=url, backend="v4-advanced"))
+        assert (await provider.get("ws1", MinerUOptions()))._tier == "advanced"
+        await provider.aclose()
+
+
+@pytest.mark.parametrize("status", [302, 404, 429, 503])
+async def test_v4_probe_does_not_report_success_when_usage_is_unavailable(sessionmaker, status):
+    def handler(request):
+        if request.url.path == "/v1/health":
+            return httpx.Response(200, json={"version": "4.5.8", "status": "ok"})
+        if request.url.path == "/v1/tiers":
+            return httpx.Response(200, json={"data": [{"id": "advanced"}]})
+        if request.url.path == "/v1/usage":
+            return httpx.Response(status)
+        return httpx.Response(404)
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as http:
+        parsers = DocumentParsers(sessionmaker, MASTER_KEY, AttachmentSettings(), http=http)
+        result = await parsers.probe(ParserTest(base_url="http://mineru:8000", api_key=""))
+        assert not result.ok and str(status) in result.message

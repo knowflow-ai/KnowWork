@@ -128,7 +128,8 @@ def build_sandbox(settings: SandboxSettings, *, factory: ClientFactory | None = 
     containers.on_sweep = sweeper.trigger  # 创建、连接沙箱时在后台触发清扫
     sandbox = ContainerSandbox(backend, containers, user=settings.exec_user,
                                max_input_bytes=settings.max_input_bytes, max_write_bytes=settings.max_write_bytes,
-                               max_timeout_seconds=settings.exec_max_timeout_seconds)
+                               max_timeout_seconds=settings.exec_max_timeout_seconds,
+                               max_preview_input_bytes=settings.preview_input_limit)
     ssh = SshPipes(backend, containers, exec_user=settings.exec_user, max_pipes=settings.ssh_max_pipes) \
         if settings.ssh_enabled else None
     environment = EnvironmentPipes(backend, containers, exec_user=settings.exec_user,

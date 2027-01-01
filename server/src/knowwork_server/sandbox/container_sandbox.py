@@ -12,14 +12,21 @@
 - 产物是模型用 present 交付的文件，只收普通文件（最后一级不跟随符号链接）。
 """
 
+import asyncio
+import logging
 import posixpath
+import re
 import secrets
+from contextlib import suppress
 
+from ..byte_ranges import ByteRange, FilePart
 from ..workpath import INPUT, ROOT, SANDBOX, WorkPath, check_name, writable
+from . import pdf_batches
 from .backend import SandboxBackend
 from .containers import ContainerManager, SandboxKey
 from .contract import (
     ExecResult,
+    PdfBatches,
     SandboxConversionFailed,
     SandboxError,
     SandboxFile,
@@ -34,6 +41,7 @@ from .scripts import (
     FILE_ERRORS,
     PREPARE_WRITE,
     READ_DELIVERED,
+    READ_PDF_RANGE,
     RECALC_XLSX,
 )
 from .tarball import Entry, build
@@ -86,12 +94,13 @@ def _check_command(command: list[str]) -> None:
 
 class ContainerSandbox:
     def __init__(self, backend: SandboxBackend, containers: ContainerManager, *, user: str, max_input_bytes: int,
-                 max_write_bytes: int, max_timeout_seconds: float) -> None:
+                 max_write_bytes: int, max_timeout_seconds: float, max_preview_input_bytes: int | None = None) -> None:
         self._backend = backend
         self._containers = containers
         self._user = user
         self._owner = owner_of(user)
         self._max_input = max_input_bytes
+        self._max_preview_input = max_preview_input_bytes or max_input_bytes
         self._max_write = max_write_bytes
         self._max_timeout = max_timeout_seconds
 
@@ -146,6 +155,41 @@ class ContainerSandbox:
             raise SandboxTooLarge(FILE_ERRORS[9])
         return result.stdout
 
+    async def read_pdf_range(self, workspace_id: str, session_id: str, path: WorkPath, span: ByteRange, *,
+                             max_bytes: int, max_pdf_bytes: int, timeout_seconds: float) -> FilePart:
+        ext = path.name.rsplit(".", 1)[-1].lower()
+        if ext != "pdf" and ext not in CONVERTIBLE:
+            raise SandboxError("这种文件不能转换成 PDF")
+        limit = max_bytes if ext == "pdf" else min(max_bytes, self._max_preview_input)
+        cap = max_bytes if ext == "pdf" else max_pdf_bytes
+        if span.start >= 0 and span.stop is not None:
+            cap = min(cap, max(0, span.stop - span.start))
+        args = ["python3", "-I", "-c", READ_PDF_RANGE, SANDBOX.at(path), ext, SOFFICE, str(span.start),
+                str(span.stop if span.stop is not None else -1), str(limit), str(max_pdf_bytes), str(int(timeout_seconds))]
+        async with self._containers.using(SandboxKey.of(workspace_id, session_id), create=False) as container_id:
+            if container_id is None:
+                raise SandboxNotStarted(NOT_STARTED)
+            result = await self._run(container_id, args, cap=cap + 128, timeout=timeout_seconds)
+        if result.timed_out:
+            raise SandboxError("文档预览超时")
+        if result.exit_code == 10:
+            raise SandboxConversionFailed("文档转换失败，请下载原件查看")
+        if result.exit_code == 11:
+            raise SandboxError("沙箱内存不足，请让管理员调高沙箱内存上限")
+        if result.exit_code == 12:
+            raise SandboxError("文件已变更，请重新打开")
+        if result.exit_code:
+            raise _file_error(result)
+        header, _, data = result.stdout.partition(b"\n")
+        match = re.fullmatch(rb"([0-9]{1,18}) ([a-f0-9]{64})", header)
+        if not match or result.truncated:
+            raise SandboxError("预览文件读取不完整")
+        size = int(match[1])
+        start, end = span.bounds(size)
+        if size > (max_bytes if ext == "pdf" else max_pdf_bytes) or len(data) != end - start:
+            raise SandboxError("预览文件大小不符")
+        return FilePart(data, start, size, match[2].decode("ascii"))
+
     async def exec(self, workspace_id: str, session_id: str, command: list[str], *, timeout_seconds: float,
                    max_output_bytes: int, user: str | None = None, workdir: WorkPath = ROOT,
                    env: dict[str, str] | None = None) -> ExecResult:
@@ -166,33 +210,70 @@ class ContainerSandbox:
                           truncated=result.truncated)
 
     async def convert_to_pdf(self, workspace_id: str, session_id: str, extension: str, data: bytes, *,
-                             max_bytes: int, timeout_seconds: float) -> bytes:
-        """在会话容器里用原生 LibreOffice 把一份 Office 文档转成 PDF（预览用）。"""
+                             max_bytes: int, timeout_seconds: float, batches: PdfBatches | None = None,
+                             include_hidden_slides: bool = False) -> bytes:
         if extension not in CONVERTIBLE:
             raise SandboxError("这种文件不能转换成 PDF")
         return await self._convert(workspace_id, session_id, data, extension, "pdf", b"%PDF-",
-                                   max_bytes=max_bytes, timeout_seconds=timeout_seconds)
+                                   max_bytes=max_bytes, timeout_seconds=timeout_seconds, batches=batches,
+                                   include_hidden_slides=include_hidden_slides and extension in {"ppt", "pptx"})
 
     async def convert_doc_to_docx(self, workspace_id: str, session_id: str, data: bytes, *, max_bytes: int,
                                   timeout_seconds: float) -> bytes:
-        """旧格式 Word（.doc，二进制）转成 .docx：知识库按 docx 交给 MinerU 解析（3.x 只认 docx），预览在浏览器里
-        渲染这份 docx（浏览器读不了 .doc）。原件不动，下载仍是用户传的那份。"""
-        return await self._convert(workspace_id, session_id, data, "doc", "docx", b"PK",
+        return await self.convert_legacy_office(workspace_id, session_id, "doc", data,
+                                                max_bytes=max_bytes, timeout_seconds=timeout_seconds)
+
+    async def convert_svg_to_png(self, workspace_id: str, session_id: str, data: bytes, *,
+                                 max_bytes: int, timeout_seconds: float) -> bytes:
+        """静态 SVG 交给沙箱内的 LibreOffice Draw 转换，沿用独立临时目录及大小和超时约束。"""
+        return await self._convert(workspace_id, session_id, data, "svg", "png", b"\x89PNG\r\n\x1a\n",
+                                   max_bytes=max_bytes, timeout_seconds=timeout_seconds)
+
+    async def convert_legacy_office(self, workspace_id: str, session_id: str, extension: str, data: bytes, *,
+                                    max_bytes: int, timeout_seconds: float) -> bytes:
+        if extension not in {"doc", "xls", "ppt"}:
+            raise SandboxError("不支持这种旧版 Office 格式")
+        return await self._convert(workspace_id, session_id, data, extension, extension + "x", b"PK",
                                    max_bytes=max_bytes, timeout_seconds=timeout_seconds)
 
     async def _convert(self, workspace_id: str, session_id: str, data: bytes, source: str, target: str,
-                       magic: bytes, *, max_bytes: int, timeout_seconds: float) -> bytes:
-        """文件放在容器的私有临时目录，不进工作区，转完即删。
-        解析外来文档的风险留在断网、无凭证的沙箱里，不进业务服务与宿主。"""
-        if len(data) > self._max_input:
+                       magic: bytes, *, max_bytes: int, timeout_seconds: float, batches: PdfBatches | None = None,
+                       include_hidden_slides: bool = False) -> bytes:
+        if len(data) > self._max_preview_input:
             raise SandboxTooLarge("文件超出转换上限")
         directory = f"/tmp/kw-convert-{secrets.token_hex(8)}"
-        tar = build([Entry(f"{directory.lstrip('/')}/in.{source}", 0, 0, 0o600, data)])
+        tar = await asyncio.to_thread(build, [Entry(f"{directory.lstrip('/')}/in.{source}", 0, 0, 0o600, data)])
         async with self._containers.using(SandboxKey.of(workspace_id, session_id)) as container_id:
-            await self._backend.put_archive(str(container_id), "/", tar)
-            result = await self._run(str(container_id), ["sh", "-c", CONVERT_OFFICE, "kw", directory, SOFFICE,
-                                                         source, str(max_bytes), target],
-                                     timeout=timeout_seconds, cap=max_bytes, workdir="/", user="root")
+            container = str(container_id)
+            await self._backend.put_archive(container, "/", tar)
+            del tar
+            cleaned = False
+            try:
+                if batches and source == "pptx" and batches.pages > 0:
+                    deadline = asyncio.get_running_loop().time() + timeout_seconds
+                    try:
+                        return await pdf_batches.convert(self._backend, container, directory, batches,
+                                                         max_bytes, timeout_seconds, include_hidden_slides)
+                    except (SandboxError, OSError) as error:
+                        # 分批与整份转换共用一次总预算，避免挂起的转换再等完整的超时时间。
+                        timeout_seconds = deadline - asyncio.get_running_loop().time()
+                        if timeout_seconds <= 0:
+                            raise SandboxError("文档转换超时") from error
+                        logging.getLogger(__name__).warning("分批导出不可用，改用整份转换：%s", error)
+                if include_hidden_slides:
+                    target = "pdf:impress_pdf_Export:" + pdf_batches.HIDDEN_SLIDES
+                args = ["sh", "-c", CONVERT_OFFICE, "kw", directory, SOFFICE, source, str(max_bytes), target,
+                        str(max(1, int(timeout_seconds)))]
+                result = await self._run(container, args, timeout=timeout_seconds, cap=max_bytes, workdir="/", user="root")
+                cleaned = not result.timed_out
+                return self._conversion_result(result, magic)
+            finally:
+                if not cleaned:
+                    with suppress(SandboxError):
+                        await self._run(container, ["rm", "-rf", "--", directory], workdir="/", user="root")
+
+    @staticmethod
+    def _conversion_result(result: RawExec, magic: bytes) -> bytes:
         if result.timed_out:
             raise SandboxError("文档转换超时")
         if result.exit_code == 9 or result.truncated:

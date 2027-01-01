@@ -1,8 +1,7 @@
-"""事件泵：每个活跃会话一个后台任务，订阅宿主事件 → 分配序号并投影 → 推给浏览器 → 交给批量写入。
+"""事件泵：订阅宿主事件、分配展示序号并投影、写库和推送。
 
-- 序号由泵在推送前分配；落库是批量异步的（writer.py），回放把库与未提交帧合并（replay.py）；
-- 续读位置 (epoch, cursor) 记在内存里，泵首次启动时从库里最后一行恢复；宿主重启（epoch 变化）
-  时从头读，并立即通知上层补发模型令牌；
+- 默认单 API 使用批量异步写入，回放合并未提交帧。共享模式在租约内先提交，再通知各 API 回放。
+- 续读位置 (epoch, cursor) 按来源从已存事件恢复。宿主重启后继续读原日志，并通知上层补发模型令牌。
 - 空闲回收：收到 agent 空闲后再等一个短窗口，期间没有新帧也没有人再要求（ensure）就退出；
   agent 不在运行且长时间无帧时同样退出。下次发送或打开 SSE 时由服务层再 ensure；
 - 任何异常都不让泵静默死掉：记日志、退避、从当前位置重读；坏帧由宿主客户端换成占位帧，游标照常推进；
@@ -10,7 +9,7 @@
 - 思考给不给页面看按模型定（模型的「显示思考过程」，thinking_visible）：每次模型请求开始（request/header）按请求的模型问一次，
   不显示时这一步的思考片段不推、思考记录不进投影（原始帧照常落库，调试视图里还能看）。
 
-限制：泵、广播与待写缓冲都在进程内，同一会话只能由一个业务服务进程承载（第一阶段单进程部署）。
+共享模式按云端写入租约或设备批次协调，先提交再推送。默认的单进程模式保留原批写。
 """
 
 import asyncio
@@ -18,8 +17,8 @@ import contextlib
 import hashlib
 import logging
 import re
-from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import dataclass, field
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
+from dataclasses import dataclass, field, replace
 
 import httpx
 from sqlalchemy import func, select
@@ -37,6 +36,7 @@ from ..kernel.contract import (
     SessionNotFound,
 )
 from ..models.usage import model_from_header
+from .event_errors import InvalidSequence, LostWriter, TailChanged
 from .events_v1 import ProjectionState, project, restore_host_record
 from .listeners import Broadcaster, StoredEvent
 from .live import LiveText, advance, snapshot
@@ -82,6 +82,7 @@ class _Stream:
     instance: str | None = None  # 这条流上次见到的宿主实例号：变了就是宿主重启过，请上层补发令牌
     running: bool = False
     demand: int = 0
+    handled: int = 0
     active: bool = False
     task: asyncio.Task | None = None
     projection: ProjectionState = field(default_factory=ProjectionState)
@@ -99,16 +100,18 @@ def _from_host(epoch: str) -> bool:
     return epoch == ROOT_SOURCE or epoch.startswith(f"{ROOT_SOURCE}:")
 
 
-async def _positions(session, conversation_id: str, *, pushed: bool) -> dict[str, int]:
+async def _positions(session, conversation_id: str, *, pushed: bool) -> tuple[int | None, dict[str, int]]:
     """各来源已收到的官方序号：按来源取库里最大的游标。云端对话改用官方序号之前落的行，来源是宿主的启动编号、游标是
     宿主进程里的帧号，不能拿来续读：有这种行的对话，再从已落库的事件帧里取官方序号（会话事件的 seq、子 Agent 事件里子会话
     事件的 seq），和新行的位置合在一起、各来源取大的（只有老行的子 Agent 也要有位置，不然它的事件会重收一遍）。"""
+    # 事件尾号和各来源续读游标取自同一条查询，避免两次读取之间发生提交。
     rows = (await session.execute(
-        select(RunEvent.host_epoch, func.max(RunEvent.host_cursor))
+        select(RunEvent.host_epoch, func.max(RunEvent.host_cursor), func.max(RunEvent.seq))
         .where(RunEvent.conversation_id == conversation_id).group_by(RunEvent.host_epoch))).all()
-    positions = {epoch: cursor for epoch, cursor in rows if pushed or _from_host(epoch)}
-    if pushed or all(_from_host(epoch) for epoch, _ in rows):
-        return positions
+    last = max((seq for _, _, seq in rows), default=None)
+    positions = {epoch: cursor for epoch, cursor, _ in rows if pushed or _from_host(epoch)}
+    if len(positions) == len(rows):
+        return last, positions
     root = (await session.execute(
         select(func.max(RunEvent.data["seq"].as_integer()))
         .where(RunEvent.conversation_id == conversation_id, RunEvent.kind == "session/event"))).scalar()
@@ -122,8 +125,9 @@ async def _positions(session, conversation_id: str, *, pushed: bool) -> dict[str
     legacy = {f"{ROOT_SOURCE}:{_child_key(child)}": seq for child, seq in children if child and seq is not None}
     if root is not None:
         legacy[ROOT_SOURCE] = root
-    return {source: max(seq, positions.get(source, -1)) for source, seq in legacy.items()} | {
-        source: seq for source, seq in positions.items() if source not in legacy}
+    for source, seq in legacy.items():
+        positions[source] = max(seq, positions.get(source, -1))
+    return last, positions
 
 
 _PLAIN_CHILD = re.compile(r"^[A-Za-z0-9_.-]{1,56}$")
@@ -140,11 +144,16 @@ class _Exit(Exception):
 
 
 class EventPump:
+    stream_type = _Stream
+    journal = None
+
     def __init__(self, kernel: AgentKernel, sessionmaker: async_sessionmaker, writer: BatchWriter,
                  broadcaster: Broadcaster, *, on_host_restart: HostRestartHook | None = None,
+                 is_frozen: Callable[[str], Awaitable[bool]] | None = None,
                  timings: PumpTimings = DEFAULT_TIMINGS, observer: FrameObserver | None = None,
                  thinking_visible: ThinkingVisible | None = None, projected: ProjectedObserver | None = None) -> None:
         self._kernel = kernel
+        self._is_frozen = is_frozen
         self._thinking_visible = thinking_visible
         self._sessionmaker = sessionmaker
         self._writer = writer
@@ -156,7 +165,7 @@ class EventPump:
         self._streams: dict[str, _Stream] = {}
 
     def ensure(self, conversation_id: str, workspace_id: str) -> None:
-        stream = self._streams.setdefault(conversation_id, _Stream(conversation_id, workspace_id))
+        stream = self._streams.setdefault(conversation_id, self.stream_type(conversation_id, workspace_id))
         if stream.pushed:
             return  # 宿主上没有这段对话，拉不到东西
         stream.demand += 1
@@ -173,7 +182,9 @@ class EventPump:
     def live_snapshot(self, conversation_id: str) -> dict | None:
         """正在逐字输出的那一步到目前为止的全文；浏览器中途打开、断线重连时先补这一份。"""
         stream = self._streams.get(conversation_id)
-        return snapshot(stream.live) if stream is not None else None
+        if stream is None:
+            return None
+        return snapshot(stream.live)
 
     def produced_upto(self, conversation_id: str) -> int | None:
         """本进程已分配的最大序号；泵还没从库里恢复位置时返回 None。"""
@@ -211,9 +222,12 @@ class EventPump:
         stream = await self._pushed(conversation_id, workspace_id)
         async with stream.push_lock:
             enter_workspace(workspace_id)
-            if not stream.loaded:
-                await self._load(stream)
+            await self._prepare_push(stream)
             yield stream
+
+    async def _prepare_push(self, stream: _Stream) -> None:
+        if not stream.loaded:
+            await self._load(stream)
 
     async def _pushed(self, conversation_id: str, workspace_id: str) -> _Stream:
         stream = self._streams.get(conversation_id)
@@ -221,7 +235,7 @@ class EventPump:
             return stream
         if stream is not None:
             await self.stop(conversation_id)  # 先前有人当它在宿主上、拉过（不该发生）：停掉，别和送进来的帧抢序号
-        stream = _Stream(conversation_id, workspace_id, pushed=True)
+        stream = self.stream_type(conversation_id, workspace_id, pushed=True)
         self._streams[conversation_id] = stream
         return stream
 
@@ -262,10 +276,13 @@ class EventPump:
         # 泵的任务可能由别的请求或宿主重启时拉起，不能沿用拉起方的空间：以会话所在的空间读写，观察者也跟着它
         enter_workspace(stream.workspace_id)
         try:
-            await self._loop(stream)
+            await self._drive(stream)
         finally:
             if stream.task is me:
                 stream.active = False
+
+    async def _drive(self, stream: _Stream) -> None:
+        await self._loop(stream)
 
     async def _loop(self, stream: _Stream) -> None:
         attempt = 0
@@ -278,7 +295,10 @@ class EventPump:
                 # 宿主正常结束了订阅：有帧就马上续读，连续空读则逐步退避
                 attempt = 0 if received else attempt + 1
                 delay = self._t.retry_delays[0] if received else self._backoff(attempt)
+            except (LostWriter, TailChanged):
+                raise
             except _Exit:
+                stream.handled = stream.demand
                 return
             except asyncio.CancelledError:
                 raise
@@ -289,14 +309,19 @@ class EventPump:
                 # 读的过程中有人要过泵（ensure 看到泵还活着就没另起）才再读一次，否则当场退出：检查与退出之间没有 await，
                 # ensure 要么在之前（计数变了、再读），要么在之后（看到泵已停、另起一个），不会两头落空
                 if stream.demand == demand:
-                    stream.active = False
+                    stream.handled = demand
                     return
                 delay = self._t.retry_delays[0]
-            except (KernelError, httpx.HTTPError, OSError) as error:
+            except (KernelError, httpx.HTTPError, OSError, InvalidSequence) as error:
+                # 仅在订阅已断且确认离线冻结后正常交还事件写入权。原有写者收尾、并发请求和普通断网仍按原逻辑处理。
+                if (isinstance(error, httpx.ConnectError) and self._is_frozen is not None
+                        and await self._is_frozen(stream.conversation_id) and stream.demand == demand):
+                    stream.handled = demand
+                    return
                 delay = self._backoff(attempt)
                 attempt += 1
-                log.warning("event pump %s: host unavailable (%s), retry in %.1fs",
-                            stream.conversation_id, type(error).__name__, delay)
+                reason = str(error) if isinstance(error, InvalidSequence) else type(error).__name__
+                log.warning("event pump %s: retry in %.1fs (%s)", stream.conversation_id, delay, reason)
             except Exception:
                 delay = self._backoff(attempt)
                 attempt += 1
@@ -307,26 +332,37 @@ class EventPump:
         return self._t.retry_delays[min(attempt, len(self._t.retry_delays) - 1)]
 
     async def _read(self, stream: _Stream) -> int:
-        """读一次订阅，返回收到的帧数。空闲退出时抛 _Exit（并已在同一循环片里标记非活跃）。"""
+        """读一次订阅，返回收到的帧数。空闲退出时抛 _Exit，由外层核对退出期间的新需求。"""
         loop = asyncio.get_running_loop()
         mark, received = stream.demand, 0
         try:
             async with asyncio.timeout(None if stream.running else self._t.idle_timeout) as timer:
-                async for frame in self._kernel.subscribe(stream.conversation_id, positions=dict(stream.positions)):
-                    await self._accept(stream, frame)
-                    received += 1
-                    mark = stream.demand
-                    if self._is_idle(frame):
-                        timer.reschedule(loop.time() + self._t.idle_grace)
-                    else:
-                        timer.reschedule(None if stream.running else loop.time() + self._t.idle_timeout)
+                async with contextlib.aclosing(self._batches(stream)) as batches:
+                    async for frames in batches:
+                        if len(frames) == 1:
+                            await self._accept(stream, frames[0])
+                        else:
+                            await self._commit_batch(stream, frames)
+                        received += len(frames)
+                        mark = stream.demand
+                        if self._is_idle(frames[-1]):
+                            timer.reschedule(loop.time() + self._t.idle_grace)
+                        else:
+                            timer.reschedule(None if stream.running else loop.time() + self._t.idle_timeout)
         except TimeoutError:
             if stream.demand == mark and not stream.running:
-                stream.active = False
                 raise _Exit from None
             # 等待期间有人再次要求，或 agent 又跑起来了：重新订阅续读
             return max(received, 1)
         return received
+
+    async def _batches(self, stream: _Stream) -> AsyncIterator[list[KernelEvent]]:
+        async for frame in self._kernel.subscribe(stream.conversation_id, positions=dict(stream.positions)):
+            yield [frame]
+
+    async def _commit_batch(self, stream: _Stream, frames: list[KernelEvent]) -> None:
+        for frame in frames:
+            await self._accept(stream, frame)
 
     @staticmethod
     def _is_idle(frame: KernelEvent) -> bool:
@@ -338,11 +374,19 @@ class EventPump:
                 return
             stream.live, payload = advance(stream.live, frame.data)
             if payload is not None:
-                self._broadcaster.publish_live(stream.conversation_id, payload)
+                self._broadcaster.publish_live(stream.conversation_id, payload, after=stream.seq)
             return
         if frame.epoch == LIVE_SOURCE:
             await self._accept_live(stream, frame)
             return
+        draft = replace(stream)
+        row = await self._prepare(draft, frame)
+        await self._writer.put(row)
+        stream.projection, stream.shows_thinking = draft.projection, draft.shows_thinking
+        self._advance(stream, row)
+        self._publish(stream, row)
+
+    async def _prepare(self, stream: _Stream, frame: KernelEvent) -> PendingRow:
         kind, data = restore_host_record(frame.kind, clean_json(frame.data))
         await self._follow_model(stream, kind, data)
         seq = stream.seq + 1
@@ -350,15 +394,18 @@ class EventPump:
         if not stream.shows_thinking:
             ui = [event for event in ui if event.get("kind") != "thinking"]
         stored = StoredEvent(conversation_id=stream.conversation_id, seq=seq, kind=kind, data=data, ui=tuple(ui))
-        await self._writer.put(PendingRow(event=stored, workspace_id=stream.workspace_id,
-                                          host_epoch=frame.epoch, host_cursor=frame.cursor))
-        # 从这里到推送之间没有 await：待写缓冲与推送对新登记的监听者是原子的。
-        stream.seq, stream.projection = seq, projection
-        stream.positions[frame.epoch] = frame.cursor
-        self._track_running(stream, kind, data)
-        self._broadcaster.publish(stored)
-        self._observe(stream, kind, data)
-        self._observe_projected(stream, stored.ui)
+        stream.projection = projection
+        return PendingRow(event=stored, workspace_id=stream.workspace_id, host_epoch=frame.epoch, host_cursor=frame.cursor)
+
+    def _advance(self, stream: _Stream, row: PendingRow) -> None:
+        stream.seq = row.event.seq
+        stream.positions[row.host_epoch] = row.host_cursor
+        self._track_running(stream, row.event.kind, row.event.data)
+
+    def _publish(self, stream: _Stream, row: PendingRow) -> None:
+        self._broadcaster.publish(row.event)
+        self._observe(stream, row.event.kind, row.event.data)
+        self._observe_projected(stream, row.event.ui)
 
     def _observe_projected(self, stream: _Stream, ui: tuple[dict, ...]) -> None:
         if self._projected is None or not ui:
@@ -417,13 +464,11 @@ class EventPump:
 
     async def _load(self, stream: _Stream) -> None:
         async with self._sessionmaker() as session:
-            last = (await session.execute(
-                select(func.max(RunEvent.seq)).where(RunEvent.conversation_id == stream.conversation_id))).scalar()
-            stream.positions = await _positions(session, stream.conversation_id, pushed=stream.pushed)
+            last, stream.positions = await _positions(session, stream.conversation_id, pushed=stream.pushed)
         if last is not None:
             stream.seq = last
             stream.projection = await replayed_projection(self._sessionmaker, stream.conversation_id)
-        if self._thinking_visible is not None:
+        if last is not None and self._thinking_visible is not None:
             # request/header 只在第一次请求与换模型时有：泵重新拉起（业务服务重启、空闲回收后）从库里补上这段对话在用的模型
             model = await last_requested_model(self._sessionmaker, stream.conversation_id)
             if model is not None:

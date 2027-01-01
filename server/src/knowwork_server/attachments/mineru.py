@@ -1,4 +1,4 @@
-"""MinerU 3.x HTTP 客户端：把 PDF、Word、PPT 解析成 Markdown。
+"""MinerU 客户端与连接选择。3.x 逻辑在此，4.5.8 使用 mineru_v4 的 Tasks 接口。
 
 协议照 KnowFlow 的 MinerUFastAPIAdapter（knowflow/server/services/knowledgebases/mineru_parse/fastapi_adapter.py）：
 - 优先异步任务：POST /tasks（multipart，字段 files）→ 轮询 GET /tasks/{id} → GET /tasks/{id}/result；
@@ -32,6 +32,7 @@ from .settings import AttachmentSettings
 
 if TYPE_CHECKING:
     from ..docparse.kinds import ParserConnection, ParserKinds
+    from .mineru_v4 import Capabilities
 
 SELF_HOSTED = "mineru"  # 同 docparse.kinds.SELF_HOSTED（那边引用这里，这里不反过来引用，免得循环导入）
 
@@ -209,7 +210,7 @@ class MinerUClient:
         files = {"files": (filename, data, mime)}
         response = await self._http.post("/file_parse", files=files, data=form)
         if response.status_code == 404:
-            raise MinerUError("parser_version_unsupported", "文档解析服务版本不受支持（需要 MinerU 3.x）",
+            raise MinerUError("parser_version_unsupported", "未找到 MinerU 3.x 接口，使用 4.5.8 时请重新测试连接并保存",
                               retryable=False)
         if response.status_code >= 400:
             raise _status_error(response.status_code)
@@ -293,6 +294,10 @@ class GatedMinerU:
         self._gate = gate
         self._limit = limit
 
+    @property
+    def native_formats(self) -> frozenset[str]:
+        return getattr(self._client, "native_formats", frozenset())
+
     async def parse(self, filename: str, data: bytes, mime: str) -> str:
         async with self._gate.hold(self.GATE, self._limit):
             return await self._client.parse(filename, data, mime)
@@ -332,6 +337,8 @@ class MinerUProvider:
         self._transport = transport
         self._http: dict[tuple[str, str | None], httpx.AsyncClient] = {}
         self._connections: dict[tuple[str, str], ParserConnection] = {}
+        self._detected: dict[httpx.AsyncClient, tuple[float, Capabilities | None]] = {}
+        self._detection_locks: dict[httpx.AsyncClient, asyncio.Lock] = {}
 
     async def configured(self, workspace_id: str) -> bool:
         return await self._settings.current(workspace_id) is not None
@@ -341,7 +348,10 @@ class MinerUProvider:
         if config is None:
             return None
         kind = getattr(config, "kind", SELF_HOSTED)
-        client = self._self_hosted(config, options) if kind == SELF_HOSTED else self._registered(kind, config, options)
+        if kind == SELF_HOSTED:
+            client = await self._self_hosted(config, options)
+        else:
+            client = self._registered(kind, config, options)
         if client is None:
             return None
         return GatedMinerU(client, self._gate, config.max_concurrency) if self._gate is not None else client
@@ -357,7 +367,21 @@ class MinerUProvider:
             self._connections = {**self._connections, key: connection}
         return connection.client(replace(options, lang=config.lang or options.lang))
 
-    def _self_hosted(self, config: Any, options: MinerUOptions) -> MinerUClient:
+    async def _detect(self, http: httpx.AsyncClient) -> "Capabilities | None":
+        from .mineru_v4 import discover
+
+        async with self._detection_locks.setdefault(http, asyncio.Lock()):
+            cached = self._detected.get(http)
+            if cached and time.monotonic() < cached[0]:
+                return cached[1]
+            try:
+                native = await discover(http, str(http.base_url))
+            except httpx.HTTPError as error:
+                raise unavailable() from error
+            self._detected[http] = (time.monotonic() + 60, native)
+            return native
+
+    async def _self_hosted(self, config: Any, options: MinerUOptions) -> MinerULike:
         key = (config.base_url, config.api_key)
         http = self._http.get(key)
         if http is None:
@@ -366,11 +390,24 @@ class MinerUProvider:
                                      transport=self._transport)
             self._http = {**self._http, key: http}
         forced = getattr(config, "backend", None)  # 管理后台强制的解析模式；为空是「自动」，按调用方的默认
+        # 连接复用期间也可能更换解析服务。显式选过新版的地址不能静默改用旧协议。
+        explicit = bool(forced and forced.startswith("v4-"))
+        if explicit or (not forced and getattr(config, "source", None) in {"settings", "env"}):
+            from .mineru_v4 import DEFAULT_TIER, MinerU45Client
+
+            caps = await self._detect(http)
+            if caps is not None:
+                return MinerU45Client(http, options, forced[3:] if explicit else DEFAULT_TIER, tiers=caps.tiers)
+            if explicit:
+                raise MinerUError("parser_version_unsupported", "解析服务版本已变化，请重新测试连接并保存",
+                                   retryable=False)
         chosen = replace(options, lang=config.lang or options.lang, server_url=getattr(config, "server_url", None),
                          backend=forced or options.backend)
         return MinerUClient(http, usable(chosen))
 
     async def aclose(self) -> None:
+        self._detected.clear()
+        self._detection_locks.clear()
         clients, self._http = list(self._http.values()), {}
         connections, self._connections = list(self._connections.values()), {}
         for http in clients:

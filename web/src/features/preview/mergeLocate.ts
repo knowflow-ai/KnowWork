@@ -24,8 +24,9 @@ function mergePdf(first: PdfLocate, all: readonly PreviewLocate[]): PdfLocate {
   return {
     type: 'pdf',
     page: first.page,
+    ...(first.slide && { slide: first.slide }),
     boxes: same.flatMap((item) => item.boxes),
-    quotes: same.flatMap((item) => item.quotes),
+    quotes: same.flatMap((item) => (first.slide && item.page !== first.page ? [] : item.quotes)),
   };
 }
 

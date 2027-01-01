@@ -25,11 +25,13 @@ pytestmark = pytest.mark.skipif(shutil.which("docker") is None, reason="需要 d
 
 
 @cache
-def _config(*overlays: Path) -> dict:
+def _config(*overlays: Path, trial: str | None = None) -> dict:
     docker = shutil.which("docker")
     env = {**ENV, "PATH": f"{Path(docker).parent}:/usr/bin:/bin"}
+    if trial is not None:
+        env["KNOWWORK_PLUGIN_TRIAL"] = trial
     files = [arg for path in (COMPOSE, *overlays) for arg in ("-f", str(path))]
-    result = subprocess.run([docker, "compose", *files, "config", "--format", "json"],
+    result = subprocess.run([docker, "compose", "--env-file", "/dev/null", *files, "config", "--format", "json"],
                             env=env, capture_output=True, text=True, timeout=60, check=False)
     if result.returncode != 0:
         pytest.skip(f"docker compose 不可用：{result.stderr[:200]}")
@@ -97,6 +99,7 @@ def test_api_and_worker_agree_on_streaming_execution():
 def test_sandbox_is_on_by_default_through_compose_file_in_env_example():
     lines = (REPO / "deploy" / ".env.example").read_text().splitlines()
     assert "COMPOSE_FILE=docker-compose.yml:docker-compose.sandbox.yml" in lines
+    assert "KNOWWORK_PLUGIN_TRIAL=docker" in lines
     # .env 里写死开关会盖过叠加文件的默认值，所以模板里只能是注释
     assert not any(line.startswith("KNOWWORK_SANDBOX_DOCKER_ENABLED=") for line in lines)
 
@@ -236,7 +239,7 @@ def test_host_and_api_agree_on_callback_and_model_alias():
 
 
 def test_every_callback_the_host_reads_is_configured():
-    """宿主插件读的每个回调地址（KNOWWORK_*_BASE_URL）编排里都要配，指向 api 的内部端口。没配时插件退回
+    """宿主插件启用的回调地址（KNOWWORK_*_BASE_URL）编排里都要配，指向 api 的内部端口。没配时插件退回
     127.0.0.1:8001，在容器里连的是宿主自己，那一类回调全部失败：v0.0.1、v0.0.2 漏了沙箱那个，
     写文件、执行命令都报「沙箱服务暂时不可用」，本机开发时进程都在一台机器上，默认地址恰好能用，没暴露出来。"""
     sources = (REPO / "runtime-host" / "plugins").rglob("*.mjs")
@@ -244,7 +247,13 @@ def test_every_callback_the_host_reads_is_configured():
             for name in re.findall(r"process\.env\.(KNOWWORK_[A-Z_]*BASE_URL)", path.read_text("utf-8"))}
     assert {"KNOWWORK_SANDBOX_BASE_URL", "KNOWWORK_TOOLS_BASE_URL"} <= read, "插件读地址的写法变了，这条测试跟着改"
     host = _services()["runtime-host"]["environment"]
-    missing = sorted(name for name in read if not host.get(name, "").startswith("http://api:8001/internal/"))
+    # 单机宿主用本地持久卷，没有分区租约。远程存储和续租回调仅在相应模式下读取。
+    remote_only = {"KNOWWORK_HOST_STORAGE_BASE_URL", "KNOWWORK_HOST_LEASE_BASE_URL"}
+    assert remote_only.isdisjoint(host)
+    assert "KNOWWORK_HOST_LEASE_ENABLED" not in host
+    assert any(mount.get("source") == "dsh-data" and mount["target"] == "/data/dsh"
+               and not mount.get("read_only") for mount in _services()["runtime-host"]["volumes"])
+    missing = sorted(name for name in read - remote_only if not host.get(name, "").startswith("http://api:8001/internal/"))
     assert missing == [], f"宿主读这些回调地址，编排里没配或没指向 api 的内部端口：{missing}"
 
 
@@ -279,3 +288,13 @@ def test_egress_proxy_is_off_by_default_and_its_overlay_keeps_it_away_from_data(
     keys = [key for key in services["api"]["environment"] if "EGRESS" in key]
     assert keys and all(services["api"]["environment"][key] == services["worker"]["environment"][key] for key in keys)
     assert services["api"]["environment"]["KNOWWORK_SANDBOX_EGRESS_PROXY"] == "egress-proxy:8080"
+
+def test_plugin_trials_follow_sandbox_overlay_and_explicit_opt_out():
+    for name in ("api", "worker"):
+        assert "KNOWWORK_PLUGIN_TRIAL" not in _services()[name]["environment"]
+        assert _config(SANDBOX)["services"][name]["environment"]["KNOWWORK_PLUGIN_TRIAL"] == "docker"
+        assert _config(SANDBOX, trial="off")["services"][name]["environment"]["KNOWWORK_PLUGIN_TRIAL"] == "off"
+    config = _config(SANDBOX)
+    worker = config["services"]["worker"]["environment"]
+    assert worker["KNOWWORK_PLUGIN_HOST_NETWORK"] == config["networks"]["host-link"]["name"]
+    assert worker["KNOWWORK_PLUGIN_HOST_IMAGE"] == config["services"]["runtime-host"]["image"]

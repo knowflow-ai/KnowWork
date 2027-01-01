@@ -12,10 +12,11 @@
  * 业务服务是唯一调用方；宿主只监听内网地址，缺令牌或令牌太短直接拒绝启动。
  */
 
+import { hostAccess } from './host-access.mjs'
 import { createServer } from 'node:http'
 import { readPluginInventory } from '@deepseek-ai/dsh-host-plugin-inventory'
 import { callBackend, pageMethods } from './plugin-backend.mjs'
-import { UnknownPlugin, createPluginPresets } from './plugin-presets.mjs'
+import { PTC_PRESET, UnknownPlugin, createPluginPresets, registerSessionPreset } from './plugin-presets.mjs'
 import { UploadUnavailable, createUploadedPlugins } from './uploaded-plugins.mjs'
 import { createCommands } from './commands.mjs'
 import { createRequire } from 'node:module'
@@ -168,6 +169,10 @@ export function apply(ctx, config) {
   let shuttingDown = false
   const idleMs = idleMsOf(config.idleMinutes ?? process.env.KNOWWORK_HOST_SESSION_IDLE_MINUTES)
   const idle = createIdleTracker(idleMs)
+  // 部署层会整体替换 HTTP 配置（例如监听地址），服务端的会话预设独立登记。
+  ctx.effect(() => registerSessionPreset(PTC_PRESET, {
+    rows: [{ name: '@deepseek-ai/dsh-tool-registry-ptc' }],
+  }), 'knowwork.session-preset.ptc')
   // 按会话的预置插件装官方预设（plugin-presets.mjs）
   const presets = createPluginPresets(ctx, config.plugins)
   // 共享宿主运行中装的空间插件（uploaded-plugins.mjs）：和预置插件一起进这段会话的预设。记下每段会话用的预设，
@@ -559,10 +564,14 @@ export function apply(ctx, config) {
   }
 
   async function route(req, res) {
+    hostAccess.check()
     const url = new URL(req.url ?? '/', 'http://host')
     const path = url.pathname
     if (req.method === 'GET' && path === '/health') return send(res, 200, { ok: !shuttingDown, epoch: EPOCH, dsh: DSH_VERSION })
     if (!tokenMatches(tokenDigest, req.headers.authorization)) throw new HttpError(401, 'unauthorized', '令牌无效')
+    if (!hostAccess.accepts(req.headers)) {
+      throw new HttpError(503, 'host_unavailable', '宿主身份不匹配')
+    }
 
     if (req.method === 'POST' && path === '/v1/sessions') return send(res, 201, await openSession(await readJson(req)))
     if (req.method === 'PUT' && path === '/v1/model-credential') return send(res, 200, await rotateModelCredential(await readJson(req)))
@@ -721,6 +730,7 @@ export function apply(ctx, config) {
   ctx.effect(() => {
     // 照官方就绪边界：整棵插件树（会话策略、技能门、审批应答者等监听）挂好之后才对外服务。
     const ready = (async () => {
+      await hostAccess.headers()
       await ctx.get('loader')?.await()
       if (shuttingDown) return
       await new Promise(resolve => server.listen(port, host, resolve))

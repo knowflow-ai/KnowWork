@@ -1,7 +1,7 @@
 """按内容摘要寻址的对象存储，下载时校验摘要。
 
 - 键 = SHA-256 十六进制摘要；同一内容写多次只存一份，写入天然幂等；
-- 读出时重新计算摘要，与键不符一律视为损坏（BlobIntegrityError），不把可疑内容交出去；
+- 整份读出时重新计算摘要，预览分段只校验区间与长度，涉及整份时同样校验摘要；
 - 两个实现：本地文件系统（开发与单机部署）、S3 兼容（部署用 RustFS）。S3 用 boto3，它是同步库，
   调用放到线程里执行，避免阻塞事件循环。
 
@@ -17,6 +17,7 @@ import tempfile
 from pathlib import Path
 from typing import Any, Protocol
 
+from ..byte_ranges import ByteRange, FilePart
 from .errors import BlobIntegrityError
 
 DIGEST = re.compile(r"^[0-9a-f]{64}$")
@@ -82,7 +83,28 @@ class LocalBlobStore:
 
     async def get(self, digest: str, *, max_bytes: int) -> bytes:
         path = self._path(digest)
-        return _verify(digest, await asyncio.to_thread(self._read, path, max_bytes))
+        return await asyncio.to_thread(lambda: _verify(digest, self._read(path, max_bytes)))
+
+    async def get_range(self, digest: str, span: ByteRange, *, max_bytes: int) -> FilePart:
+        """预览不可变对象，按段读。覆盖整个文件时仍校验完整摘要。"""
+        def read():
+            try:
+                with self._path(digest).open("rb") as handle:
+                    size = os.fstat(handle.fileno()).st_size
+                    if size > max_bytes:
+                        raise BlobIntegrityError("对象超过大小上限")
+                    start, end = span.bounds(size)
+                    if start >= end:
+                        return FilePart(b"", start, size, digest)
+                    handle.seek(start)
+                    data = handle.read(end - start)
+            except OSError as error:
+                raise BlobIntegrityError("对象不存在或不可读") from error
+            if len(data) != end - start:
+                raise BlobIntegrityError("对象内容不完整")
+            return FilePart(_verify(digest, data) if len(data) == size else data, start, size, digest)
+
+        return await asyncio.to_thread(read)
 
     @staticmethod
     def _read(path: Path, max_bytes: int) -> bytes:
@@ -134,7 +156,58 @@ class S3BlobStore:
 
     async def get(self, digest: str, *, max_bytes: int) -> bytes:
         key = self._key(digest)
-        return _verify(digest, await asyncio.to_thread(self._read, key, max_bytes))
+        return await asyncio.to_thread(lambda: _verify(digest, self._read(key, max_bytes)))
+
+    async def get_range(self, digest: str, span: ByteRange, *, max_bytes: int) -> FilePart:
+        """只取所需区间，拒绝忽略 Range 或返回错误区间的对象存储。"""
+        key = self._key(digest)
+
+        def read():
+            from botocore.exceptions import ClientError
+
+            # 正常翻页只做一次 GET，文件长度随 Content-Range 一起返回。
+            if span.start < 0:
+                requested = f"bytes={span.start}"
+            elif span.stop is None:
+                requested = f"bytes={span.start}-"
+            elif span.start < span.stop:
+                requested = f"bytes={span.start}-{span.stop - 1}"
+            else:
+                requested = None
+            response = None
+            if requested:
+                try:
+                    response = self._client.get_object(Bucket=self._bucket, Key=key, Range=requested)
+                except ClientError as error:
+                    if error.response.get("ResponseMetadata", {}).get("HTTPStatusCode") != 416:
+                        raise
+            if response is None:
+                size = int(self._client.head_object(Bucket=self._bucket, Key=key)["ContentLength"])
+                if size > max_bytes:
+                    raise BlobIntegrityError("对象超过大小上限")
+                return FilePart(b"", span.bounds(size)[0], size, digest)
+            body = response["Body"]
+            try:
+                listing = response.get("ContentRange", "")
+                size = int(listing.rsplit("/", 1)[-1])
+                if size > max_bytes or response.get("Metadata", {}).get("sha256", digest) != digest:
+                    raise BlobIntegrityError("对象大小或摘要不符")
+                start, end = span.bounds(size)
+                if start >= end or listing != f"bytes {start}-{end - 1}/{size}":
+                    raise BlobIntegrityError("对象返回的区间不符")
+                data = body.read(end - start + 1)
+            finally:
+                body.close()
+            if len(data) != end - start:
+                raise BlobIntegrityError("对象内容不完整")
+            return FilePart(_verify(digest, data) if len(data) == size else data, start, size, digest)
+
+        try:
+            return await asyncio.to_thread(read)
+        except BlobIntegrityError:
+            raise
+        except Exception as error:
+            raise BlobIntegrityError("对象不存在或不可读") from error
 
     def _read(self, key: str, max_bytes: int) -> bytes:
         try:

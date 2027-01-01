@@ -68,11 +68,11 @@ class Failing(FakeKernel):
         raise self.error
 
 
-def api(kernel, sessionmaker):
+def api(kernel, sessionmaker, **options):
     writer, broadcaster = BatchWriter(sessionmaker), Broadcaster()
     pump = EventPump(kernel, sessionmaker, writer, broadcaster)
     service = ConversationService(kernel, sessionmaker, pump, EventFeed(sessionmaker, writer, broadcaster,
-                                                                        pump.produced_upto))
+                                                                        pump.produced_upto), **options)
     app = FastAPI()
     app.include_router(build_router(service, token_actor(TOKEN), FeedbackStore(sessionmaker)))
     return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://public"), pump
@@ -119,6 +119,40 @@ async def test_warm_is_best_effort_and_only_for_the_owner(sessionmaker, conversa
         response = await client.post(f"{CONV}/{conversation_id}/warm", headers=AUTH)
         missing = await client.post(f"{CONV}/c_missing/warm", headers=AUTH)
     assert (response.status_code, missing.status_code) == (204, 404)
+    await pump.close()
+
+
+async def test_ptc_is_selected_once_for_ordinary_cloud_agents(sessionmaker):
+    kernel = FakeKernel()
+    client, pump = api(kernel, sessionmaker, ptc_enabled=True, streaming_available=True)
+    agent = {"first_turn": {"answer_mode": "agent"}}
+    async with client:
+        for body, expected in [
+            (agent, "kw-ptc"),
+            ({"first_turn": {"answer_mode": "quick"}}, ""),
+            ({**agent, "preset": "knowwork-create-plugin"}, "knowwork-create-plugin"),
+            ({}, ""),
+        ]:
+            new = await client.post(CONV, json=body, headers=AUTH)
+            assert new.status_code == 201, new.text
+            assert new.json()["preset"] == expected
+            assert kernel.opened[-1].preset == (expected or None)
+        cid = kernel.opened[0].session_id
+        blocked = await client.post(f"{CONV}/{cid}/messages", headers=AUTH, json={"text": "切换", "answer_mode": "quick"})
+        assert blocked.status_code == 409
+    await pump.close()
+
+    # 新会话配置变了也不能把原会话降级为原生工具。缺 SSH 时明确拒绝。
+    client, pump = api(kernel, sessionmaker)
+    async with client:
+        old = await client.get(f"{CONV}/{cid}", headers=AUTH)
+        assert old.json()["preset"] == "kw-ptc"
+        refused = await client.post(f"{CONV}/{cid}/messages", headers=AUTH, json={"text": "继续"})
+        assert refused.status_code == 409 and "SSH" in refused.text
+        new = await client.post(CONV, json=agent, headers=AUTH)
+        assert new.json()["preset"] == ""
+        forged = await client.post(CONV, json={**agent, "preset": "kw-ptc"}, headers=AUTH)
+        assert forged.status_code == 409
     await pump.close()
 
 

@@ -1147,17 +1147,71 @@
   }
 }
 
-/* 侧栏菜单设置：左边三段清单，右边预览；窄了预览排到下面 */
+/* 侧栏菜单设置，预览在窄屏上排到清单下方 */
+.kw-menu-page {
+  container-type: inline-size;
+}
+
+.kw-menu-page .kw-admin-head,
+.kw-menu-setting {
+  max-width: 1016px;
+  margin-inline: auto;
+}
+
+.kw-menu-page .kw-admin-head {
+  border-bottom: 1px solid var(--color-border-subtle);
+  padding-bottom: 4px;
+  margin-bottom: 20px;
+}
+
+.kw-menu-page .kw-admin-toolbar-right {
+  gap: 16px;
+  max-width: 50%;
+}
+
+.kw-menu-save {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  color: var(--color-text-secondary);
+  font-size: var(--font-text-sm-size);
+}
+
+.kw-menu-save.is-error {
+  color: var(--color-text-danger);
+}
+
+.kw-menu-save > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+}
+
 .kw-menu-setting {
   display: grid;
-  grid-template-columns: minmax(0, 640px) 240px;
-  gap: 40px;
+  grid-template-columns: minmax(0, 1fr) clamp(240px, 30cqw, 292px);
+  gap: clamp(30px, 7cqw, 80px);
   align-items: start;
 }
 
-@media (max-width: 1023px) {
+@container (max-width: 710px) {
   .kw-menu-setting {
     grid-template-columns: minmax(0, 1fr);
+  }
+
+  .kw-menu-page .kw-admin-head {
+    display: block;
+    padding-bottom: 12px;
+  }
+
+  .kw-menu-page .kw-admin-toolbar-right {
+    max-width: none;
+    justify-content: space-between;
+  }
+
+  .kw-menu-setting-preview {
+    width: min(100%, 340px);
+    margin-inline: auto;
   }
 }
 
@@ -1166,8 +1220,9 @@
   align-items: baseline;
   gap: 8px;
   margin: 0;
-  padding: 16px 0 4px;
-  font-size: var(--font-text-sm-size);
+  padding: 22px 0 6px;
+  overflow-wrap: anywhere;
+  font-size: var(--font-text-md-size);
   font-weight: var(--font-weight-semibold);
 }
 
@@ -1196,9 +1251,19 @@
   padding: 6px 4px;
   box-sizing: border-box;
   border-bottom: 1px solid var(--color-border-subtle);
+}
+
+.kw-menu-setting-row[draggable='true'] {
   cursor: grab;
 }
 
+.kw-menu-setting-row:is(:hover, :focus-within) {
+  background: var(--kw-hover-bg);
+  border-radius: var(--radius-md);
+}
+
+.kw-menu-setting-row > .kw-menu-setting-handle,
+.kw-menu-setting-handle svg,
 .kw-menu-setting-row > svg {
   flex: none;
   width: 16px;
@@ -1213,6 +1278,10 @@
   opacity: 0.4;
 }
 
+.kw-menu-setting-list.is-end {
+  box-shadow: 0 2px 0 var(--color-text);
+}
+
 /* 拖到这一行上面：会排在它前面 */
 .kw-menu-setting-row.is-over {
   box-shadow: inset 0 2px 0 var(--color-text);
@@ -1223,7 +1292,54 @@
   font-size: var(--font-text-sm-size);
   min-width: 0;
   display: flex;
-  flex-direction: column;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 10px;
+  overflow-wrap: anywhere;
+}
+
+.kw-menu-setting-name button {
+  max-width: 100%;
+  text-align: left;
+  cursor: text;
+}
+
+.kw-menu-pencil {
+  display: flex;
+  margin-right: -8px;
+}
+
+@media (hover: hover) {
+  .kw-menu-setting-row:not(:hover, :focus-within) .kw-menu-pencil {
+    opacity: 0;
+  }
+}
+
+.kw-menu-edit {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  flex: 1;
+}
+
+.kw-menu-input {
+  flex: 1;
+  min-width: 0;
+  max-width: 340px;
+  margin-right: auto;
+}
+
+.kw-menu-edit-tip {
+  font-size: var(--font-text-xs-size);
+  color: var(--color-text-secondary);
+  margin-right: auto;
+}
+
+@container (max-width: 925px) {
+  .kw-menu-edit-tip {
+    display: none;
+  }
 }
 
 .kw-menu-setting-empty {
@@ -1242,25 +1358,61 @@
 
 .kw-menu-setting-note,
 .kw-menu-setting-preview > p {
-  margin: 16px 0 0;
-  font-size: var(--font-text-sm-size);
+  margin: 12px 0 0;
+  font-size: var(--font-text-xs-size);
+  color: var(--color-text-tertiary);
+  overflow-wrap: anywhere;
 }
 
-.kw-menu-setting-preview > p {
-  margin: 0 0 8px;
+.kw-menu-setting-preview {
+  position: sticky;
+  top: 0;
+  min-width: 0;
 }
 
-.kw-menu-setting-preview-box {
+.kw-menu-preview-head,
+.kw-menu-preview-brand {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.kw-menu-preview-head h2 {
+  padding: 0;
+}
+
+.kw-menu-preview-brand {
+  padding-inline: 8px;
+}
+
+.kw-menu-setting-preview-box.kw-sidebar-more {
   max-height: none;
   border: 1px solid var(--color-border-subtle);
   border-radius: var(--radius-lg);
+  padding: 12px;
   background: var(--kw-sidebar-bg);
 }
 
+.kw-menu-setting-preview-box.is-compact {
+  width: 60px;
+  margin-inline: auto;
+  padding-inline: 8px;
+}
+
+.kw-menu-setting-preview-box.is-compact :is(.kw-menu-preview-brand, .kw-sidebar-link) {
+  justify-content: center;
+}
+
 .kw-menu-setting-preview-box .kw-sidebar-link {
+  min-height: 36px;
+}
+
+.kw-menu-setting-preview-box div.kw-sidebar-link {
   cursor: default;
 }
 
-.kw-menu-setting-preview-box .kw-sidebar-link:not(.is-active):hover {
+.kw-menu-setting-preview-box div.kw-sidebar-link:not(.is-active):hover {
   background: transparent;
 }

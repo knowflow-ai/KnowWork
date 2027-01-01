@@ -15,7 +15,7 @@ class SidebarMenu(Base):
     __tablename__ = "sidebar_menu"
 
     workspace_id: Mapped[str] = mapped_column(ID, primary_key=True)
-    # 按顺序的 [{"key", "place"}]：key 是菜单的站内地址，place 是 main、more、hidden
+    # 按顺序存放 key（站内地址或固定入口）、place（位置）与可选的 label（空间显示名）
     items: Mapped[list[dict[str, str]]] = mapped_column(JSONB)
     updated_by: Mapped[str] = mapped_column(ID)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(),

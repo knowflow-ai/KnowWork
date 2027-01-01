@@ -34,7 +34,7 @@ from .types import CONVERTED_KINDS, OCR_KINDS, Kind
 KIND_NAME = "attachment.parse"
 # 用户在对话里等着结果，排在批量导入、同步这类任务之前（迁移 0017 搬旧任务时用的也是这个值）
 PARSE_PRIORITY = 10
-_FILE_CODES = frozenset({"unsupported_format", "file_corrupt"})
+_FILE_CODES = frozenset({"unsupported_format", "file_corrupt", "too_large"})
 CONVERT_TIMEOUT_SECONDS = 180.0  # 与知识库转 .doc 一致
 _SAVE_AS_DOCX = "请用 Word 另存为 .docx 再上传"
 # 转 .doc、提取文字用的沙箱：每个工作空间一个，不占用户会话的（暂存时还没有会话），容器空闲后照常回收
@@ -130,15 +130,31 @@ class ParseJob:
         except BlobIntegrityError as error:
             raise JobError("content_missing", "附件内容已不可用，请重新上传", error_class="file") from error
         pages = None
-        if source.kind in OCR_KINDS:
-            markdown = await self._ocr(ctx, source.filename, original, source.mime)
+        try:
+            client = await self._mineru.get(ctx.workspace_id, self._options)
+        except MinerUError as error:
+            raise _job_error(error) from error
+        if source.kind in getattr(client, "native_formats", ()):
+            async with ctx.stage("parse", parser="mineru", version="4.5.8"):
+                try:
+                    result = await client.parse_full(source.filename, original, source.mime)
+                except MinerUError as error:
+                    raise _job_error(error) from error
+                text = result.markdown
+                if source.kind in {Kind.PPTX, Kind.DOC, Kind.DOCX}:
+                    text = office_markdown(result.middle, text)
+                markdown = text.encode("utf-8")
+                if source.kind == Kind.PDF:
+                    pages = len(result.middle["pages"])
+        elif source.kind in OCR_KINDS:
+            markdown = await self._ocr(ctx, source.filename, original, source.mime, client)
         else:
             text = await self._extract(ctx, source, original)
             pages = page_count(text) if source.kind == Kind.PDF else None
             if source.kind != Kind.PDF:
                 markdown = text
             elif scanned(text):
-                markdown = await self._ocr(ctx, source.filename, original, source.mime)
+                markdown = await self._ocr(ctx, source.filename, original, source.mime, client)
             else:
                 markdown = paged(text)
         async with ctx.stage("store") as stage:
@@ -169,8 +185,7 @@ class ParseJob:
             stage.record(bytes=len(text))
         return text
 
-    async def _ocr(self, ctx: JobContext, filename: str, data: bytes, mime: str) -> bytes:
-        mineru = await self._mineru.get(ctx.workspace_id, self._options)  # 管理后台改了配置，下一次就用新的
+    async def _ocr(self, ctx: JobContext, filename: str, data: bytes, mime: str, mineru) -> bytes:
         if mineru is None:
             raise JobError(*NEEDS_OCR, retryable=False)
         async with ctx.stage("ocr") as stage:
@@ -203,6 +218,24 @@ class ParseJob:
     async def give_up(self, session: AsyncSession, claim: Claim, failure: JobFailure) -> None:
         await self._service.apply_parse(session, claim.subject_id, parse_status="failed", code=failure.code,
                                         message=_MESSAGES.get(failure.code, failure.message))
+
+
+def office_markdown(middle: dict, markdown: str) -> str:
+    """含演讲者备注或批注时只从正文重建附件文本，不把隐藏信息写进会话。"""
+    def text(value):
+        if isinstance(value, str):
+            return value
+        if not isinstance(value, list):
+            return ""
+        return " ".join(text(part.get("content")) for part in value
+                        if isinstance(part, dict) and part.get("type") not in excluded)
+
+    excluded = {"page_footnote", "comment", "annotation"}
+    blocks = [block for page in middle["pages"] for block in page["blocks"]]
+    if (not any(b.get("type") in excluded for b in blocks)
+            and "comment" not in markdown.lower() and not middle.get("comments")):
+        return markdown
+    return "\n\n".join(text(b.get("content")) for b in blocks if b.get("type") not in excluded)
 
 
 def page_count(text: bytes) -> int | None:

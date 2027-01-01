@@ -62,10 +62,14 @@ class SandboxSettings(BaseSettings):
     exec_default_timeout_seconds: int = Field(default=60, ge=1, le=3600)
     exec_max_timeout_seconds: int = Field(default=600, ge=1, le=3600)
     max_input_bytes: int = Field(default=20 * MIB, ge=1)
+    # 原件预览的转换独立于附件放入、文字提取和重算；兼容部署方原先显式指定的输入限制。
+    max_preview_input_bytes: int | None = Field(default=None, ge=1)
     max_write_bytes: int = Field(default=1 * MIB, ge=1)
     max_concurrent_execs: int = Field(default=32, ge=1, le=512)
 
     ssh_enabled: bool = False
+    # 仅决定普通云端智能体新对话的预设。已有 PTC 会话继续依赖 SSH。
+    ptc_enabled: bool = False
 
     # 出网代理：会话容器连它的地址（主机:端口），空是不用；CA 证书（PEM）交给容器装进信任库；
     # egress_secret 是代理来要规则时带的服务口令（不填由主密钥派生，部署时由 bootstrap 写给代理同一个派生）；
@@ -101,6 +105,8 @@ class SandboxSettings(BaseSettings):
 
     @model_validator(mode="after")
     def _consistent(self) -> "SandboxSettings":
+        if self.ptc_enabled and not (self.enabled and self.ssh_enabled):
+            raise ValueError("启用 PTC 需要会话沙箱和 KNOWWORK_SANDBOX_SSH_ENABLED=true")
         if self.exec_default_timeout_seconds > self.exec_max_timeout_seconds:
             raise ValueError("exec_default_timeout_seconds 不能大于 exec_max_timeout_seconds")
         validate_remote_tls(self.docker_host, self.docker_tls_cert_path)
@@ -114,6 +120,12 @@ class SandboxSettings(BaseSettings):
     def enabled(self) -> bool:
         """Docker 要显式打开；选了扩展提供的后端就是要用沙箱。"""
         return self.backend != DOCKER or self.docker_enabled
+
+    @property
+    def preview_input_limit(self) -> int:
+        if self.max_preview_input_bytes is not None:
+            return self.max_preview_input_bytes
+        return self.max_input_bytes if "max_input_bytes" in self.model_fields_set else 200 * MIB
 
     @property
     def effective_network_mode(self) -> str:

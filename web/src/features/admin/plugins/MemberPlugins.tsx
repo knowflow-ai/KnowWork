@@ -49,7 +49,7 @@ function Rules({
       <SettingList className="kw-plugin-settings">
         <SettingRow
           title="允许成员自己安装插件"
-          description="只在他自己电脑的本机对话里用。插件能读写本机文件、执行命令，没有容器隔离。关掉以后已经装的也停用。"
+          description="仅本人在桌面端使用。插件能读写本机文件、执行命令，没有容器隔离。关掉以后已经装的也停用。"
         >
           {(id) => (
             <Switch
@@ -79,11 +79,15 @@ function Rules({
 }
 
 export function MemberPlugins({
+  review,
+  cloudAvailable,
   plugins,
   shared,
   settings,
   loading,
 }: {
+  readonly review: boolean;
+  readonly cloudAvailable: boolean;
   readonly plugins: readonly UploadedPlugin[];
   /** 空间插件：审核时看有没有同名的（有就是升级） */
   readonly shared: readonly UploadedPlugin[];
@@ -140,7 +144,7 @@ export function MemberPlugins({
   const own = plugins.filter((plugin) => !plugin.submitted);
   return (
     <>
-      {waiting.length > 0 ? (
+      {review ? (
         <CapabilitySection title="待审核" count={waiting.length}>
           <Table<UploadedPlugin>
             rowKey={(p) => p.id}
@@ -155,39 +159,44 @@ export function MemberPlugins({
               </span>
             ))}
             rows={waiting}
+            empty="暂时没有待审核的插件"
             minWidth={900}
             loading={loading}
           />
         </CapabilitySection>
-      ) : null}
-      <CapabilitySection title="成员自己装的" count={own.length}>
-        <Table<UploadedPlugin>
-          rowKey={(p) => p.id}
-          columns={columns('成员', 150, (p) => (
-            <RowActions
-              actions={[
-                p.blocked && settings.blocked.includes(p.name)
-                  ? { key: 'unblock', label: '移出禁用清单', onClick: () => block(p.name, false) }
-                  : {
-                      key: 'block',
-                      label: '加进禁用清单',
-                      danger: true,
-                      confirm: `把「${titleOf(p)}」加进禁用清单？所有成员自己装的这个插件都停用`,
-                      onClick: () => block(p.name, true),
-                    },
-              ]}
+      ) : (
+        <>
+          <Rules settings={settings} pending={save.pending} onSave={save.run} />
+          <CapabilitySection title="成员自己装的" count={own.length}>
+            <Table<UploadedPlugin>
+              rowKey={(p) => p.id}
+              columns={columns('成员', 150, (p) => (
+                <RowActions
+                  actions={[
+                    p.blocked && settings.blocked.includes(p.name)
+                      ? { key: 'unblock', label: '移出禁用清单', onClick: () => block(p.name, false) }
+                      : {
+                          key: 'block',
+                          label: '加进禁用清单',
+                          danger: true,
+                          confirm: `把「${titleOf(p)}」加进禁用清单？所有成员自己装的这个插件都停用`,
+                          onClick: () => block(p.name, true),
+                        },
+                  ]}
+                />
+              ))}
+              rows={own}
+              minWidth={900}
+              loading={loading}
+              empty="还没有成员自己装插件"
             />
-          ))}
-          rows={own}
-          minWidth={900}
-          loading={loading}
-          empty="还没有成员自己装插件"
-        />
-      </CapabilitySection>
-      <Rules settings={settings} pending={save.pending} onSave={save.run} />
+          </CapabilitySection>
+        </>
+      )}
       {approving ? (
         <ApproveDialog
           plugin={approving}
+          cloudAvailable={cloudAvailable}
           current={shared.find((plugin) => plugin.name === approving.name)}
           onClose={() => setApproving(undefined)}
         />
@@ -205,7 +214,7 @@ export function MemberPlugins({
                 value: capabilitiesText(viewing.capabilities),
               },
               // 个人插件只给本机对话用，在他自己的电脑上跑，服务端不试装
-              { key: 'trial', label: '试装', value: '成员自己装的只在桌面端的本机对话里跑，不在服务端试装' },
+              { key: 'trial', label: '试装', value: '个人安装的插件只在自己的电脑上运行，不在服务端试装' },
               ...pageFacts(viewing),
             ],
             true,

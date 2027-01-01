@@ -242,6 +242,16 @@ describe('插件页面', () => {
     await waitFor(() => expect(usePluginPages.getState().mains).toEqual([]));
   });
 
+  it('侧栏菜单设置提示未通过云端试装的插件不能显示在网页左栏', async () => {
+    code['desk'] = desk;
+    routeFetch({
+      'GET /api/workspaces/default/menu': jsonResponse({ items: null }),
+      'GET /api/workspaces/default/plugin-pages': jsonResponse({ plugins: [{ ...DESK, on_device: true }] }),
+    });
+    renderWithApp(<SidebarMenuPage />);
+    expect(await screen.findByText(/网页端不可用，请在插件管理中查看试装和适用范围/)).toBeInTheDocument();
+  });
+
   it('侧栏菜单设置：自己没装的插件也能排；离开以后左栏还是只有自己的', async () => {
     code['desk'] = desk;
     const api = routeFetch({
@@ -251,7 +261,7 @@ describe('插件页面', () => {
     });
     const view = renderWithApp(<SidebarMenuPage />);
     expect(
-      await screen.findByRole('button', { name: '工作台：移动' }, { timeout: 10_000 }),
+      await screen.findByRole('button', { name: '工作台：操作' }, { timeout: 10_000 }),
     ).toBeInTheDocument();
     expect(api.find('GET', '/api/workspaces/default/plugin-pages')).toHaveLength(1);
     view.unmount();

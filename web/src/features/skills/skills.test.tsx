@@ -112,12 +112,36 @@ async function choose(name: string, item: string) {
   await userEvent.click(await screen.findByRole('menuitem', { name: item }));
 }
 
-describe('技能页「市场」', () => {
+describe('技能页「技能市场」', () => {
+  it('默认打开我的技能，切换市场后已安装单独成组，两个页签都没有图钉', async () => {
+    api();
+    renderWithApp(<SkillsPage />, { route: '/skills' });
+    await card('my-notes');
+    expect(screen.getByRole('tab', { name: '我的技能' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.queryByRole('article', { name: 'contract-review' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /固定/ })).toBeNull();
+    await userEvent.click(screen.getByRole('tab', { name: '技能市场' }));
+    const installed = screen.getByRole('region', { name: '已安装' });
+    expect(within(installed).getByRole('article', { name: '报销审核' })).toBeInTheDocument();
+    expect(within(installed).queryByRole('article', { name: 'contract-review' })).toBeNull();
+    expect(screen.queryByRole('button', { name: /固定/ })).toBeNull();
+  });
+
+  it('自动调用的个人技能说明用途，不显示手动使用按钮', async () => {
+    api({
+      [`GET ${B}/me/skills`]: jsonResponse({ skills: [mine({ published: { userInvocable: false } })] }),
+    });
+    renderWithApp(<SkillsPage />, { route: '/skills' });
+    const auto = await card('my-notes');
+    expect(auto).toHaveTextContent('智能体按需要自己用');
+    expect(within(auto).queryByRole('button', { name: /^使用/ })).toBeNull();
+  });
+
   it('每张卡片右下角都有一个按钮：没装的「安装」，装了的「使用」，不能点名的是点不了的「已安装」；自己的不在', async () => {
     const calls = api({ [`PUT ${B}/me/skills/market`]: new Response(null, { status: 204 }) });
-    renderWithApp(<SkillsPage />, { route: '/skills' });
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=market' });
     const contract = await card('contract-review');
-    expect(names()).toEqual(['office-docx', 'contract-review', '报销审核', 'auto-only']);
+    expect(names()).toEqual(['contract-review', 'office-docx', '报销审核', 'auto-only']);
     expect(contract).toHaveTextContent('空间提供 · 2.0.0');
     expect(await card('报销审核')).toHaveTextContent('空间提供 · SOP');
     expect(within(await card('office-docx')).getByRole('button', { name: /^使用/ })).toBeEnabled();
@@ -154,7 +178,7 @@ describe('技能页「市场」', () => {
 
   it('图标块的颜色：内置的按用途（Word 蓝），别的按名字取色；点名字看说明和 SKILL.md 正文', async () => {
     api();
-    renderWithApp(<SkillsPage />, { route: '/skills' });
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=market' });
     const mark = (item: HTMLElement) => item.querySelector('.kw-cap-card-mark');
     expect(mark(await card('office-docx'))).toHaveClass('kw-id-mark', 'is-blue');
     expect(mark(await card('contract-review'))).toHaveClass(`is-${hueOf('contract-review')}`);
@@ -166,7 +190,7 @@ describe('技能页「市场」', () => {
   });
 });
 
-describe('技能页「已安装」', () => {
+describe('技能页「我的技能」', () => {
   it('装了的在前、自己的在后；空间给的「…」里只有卸载', async () => {
     const calls = api({ [`PUT ${B}/me/skills/market`]: new Response(null, { status: 204 }) });
     renderWithApp(<SkillsPage />, { route: INSTALLED });
@@ -219,11 +243,11 @@ describe('技能页「已安装」', () => {
     await waitFor(() => expect(calls.find('POST', `${B}/me/skills/p5/enable`)).toHaveLength(1));
   });
 
-  it('「添加」里上传技能包：发到个人技能，提示上传即可用，停在「已安装」', async () => {
+  it('「添加技能」里上传，自动回到「我的技能」', async () => {
     const calls = api({ [`POST ${B}/me/skills`]: jsonResponse(mine({ id: 'p9' }), 201) });
-    renderWithApp(<SkillsPage />, { route: '/skills' });
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=market' });
     await card('contract-review');
-    await userEvent.click(screen.getByRole('button', { name: '添加' }));
+    await userEvent.click(screen.getByRole('button', { name: '添加技能' }));
     expect(await screen.findByRole('menuitem', { name: '上传技能包' })).toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
     const zip = new File([new Uint8Array([80, 75, 3, 4])], 'skill.zip', { type: 'application/zip' });
@@ -239,7 +263,7 @@ describe('技能页「已安装」', () => {
       [`DELETE ${B}/me/skills/p4/submission`]: new Response(null, { status: 204 }),
     });
     renderWithApp(<SkillsPage />, { route: INSTALLED });
-    await choose('my-notes', '提交给空间');
+    await choose('my-notes', '提交给管理员审核');
     const dialog = await screen.findByRole('dialog');
     await userEvent.type(within(dialog).getByLabelText('给审核人的话'), '部门都用得上');
     await userEvent.click(within(dialog).getByRole('button', { name: '提交' }));
@@ -248,7 +272,7 @@ describe('技能页「已安装」', () => {
     );
     await userEvent.click(within(await card('weekly')).getByRole('button', { name: /更多/ }));
     expect(await screen.findByRole('menuitem', { name: '撤回提交' })).toBeInTheDocument();
-    expect(screen.queryByRole('menuitem', { name: '提交给空间' })).toBeNull();
+    expect(screen.queryByRole('menuitem', { name: '提交给管理员审核' })).toBeNull();
     await userEvent.click(screen.getByRole('menuitem', { name: '撤回提交' }));
     await waitFor(() => expect(calls.find('DELETE', `${B}/me/skills/p4/submission`)).toHaveLength(1));
   });
@@ -366,8 +390,8 @@ describe('技能页给扩展留的位置', () => {
       },
     });
     api();
-    renderWithApp(<SkillsPage />, { route: '/skills' });
-    await userEvent.click(await screen.findByRole('button', { name: '添加' }));
+    renderWithApp(<SkillsPage />, { route: '/skills?tab=market' });
+    await userEvent.click(await screen.findByRole('button', { name: '添加技能' }));
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
       '创建技能',
       '上传技能包',

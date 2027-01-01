@@ -16,6 +16,7 @@
  * - 同一时间只有一个宿主写（K8s 上宿主一个副本、先停后起），并发写的顺序由领域层保证（每个单元一条写入链）。
  */
 
+import { hostAccess } from './host-access.mjs'
 import { existsSync, renameSync } from 'node:fs'
 import { join } from 'node:path'
 import z from '@deepseek-ai/schemastery'
@@ -56,7 +57,8 @@ function sleep(ms, signal) {
 async function request(baseUrl, token, method, path, body) {
   const res = await fetch(`${baseUrl}${path}`, {
     method,
-    headers: { authorization: `Bearer ${token}`, ...body === undefined ? {} : { 'content-type': 'application/json' } },
+    redirect: 'error',
+    headers: { ...await hostAccess.headers(), authorization: `Bearer ${token}`, ...body === undefined ? {} : { 'content-type': 'application/json' } },
     body: body === undefined ? undefined : JSON.stringify(body),
     signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
   })

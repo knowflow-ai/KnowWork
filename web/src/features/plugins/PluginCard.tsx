@@ -6,7 +6,8 @@
 import { useState } from 'react';
 import { useNavigate } from 'react-router';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
-import { Lock } from '@openai/apps-sdk-ui/components/Icon';
+import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
+import { Lock, Pin, PinFilled } from '@openai/apps-sdk-ui/components/Icon';
 import type { PluginInstaller } from '../../slots/registry';
 import { CapabilityCard } from '../../ui/CapabilityCard';
 import { PluginDetail } from '../admin/plugins/PluginDetail';
@@ -57,17 +58,18 @@ export function PluginCard({
   const use = actionOf(row);
   const own = row.source === 'personal';
   const edit = installer?.edit(row.title);
+  const chat = actionOf({ use: row.chatUse });
+  const pinLabel = row.pinned ? '取消固定' : `固定到「${row.pinParent}」下方`;
+  const pin = () => change.mutate(row.pinned ? 'unpin' : 'pin');
+  const canPin = !!row.pinParent && !row.menuPosition && !!use;
+  const placement = row.menuPosition
+    ? `已在${row.menuPosition}`
+    : row.pinned && canPin
+      ? `已固定在「${row.pinParent}」下方`
+      : '';
   const actions: readonly RowAction[] = [
-    // 这里用不了的固定了侧栏也不列，只留取消
-    ...(row.pinned || use
-      ? [
-          {
-            key: 'pin',
-            label: row.pinned ? '取消固定' : '固定到侧栏',
-            onClick: () => change.mutate(row.pinned ? 'unpin' : 'pin'),
-          },
-        ]
-      : []),
+    ...(chat ? [{ key: 'chat', label: '在对话中使用', onClick: chat.run }] : []),
+    ...((!use || !row.pinParent) && row.pinned ? [{ key: 'unpin', label: '取消固定', onClick: pin }] : []),
     ...(row.hasSettings && opener
       ? [
           {
@@ -84,7 +86,7 @@ export function PluginCard({
       ? [{ key: 'withdraw', label: '撤回提交', onClick: () => change.mutate('withdraw') }]
       : []),
     ...(own && !row.submitted && !row.trial
-      ? [{ key: 'submit', label: '提交给空间', onClick: () => void change.submit() }]
+      ? [{ key: 'submit', label: '提交给管理员审核', onClick: () => void change.submit() }]
       : []),
     { key: 'uninstall', label: '卸载', danger: true, onClick: () => void change.uninstall() },
   ].map((action) => ({ ...action, disabled: change.pending }));
@@ -93,6 +95,24 @@ export function PluginCard({
       <CapabilityCard
         title={row.title}
         meta={row.meta}
+        corner={
+          canPin ? (
+            <Tooltip content={pinLabel} compact>
+              <Button
+                size="sm"
+                color="secondary"
+                variant={row.pinned ? 'soft' : 'ghost'}
+                uniform
+                aria-label={pinLabel}
+                aria-pressed={row.pinned}
+                disabled={change.pending}
+                onClick={pin}
+              >
+                {row.pinned ? <PinFilled /> : <Pin />}
+              </Button>
+            </Tooltip>
+          ) : undefined
+        }
         description={row.description}
         note={row.trial ? <TrialNote plugin={row.trial} /> : (row.updateFailed ?? row.rejected)}
         status={
@@ -102,16 +122,16 @@ export function PluginCard({
               {row.status}
             </span>
           ) : (
-            row.status
+            row.status || placement
           )
         }
         onOpen={() => setViewing(true)}
         actions={
           <>
-            <PrimaryAction row={row} use={use} change={change} />
             {actions.length > 0 ? (
               <RowActions menu actions={actions} label={`「${row.title}」的更多操作`} />
             ) : null}
+            <PrimaryAction row={row} use={use} change={change} />
           </>
         }
       />

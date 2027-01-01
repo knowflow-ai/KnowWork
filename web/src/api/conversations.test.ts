@@ -28,6 +28,24 @@ describe('conversations api', () => {
     expect(validateTitle('周报')).toBeNull();
   });
 
+  it('不同操作生成独立请求号，同一次请求重试时可沿用原号', async () => {
+    const fetcher = vi
+      .fn<(url: string, init: RequestInit) => Promise<Response>>()
+      .mockImplementation(async () => jsonResponse({ messageId: 'm' }));
+    vi.stubGlobal('fetch', fetcher);
+    const turn = turnRequest('继续', 'followup');
+    await sendMessage('c', turn);
+    await sendMessage('c', turn);
+    await sendMessage('c', turn, 'retry-1');
+    await sendMessage('c', turn, 'retry-1');
+    await cancelRun('c');
+    await decideApproval('c', 'a', true);
+    const keys = fetcher.mock.calls.map(([, init]) => new Headers(init.headers).get('Idempotency-Key'));
+    expect(keys.every(Boolean)).toBe(true);
+    expect(keys.slice(2, 4)).toEqual(['retry-1', 'retry-1']);
+    expect(new Set(keys).size).toBe(5);
+  });
+
   it('按接口约定调用', async () => {
     const api = routeFetch({
       'POST /api/workspaces/default/conversations': jsonResponse({ id: 'c1', title: 't' }, 201),

@@ -46,6 +46,20 @@ async def http(env):
         yield client
 
 
+async def test_many_files_survive_install_and_update(http):
+    headers = as_user("carol")
+    paths = [f"assets/{i}.bin" for i in range(10_001)]
+    payload = files(**{"SKILL.md": skill_md(), **dict.fromkeys(paths, b"x")})
+    created = await http.post(f"{URL}/install", json=payload, headers=headers)
+    assert created.status_code == 201, created.text
+    update = files(**{"SKILL.md": skill_md(body="新版说明")})
+    updated = await http.post(f"{URL}/install", json={**update, "keep": paths}, headers=headers)
+    assert updated.status_code == 201, updated.text
+    assert updated.json()["kept"] == paths
+    saved = await http.get(f"{URL}/{created.json()['id']}/files", headers=headers)
+    assert len(saved.json()["files"]) == len(paths) + 1
+
+
 async def test_the_host_installs_a_personal_skill_and_installs_again_as_a_new_version(http):
     made = await http.post(f"{URL}/install", json=files(**{"SKILL.md": skill_md(), "references__template.md": "# 周报"}),
                            headers=as_user("carol"))

@@ -9,11 +9,12 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { FileBlank } from '@openai/apps-sdk-ui/components/Icon';
-import { useQuery } from '@tanstack/react-query';
-import { readableError } from '../../api/http';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { ApiError, readableError } from '../../api/http';
 import type { FileVersion } from '../../api/workspaceFiles';
 import { Empty } from '../../ui/Empty';
 import { Sheet } from '../../ui/Sheet';
+import { startPdf, type PreviewData } from './pdfRanges';
 import { Skeleton } from '../../ui/Skeleton';
 import { toast } from '../../ui/toastStore';
 import { FileLinks, Markdown } from '../chat/components/Markdown';
@@ -53,6 +54,8 @@ export interface PreviewFile {
   readonly read: Read;
   /** 给 PDF 阅读器的字节：Word、PPT 等转成的 PDF（PDF 原件直接读原件，不走它）；不给就只有 PDF 原件能用 PDF 阅读器 */
   readonly pdf?: Read;
+  /** 可按字节读取的 PDF 地址（含转出的 PDF），沿用业务服务的鉴权和错误提示。 */
+  readonly pdfRangeUrl?: string;
   /** 给了就按 Word 渲染这份 docx：知识库入库时把旧格式 Word（.doc）转成了 docx（浏览器读不了 .doc） */
   readonly docx?: Read;
   /** 原件可能随时被改（本机文件）：关掉抽屉就丢，下次打开重新读；不给就当原件不变，读一次缓存着 */
@@ -99,14 +102,30 @@ const WIDTH = 1000;
 
 function useBytes(file: PreviewFile, kind: PreviewKind) {
   const [which, load] = loaderOf(file, kind);
-  return useQuery({
-    queryKey: [...previewKeyOf(file.id), which],
-    queryFn: ({ signal }) => load(signal),
+  const url = kind === 'pdf' ? file.pdfRangeUrl : undefined;
+  const client = useQueryClient();
+  const queryKey = [...previewKeyOf(file.id), url ? 'pdf-range' : which];
+  const cached = () => client.getQueryData<PreviewData>(queryKey);
+  return useQuery<PreviewData>({
+    queryKey,
+    queryFn: ({ signal }) => (url ? startPdf(url, signal) : load(signal)),
+    refetchInterval: ({ state }) =>
+      state.status === 'success' && state.data && 'preparing' in state.data ? 500 : false,
     enabled: kind !== 'none',
     // 服务端的原件不会变，读一次缓存着；本机文件可能刚被改过，关掉抽屉就丢，下次打开重新读
     staleTime: file.mutable ? 0 : Infinity,
-    gcTime: file.mutable ? 0 : undefined,
-    retry: false,
+    gcTime: file.mutable || url ? 0 : undefined,
+    // 等待转换期间一次网络抖动不应让正在读的页消失，权限变化等错误立即终止。
+    retry: (count, error) => {
+      const prior = cached();
+      return (
+        !!prior &&
+        'preparing' in prior &&
+        count < 2 &&
+        error instanceof ApiError &&
+        (error.status === 0 || error.status >= 500)
+      );
+    },
   });
 }
 
@@ -133,8 +152,6 @@ function Body({
   if (showsCode(file, source, locate)) return <CodeView text={text()} name={file.name} wrap={wrap} />;
   if (source) return <TextView text={text()} wrap={wrap} />;
   switch (kind) {
-    case 'pdf':
-      return <PdfView data={data} focus={locate?.type === 'pdf' ? locate : undefined} />;
     case 'docx':
       return <DocxView data={data} focus={locate?.type === 'docx' ? locate : undefined} />;
     case 'sheet':
@@ -442,17 +459,34 @@ function ReadOnlyContent({
         {actions ? <div className="kw-preview-problem-actions">{actions}</div> : null}
       </>
     );
+  const data = bytes.data;
+  if ('preparing' in data && !data.pages)
+    return (
+      <div className="kw-pdf-state" role="status">
+        <p className="kw-pdf-status">正在准备预览，前几页生成后会自动显示</p>
+        <Skeleton rows={8} />
+      </div>
+    );
   const body = (
     <Suspense fallback={<Skeleton rows={8} className="kw-preview-state" />}>
-      <Body
-        file={file}
-        kind={kind}
-        data={bytes.data}
-        scripted={scripted}
-        locate={locate}
-        source={source}
-        wrap={wrap}
-      />
+      {kind === 'pdf' ? (
+        <PdfView
+          key={file.id}
+          data={data}
+          focus={locate?.type === 'pdf' ? locate : undefined}
+          reload={() => void bytes.refetch()}
+        />
+      ) : (
+        <Body
+          file={file}
+          kind={kind}
+          data={data as ArrayBuffer}
+          scripted={scripted}
+          locate={locate}
+          source={source}
+          wrap={wrap}
+        />
+      )}
     </Suspense>
   );
   if (!note) return body;

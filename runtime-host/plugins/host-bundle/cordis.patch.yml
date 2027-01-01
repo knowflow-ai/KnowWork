@@ -6,6 +6,12 @@
 # 做法是官方留的扩展点：把 ctx.subprocess 与 ctx.fs 换成落到会话容器的远程实现（经容器里的官方守护进程），
 # 官方的 bash、文件工具、present、后台任务与 Office 技能原样挂上去，不另写一套（同官方网页端组合，只是「本机」换成了会话容器）。
 
+# 仅服务端显式启用，桌面本机不读取这个开关。
+- id: knowwork-approval-broker
+  config:
+    autoReview: !!js process.env.KNOWWORK_HOST_AUTO_REVIEW_ENABLED === 'true'
+    timeoutMs: !!js Number(process.env.KNOWWORK_APPROVAL_TIMEOUT_MS ?? 1800000)
+
 # 官方 SDK 启动与 stdio JSON-RPC 协议驱动 → 换成 KnowWork HTTP 驱动。
 # sdk-app 收到 stdin EOF 就退出进程，服务端部署（systemd、docker 不带 -i）会立刻退出，所以一并停用。
 - id: sdk-app-startup
@@ -157,11 +163,32 @@
     # 超时、取消、输出截断、后台任务都是官方机制
     - id: shell-env
       name: '@deepseek-ai/dsh-shell-env'
+    # Auto 必须使用官方权限档与支持策略的执行器。两种执行器都只使用 remote-subprocess。
     - id: bash
       name: '@deepseek-ai/dsh-bash-local'
+      disabled: !!js process.env.KNOWWORK_HOST_AUTO_REVIEW_ENABLED === 'true'
       config:
         timeoutMs: 120000
         maxTimeoutMs: 600000
+    - id: bash-sandbox
+      name: '@deepseek-ai/dsh-bash-sandbox'
+      disabled: !!js process.env.KNOWWORK_HOST_AUTO_REVIEW_ENABLED !== 'true'
+      config:
+        timeoutMs: 120000
+        maxTimeoutMs: 600000
+    - id: permission
+      name: '@deepseek-ai/dsh-permission-presets'
+      disabled: !!js process.env.KNOWWORK_HOST_AUTO_REVIEW_ENABLED !== 'true'
+      config:
+        defaultPreset: danger-full-access
+        presets:
+          danger-full-access: {sandbox: danger-full-access, approval: ask}
+    - id: auxiliary-model-auto-review
+      name: '@deepseek-ai/dsh-auxiliary-model/slot'
+      disabled: !!js process.env.KNOWWORK_HOST_AUTO_REVIEW_ENABLED !== 'true'
+    - id: auto-review
+      name: '@deepseek-ai/dsh-experimental-auto-review'
+      disabled: !!js process.env.KNOWWORK_HOST_AUTO_REVIEW_ENABLED !== 'true'
     - id: tool-bash
       name: '@deepseek-ai/dsh-tool-bash'
     - id: tool-jobs

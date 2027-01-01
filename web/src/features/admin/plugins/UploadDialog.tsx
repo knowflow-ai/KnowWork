@@ -14,8 +14,8 @@ import { Dialog, DialogActions } from '../../../ui/Dialog';
 import { Field } from '../../../ui/Field';
 
 const TARGET_HELP: Readonly<Record<PluginTarget, string>> = {
-  cloud: '装进服务器上所有人共用的宿主；会写文件、起进程的插件不能放',
-  device: '装到桌面端，在员工自己的电脑上运行',
+  cloud: '供网页端和桌面端使用，需要通过服务端检查',
+  device: '供桌面端在员工电脑上运行，可能访问本机文件和程序',
 };
 
 export function UploadDialog({
@@ -86,7 +86,7 @@ export function UploadDialog({
           </div>
         </Field>
         {personal ? null : (
-          <Field label="适用于">
+          <Field label="运行位置">
             <div className="kw-plugin-upload-targets">
               {PLUGIN_TARGETS.filter((target) => offered.includes(target.value)).map((target) => (
                 <Checkbox
@@ -95,7 +95,7 @@ export function UploadDialog({
                   onCheckedChange={(on) => toggle(target.value, on)}
                   label={
                     <span className="kw-plugin-upload-target">
-                      <span>{target.label}</span>
+                      <span>{target.value === 'cloud' ? '服务器' : '员工电脑'}</span>
                       <span className="kw-secondary">{TARGET_HELP[target.value]}</span>
                     </span>
                   }
@@ -106,12 +106,12 @@ export function UploadDialog({
         )}
         {targets.includes('cloud') ? (
           <p className="kw-plugin-upload-warning">
-            适用于云端对话的插件装进所有人共用的宿主，和宿主同样的权限，能影响空间里每个人的对话。只上传审核过、来源可信的插件。
+            服务器上的插件与共享宿主拥有相同权限，可能影响空间里每个人的对话。只上传审核过、来源可信的插件。
           </p>
         ) : null}
         {targets.includes('device') ? (
           <p className="kw-plugin-upload-warning">
-            适用于本机对话的插件在员工自己的电脑上运行，能读写本机文件、执行命令、联网，没有容器隔离。只上传来源可信的插件。
+            在员工电脑上运行的插件能读写本机文件、执行命令、联网，没有容器隔离。只上传来源可信的插件。
           </p>
         ) : null}
         {problem ? (

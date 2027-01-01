@@ -4,7 +4,7 @@
  *
  * - 比较时只看字母和数字（loose），空白、标点、大小写都不算；
  * - 原文最多 300 字，取前 60 字找起点，整段对得上就高亮整段，否则只高亮前 60 字；
- * - 先找给定的页（幻灯片序号、PDF 页码），找不到再按页序找；同一句出现多次时取先出现的；
+ * - 幻灯片只在指定页找，普通 PDF 先找给定页，找不到再按页序找；同一句出现多次时取先出现的；
  * - 命中的文字片段整段画框（片段内部不再细分），够看出是哪一句；
  * - 一块由几个版面块组成时（findQuotes），每处的原文依次找，从上一处所在的页往后找，框合在一起。
  */
@@ -74,29 +74,43 @@ function pieceBox(piece: TextItem, viewport: Viewport, page: number): Box {
   };
 }
 
+/** 同一张幻灯片上的多处引文只读一次文字层。分批 PDF 的本地页号从 1 重新开始。 */
+export async function findOnPage(
+  pdf: PDFDocumentProxy,
+  quotes: readonly string[],
+  number: number,
+  signal?: AbortSignal,
+  offset = 0,
+): Promise<QuoteHit | undefined> {
+  const local = number - offset;
+  if (local < 1 || local > pdf.numPages) return undefined;
+  signal?.throwIfAborted();
+  const page = await pdf.getPage(local);
+  try {
+    const content = await page.getTextContent();
+    signal?.throwIfAborted();
+    const pieces = content.items.filter(isPiece);
+    const strings = pieces.map((piece) => piece.str);
+    const hits = new Set(quotes.flatMap((quote) => matchPieces(strings, quote) ?? []));
+    if (!hits.size) return undefined;
+    const viewport = page.getViewport({ scale: 1 });
+    return { page: number, boxes: [...hits].map((index) => pieceBox(pieces[index]!, viewport, number)) };
+  } finally {
+    page.cleanup();
+  }
+}
+
 export async function findQuote(
   pdf: PDFDocumentProxy,
   quote: string,
   hint?: number,
+  signal?: AbortSignal,
 ): Promise<QuoteHit | undefined> {
   const order = Array.from({ length: pdf.numPages }, (_, i) => i + 1);
   const pages = hint && hint <= pdf.numPages ? [hint, ...order.filter((n) => n !== hint)] : order;
   for (const number of pages) {
-    const page = await pdf.getPage(number);
-    try {
-      const content = await page.getTextContent();
-      const pieces = content.items.filter(isPiece);
-      const hits = matchPieces(
-        pieces.map((p) => p.str),
-        quote,
-      );
-      if (!hits) continue;
-      const viewport = page.getViewport({ scale: 1 });
-      const boxes = hits.map((index) => pieceBox(pieces[index]!, viewport, number));
-      return { page: number, boxes };
-    } finally {
-      page.cleanup();
-    }
+    const hit = await findOnPage(pdf, [quote], number, signal);
+    if (hit) return hit;
   }
   return undefined;
 }
@@ -109,12 +123,13 @@ export async function findQuotes(
   pdf: PDFDocumentProxy,
   quotes: readonly string[],
   hint?: number,
+  signal?: AbortSignal,
 ): Promise<QuoteHit | undefined> {
   const boxes: Box[] = [];
   let first: number | undefined;
   let near = hint;
   for (const quote of quotes) {
-    const hit = await findQuote(pdf, quote, near);
+    const hit = await findQuote(pdf, quote, near, signal);
     if (!hit) continue;
     first ??= hit.page;
     near = hit.page;

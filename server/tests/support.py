@@ -50,12 +50,14 @@ TITLE_PROMPT = "Generate the session title from this JSON array of human message
 class UpstreamStub:
     """扮演真实模型厂商：按脚本流式返回，记录收到的请求。脚本每一步是一段文字，
     或 {"tool": 工具名, "args": {...}}——这一步改为发起一次工具调用。
+    {"delay": 秒数, "text": 文字} 在开流后延迟，供网关超时测试。
     官方起会话标题的请求单独记在 title_requests、回一个固定标题，不占脚本、不算进 requests。"""
 
     TITLE = "测试标题"
 
     def __init__(self, texts: list, api_key: str) -> None:
         self.texts = texts
+        self.after_first_piece: asyncio.Event | None = None
         self.api_key = api_key
         self.requests: list[dict] = []
         self.title_requests: list[dict] = []
@@ -72,14 +74,21 @@ class UpstreamStub:
             async def stream():
                 base = {"id": "x", "object": "chat.completion.chunk", "created": 0, "model": body["model"]}
                 yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {'role': 'assistant', 'content': ''}}]})}\n\n"
-                if isinstance(step, dict):
+                if isinstance(step, dict) and "delay" in step:
+                    await asyncio.sleep(step["delay"])
+                    step_text = step["text"]
+                else:
+                    step_text = step
+                if isinstance(step_text, dict):
                     call = {"index": 0, "id": f"call_{len(self.requests)}", "type": "function",
                             "function": {"name": step["tool"], "arguments": json.dumps(step.get("args", {}))}}
                     yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {'tool_calls': [call]}}]})}\n\n"
                     finish = "tool_calls"
                 else:
-                    for piece in re.findall(r".{1,6}", step):
+                    for index, piece in enumerate(re.findall(r".{1,6}", step_text)):
                         yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {'content': piece}}]})}\n\n"
+                        if index == 0 and not titling and self.after_first_piece is not None:
+                            await self.after_first_piece.wait()
                     finish = "stop"
                 yield f"data: {json.dumps({**base, 'choices': [{'index': 0, 'delta': {}, 'finish_reason': finish}]})}\n\n"
                 yield f"data: {json.dumps({**base, 'choices': [], 'usage': {'prompt_tokens': 7, 'completion_tokens': 3, 'total_tokens': 10}})}\n\n"

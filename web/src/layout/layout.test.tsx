@@ -73,6 +73,26 @@ function api(admin: boolean, extra = {}) {
 }
 
 describe('AppLayout 与侧栏', () => {
+  it('空间改名后展开与收起使用同一显示名，入口地址不变', async () => {
+    api(false, {
+      'GET /api/workspaces/default/menu': jsonResponse({
+        items: [
+          { key: '@new-chat', place: 'main', label: '开始会话' },
+          { key: '@more', place: 'main', label: '应用' },
+          { key: '/plugins', place: 'more', label: '扩展管理' },
+          { key: '/skills', place: 'main', label: '工具箱' },
+        ],
+      }),
+    });
+    renderWithApp(<AppLayout />);
+    expect(await screen.findByRole('link', { name: '开始会话' })).toHaveAttribute('href', '/chat');
+    expect(screen.getByRole('link', { name: '工具箱' })).toHaveAttribute('href', '/skills');
+    act(() => useSidebar.setState({ collapsed: true }));
+    expect(screen.getByRole('link', { name: '开始会话' })).toHaveAttribute('aria-label', '开始会话');
+    await userEvent.click(screen.getByRole('button', { name: '应用' }));
+    expect(await screen.findByRole('link', { name: '扩展管理' })).toHaveAttribute('href', '/plugins');
+  });
+
   it('站内通知：账号按钮旁一个铃铛，有没读的带小圆点；点一条跳过去并标已读，可以全部标为已读', async () => {
     let items = [
       {
@@ -283,7 +303,16 @@ describe('AppLayout 与侧栏', () => {
       expect(screen.getByText(name)).toBeInTheDocument();
     }
     expect(screen.getByRole('link', { name: '总览' })).toHaveAttribute('href', '/admin/overview');
-    for (const name of ['成员', '部门与用户组', '资源授权', '知识源', '技能', '工具与 MCP', '用量', '审计']) {
+    for (const name of [
+      '成员',
+      '部门与用户组',
+      '资源授权',
+      '知识源',
+      '技能管理',
+      '工具与 MCP',
+      '用量',
+      '审计',
+    ]) {
       expect(screen.getByRole('link', { name })).toBeInTheDocument();
     }
     expect(screen.getByRole('link', { name: /返回工作台/ })).toHaveAttribute('href', '/chat');

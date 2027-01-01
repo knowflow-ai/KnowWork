@@ -48,6 +48,8 @@ class LiveText:
 class LiveEvent:
     conversation_id: str
     payload: dict
+    # 前置持久帧的位置，只供接入 API 排序，不作为浏览器的 SSE id。
+    after: int = 0
 
 
 def advance(current: LiveText | None, data: object) -> tuple[LiveText | None, dict | None]:

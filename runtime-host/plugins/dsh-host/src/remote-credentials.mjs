@@ -14,6 +14,7 @@
  * - 业务服务连不上时照官方约定把错误抛给调用方（接入服务记成机器人起不来，下次再试）。
  */
 
+import { hostAccess } from './host-access.mjs'
 import LocalCredentialProvider from '@deepseek-ai/dsh-credentials-local'
 import { parseCredentialKey } from '@deepseek-ai/dsh-credentials'
 import z from '@deepseek-ai/schemastery'
@@ -47,7 +48,8 @@ export default class KnowworkCredentialProvider extends LocalCredentialProvider 
     if (token.length === 0) throw new Error('凭据记录存业务服务要宿主令牌 KNOWWORK_HOST_TOKEN')
     const response = await fetch(`${this.recordsUrl}${path}`, {
       method,
-      headers: { authorization: `Bearer ${token}`, ...body === undefined ? {} : { 'content-type': 'application/json' } },
+      redirect: 'error',
+      headers: { ...await hostAccess.headers(), authorization: `Bearer ${token}`, ...body === undefined ? {} : { 'content-type': 'application/json' } },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     })

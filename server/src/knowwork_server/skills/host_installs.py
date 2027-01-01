@@ -31,7 +31,6 @@ PUBLIC_PREFIX = "/api/extensions/skill-installs"
 SkillId = Annotated[str, Path(pattern=r"^[0-9a-f]{32}$")]
 # 交过来的文件合计（解码后）：同创造模式打插件包的上限；放不下的大模板请用户在技能页上传
 MAX_TOTAL_BYTES = 20 * 1024 * 1024
-MAX_FILES = 10_000  # 同 package.py 的 PackageLimits.max_files
 MAX_BODY_BYTES = MAX_TOTAL_BYTES * 4 // 3 + 1024 * 1024  # base64 放大 4/3，再留点 JSON 的余量
 
 
@@ -45,10 +44,10 @@ class _File(BaseModel):
 class _Install(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    files: list[_File] = Field(min_length=1, max_length=MAX_FILES)
+    files: list[_File] = Field(min_length=1)
     # 从他现在那一版原样带上的文件（改已有技能时，工作区里放不下的二进制文件：模板、图片。官方文件服务只写文字，取回时
     # 这些不进工作区，装的时候在这里带上）；files 里有同名的以 files 为准
-    keep: list[str] = Field(default_factory=list, max_length=MAX_FILES)
+    keep: list[str] = Field(default_factory=list)
 
 
 def _message(error: SkillError) -> str:

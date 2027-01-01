@@ -10,6 +10,7 @@ import tarfile
 import pytest
 
 from knowwork_server.hosts import HostPlugin
+from knowwork_server.hosts.assembly import trial_enabled
 from knowwork_server.hosts.launcher import LaunchFailed, extra_layers, install_profile, unpack_plugin
 from knowwork_server.kernel.host_client import HostKernel
 
@@ -177,3 +178,11 @@ async def test_a_trial_container_starts_with_the_plugin(tmp_path):
     finally:
         await engine.aclose()
         client.networks.get(network).remove()
+
+
+def test_docker_trial_needs_an_enabled_sandbox():
+    assert not trial_enabled("docker", sandbox_enabled=False)
+    assert trial_enabled("docker", sandbox_enabled=True)
+    assert not trial_enabled("off", sandbox_enabled=True)
+    assert trial_enabled("process", sandbox_enabled=False)
+    assert trial_enabled("kubernetes", sandbox_enabled=True)

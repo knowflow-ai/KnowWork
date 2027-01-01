@@ -1,6 +1,6 @@
 /**
  * 「市场」里的一张卡片：右下角始终有一个按钮，没装的是「安装」，装了就地变成「使用」；装了但在这里用不起来的是一个点不了的，写明为什么
- * （只能在桌面端用，或没有能直接打开的）。怎么卸在「已安装」页签。点名字看详情。
+ * （只能仅桌面端可用，或没有能直接打开的）。怎么卸在「已安装」页签。点名字看详情。
  */
 import { useState } from 'react';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -25,7 +25,7 @@ export function MarketCard({
         title={row.title}
         meta={row.meta}
         description={row.description}
-        status={!row.installed && row.desktopOnly ? '在桌面端用' : ''}
+        status={!row.installed && row.desktopOnly ? '仅桌面端可用' : ''}
         onOpen={() => setViewing(true)}
         actions={
           row.installed ? (
@@ -38,7 +38,7 @@ export function MarketCard({
               loading={use?.pending ?? false}
               onClick={use?.run}
             >
-              {use ? '使用' : row.desktopOnly ? '在桌面端用' : '已安装'}
+              {use ? '使用' : row.desktopOnly ? '仅桌面端可用' : '已安装'}
             </Button>
           ) : (
             <Button

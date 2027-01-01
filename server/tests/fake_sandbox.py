@@ -1,5 +1,6 @@
 """沙箱合同的内存假实现：附件与产物的测试用，不起容器。"""
 
+import hashlib
 from dataclasses import dataclass, field
 
 from knowwork_server.sandbox.contract import (
@@ -54,6 +55,13 @@ class FakeSandbox:
             raise SandboxTooLarge("文件超过上限")
         return data
 
+    async def read_pdf_range(self, workspace_id, session_id, path, span, *, max_bytes, max_pdf_bytes, timeout_seconds):
+        data = await self.read_delivered(workspace_id, session_id, path, max_bytes=max_bytes)
+        if not path.name.endswith(".pdf"):
+            data = await self.convert_to_pdf(workspace_id, session_id, path.name.split(".")[-1], data,
+                                             max_bytes=max_pdf_bytes, timeout_seconds=timeout_seconds)
+        return span.slice(data, hashlib.sha256(data).hexdigest())
+
     async def write_file(self, workspace_id, session_id, path, data):
         """同 write_back，但沙箱回收了也写（照真的：没起就起一个）。"""
         self.recycled.discard((workspace_id, session_id))
@@ -70,11 +78,18 @@ class FakeSandbox:
     async def exec(self, workspace_id, session_id, command, *, timeout_seconds, max_output_bytes):
         return ExecResult(exit_code=0, stdout="", stderr="")
 
-    async def convert_to_pdf(self, workspace_id, session_id, extension, data, *, max_bytes, timeout_seconds):
+    async def convert_to_pdf(self, workspace_id, session_id, extension, data, *, max_bytes, timeout_seconds,
+                             batches=None, include_hidden_slides=False):
         self.conversions.append((session_id, extension))
         if self.fail_convert is not None:
             raise self.fail_convert
         return b"%PDF-1.7 converted from " + data[:16]
+
+    async def convert_legacy_office(self, workspace_id, session_id, extension, data, *, max_bytes, timeout_seconds):
+        self.conversions.append((session_id, extension))
+        if self.fail_convert is not None:
+            raise self.fail_convert
+        return b"PK converted from " + data[:16]
 
     async def convert_doc_to_docx(self, workspace_id, session_id, data, *, max_bytes, timeout_seconds):
         self.conversions.append((session_id, "doc"))

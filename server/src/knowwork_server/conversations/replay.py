@@ -77,7 +77,7 @@ class EventFeed:
         self._live_snapshot = live_snapshot
         self._page_size = page_size
 
-    async def iterate(self, conversation_id: str, cursor: Cursor) -> AsyncIterator[Outgoing]:
+    async def iterate(self, conversation_id: str, cursor: Cursor, *, cloud_workspace: str | None = None) -> AsyncIterator[Outgoing]:
         async with self._broadcaster.listen(conversation_id) as listener:
             from_seq = cursor.seq - 1 if cursor.index != math.inf else cursor.seq
             pending = self._writer.pending(conversation_id, from_seq)

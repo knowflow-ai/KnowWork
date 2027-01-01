@@ -3,7 +3,7 @@
  * 都经执行环境（session-environment.mjs）连进守护进程；第一次文件操作或命令时才连管道。
  *
  * - 业务服务的守护进程管道由 sandbox-stub 扮演：照业务服务的做法 `docker exec -i -w /workspace <容器> … daemon serve --stdio`，
- *   会话工作目录挂成容器的 /workspace；
+ *   直接在容器的 /workspace 里核对结果，Docker 引擎在虚拟机里时也不用共享测试机的临时目录；
  * - 要 Docker 与沙箱镜像（带 Node 24 与 /opt/dsh-environment/daemon.js，KNOWWORK_TEST_SANDBOX_IMAGE 可换）。CI 不跑；
  *   不要 Docker 的同类用例在 remote-exec.test.mjs（守护进程在本机临时目录起）。
  *
@@ -45,11 +45,11 @@ function missing() {
   }
 }
 
-function startContainer(workspace) {
+function startContainer() {
   const name = `kw-env-test-${process.pid}-${Date.now() % 100000}`
   docker(['run', '-d', '--name', name, '--label', 'knowwork.test=session-environment', '--init', '--cap-drop', 'ALL',
     ...CAPABILITIES.flatMap(cap => ['--cap-add', cap]), '--security-opt', 'no-new-privileges', '--network', 'none',
-    '--pids-limit', '512', '-m', '1g', '-e', `KW_SESSION_ROOT=/sessions/${SESSION}`, '-v', `${workspace}:/workspace`,
+    '--pids-limit', '512', '-m', '1g', '-e', `KW_SESSION_ROOT=/sessions/${SESSION}`,
     '--entrypoint', '/bin/sh', IMAGE, '-c', ENTRY])
   return { name, remove: () => { try { docker(['rm', '-f', name]) } catch { /* 已删 */ } } }
 }
@@ -65,7 +65,7 @@ async function setup(script, { unavailable = false } = {}) {
     unavailable,
   }
   const sandbox = await startSandboxStub({ sessionsByToken: { [TOKEN]: SESSION }, environment })
-  container = startContainer(sandbox.workspaceOf(SESSION))
+  container = startContainer()
   const gateway = await startOpenAiStub(typeof script === 'function' ? { pick: script } : { script })
   const tools = await startToolsStub({ toolsByToken: { [TOKEN]: [] } })
   const host = await startHost({ sequence: ['success'] }, {
@@ -91,7 +91,7 @@ async function setup(script, { unavailable = false } = {}) {
     container.remove()
     await sandbox.close()
   }
-  return { sandbox, environment, workspace: sandbox.workspaceOf(SESSION), gateway, host, ask, pipes, close }
+  return { sandbox, environment, container, gateway, host, ask, pipes, close }
 }
 
 const report = env => `工具结果：\n${toolResults(env.gateway).map(text => text.slice(0, 400)).join('\n---\n')}\n`
@@ -124,7 +124,7 @@ test('容器里：只问答不连管道；写读改、bash、present 都经守�
     assert.equal(env.pipes().length, 0, '只问答连了管道（会起容器）')
     await env.ask('干活')
     const results = toolResults(env.gateway)
-    assert.equal(readFileSync(join(env.workspace, 'notes.txt'), 'utf8'), '第二行\n')
+    assert.equal(execFileSync('docker', ['exec', env.container.name, 'cat', '/workspace/notes.txt'], { encoding: 'utf8' }), '第二行\n')
     assert.ok(!results.some(text => /has not been read|FS_NOT_OBSERVED/.test(text)), results.join(' | '))
     assert.ok(results[1].includes('/sessions/env-1/notes.txt'), `read 给模型的路径照宿主写法：${results[1]}`)
     assert.ok(results[3].includes('第二行') && results[3].includes('/workspace') && results[3].includes(SESSION), `bash：${results[3]}`)
@@ -136,6 +136,9 @@ test('容器里：只问答不连管道；写读改、bash、present 都经守�
     const lib = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-exec-host')))
     const digest = createHash('sha256').update(readFileSync(join(lib, 'daemon.js'))).digest('hex')
     assert.equal(env.pipes()[0].body.digest, digest, '连管道带上宿主这份守护进程的摘要')
+    // 桩只转发字节。即使两版协议相同，真实业务服务也会拒绝守护进程摘要不同的旧容器。
+    const [installed] = docker(['exec', env.container.name, 'sha256sum', '/opt/dsh-environment/daemon.js']).split(' ')
+    assert.equal(installed, digest, '沙箱镜像里的守护进程应和宿主安装的文件一致')
   } catch (error) {
     console.log(report(env))
     throw error

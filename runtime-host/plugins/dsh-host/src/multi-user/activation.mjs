@@ -13,6 +13,7 @@
  * 要激活哪段对话由宿主说，能不能激活由业务服务按它自己的数据判。
  */
 
+import { hostAccess } from '../host-access.mjs'
 import { getSession } from '../state.mjs'
 
 /** 业务服务不同意激活：status 是它的回应码（403 人不在空间、404 对话不在或不归他、429 额度用完、503 宿主打不开），
@@ -40,7 +41,8 @@ export function createActivationClient(options = {}) {
       if (!token) throw new Error('宿主令牌没有配置，不能请业务服务激活会话')
       const response = await fetch(url, {
         method: 'POST',
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        redirect: 'error',
+        headers: { ...await hostAccess.headers(), authorization: `Bearer ${token}`, 'content-type': 'application/json' },
         body: JSON.stringify(request),
         signal: AbortSignal.timeout(TIMEOUT_MS),
       })

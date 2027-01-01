@@ -64,7 +64,12 @@ describe('前端插槽', () => {
     register('admin.nav', { group: '扩展', item: { to: '/admin/x', label: '扩展页', icon: <BookOpen /> } });
     const groups = adminNav();
     const access = groups.find((group) => group.label === '智能体与能力')!;
-    expect(access.items.map((item) => item.label)).toEqual(['技能', '扩展能力', '工具与 MCP', '插件']);
+    expect(access.items.map((item) => item.label)).toEqual([
+      '技能管理',
+      '扩展能力',
+      '工具与 MCP',
+      '插件管理',
+    ]);
     expect(groups.at(-1)?.label).toBe('扩展');
     // 内置导航不被改动
     expect(ADMIN_NAV.find((group) => group.label === '智能体与能力')!.items).toHaveLength(3);

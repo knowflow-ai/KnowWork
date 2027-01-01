@@ -11,6 +11,7 @@ import { jsonResponse, renderWithApp, routeFetch } from '../../test/render';
 import { register, setEnabledExtensions } from '../../slots/registry';
 import type { ConversationSource } from '../chat/sources';
 import SettingsPage from '../settings/SettingsPage';
+import { SidebarMenu } from '../../layout/SidebarMenu';
 import { EMPTY, usePluginPages } from '../plugin-pages/store';
 import { PinnedPlugins } from './PinnedPlugins';
 import PluginsPage from './PluginsPage';
@@ -139,15 +140,15 @@ describe('插件页「市场」', () => {
       ],
       { [`PUT ${B}/me/plugins/uploads/*`]: jsonResponse(DESK) },
     );
-    renderWithApp(<PluginsPage />, { route: '/plugins' });
+    renderWithApp(<PluginsPage />, { route: '/plugins?tab=market' });
     const plan = await card('规划模式');
-    expect(names()).toEqual(['长任务目标', '规划模式', '报销预审', '审批台']);
+    expect(names()).toEqual(['审批台', '长任务目标', '规划模式', '报销预审']);
     // 没有命令、也 @ 不了的没有能打开的：按钮位置照样有，只是点不了
     expect(within(plan).getByRole('button', { name: '已安装' })).toBeDisabled();
     expect(within(await card('报销预审')).getByRole('button', { name: '使用「报销预审」' })).toBeEnabled();
     expect(within(plan).queryByRole('button', { name: /^安装/ })).not.toBeInTheDocument();
     const desk = await card('审批台');
-    expect(desk).toHaveTextContent('空间提供 · 1.2.0');
+    expect(desk).toHaveTextContent('对话工具');
     // 和技能页一样：首字方块按名字取识别色
     const mark = desk.querySelector('.kw-cap-card-mark');
     expect(mark).toHaveClass('kw-id-mark', `is-${hueOf('审批台')}`);
@@ -161,7 +162,7 @@ describe('插件页「市场」', () => {
   it('两个以上分类才有分类按钮，和搜索一起筛；没分类的只在「全部」里', async () => {
     const extra = { ...PLAN, key: 'x', name: '合同比对', category: '办公' };
     api({}, [{ ...PLAN, category: '效率' }, extra, { ...PLAN, key: 'y', name: '没分类' }]);
-    const both = renderWithApp(<PluginsPage />, { route: '/plugins' });
+    const both = renderWithApp(<PluginsPage />, { route: '/plugins?tab=market' });
     await card('规划模式');
     const filters = screen.getByRole('group', { name: '分类' });
     await userEvent.click(within(filters).getByRole('button', { name: '办公' }));
@@ -173,25 +174,25 @@ describe('插件页「市场」', () => {
     expect(screen.getByText('没有找到匹配的')).toBeInTheDocument();
     both.unmount();
     api({}, [extra]);
-    renderWithApp(<PluginsPage />, { route: '/plugins' });
+    renderWithApp(<PluginsPage />, { route: '/plugins?tab=market' });
     await card('合同比对');
     expect(screen.queryByRole('group', { name: '分类' })).not.toBeInTheDocument();
   });
 
-  it('网页端：只能在桌面端用的照样能装，写明去哪用；什么都没上架时说清楚', async () => {
+  it('网页端：只能仅桌面端可用的照样能装，写明去哪用；什么都没上架时说清楚', async () => {
     onWeb();
     api({ plugins: [{ ...DESK, targets: ['device'], enabled: false }] });
-    const first = renderWithApp(<PluginsPage />, { route: '/plugins' });
+    const first = renderWithApp(<PluginsPage />, { route: '/plugins?tab=market' });
     const desk = await card('审批台');
-    expect(desk).toHaveTextContent('在桌面端用');
+    expect(desk).toHaveTextContent('仅桌面端可用');
     expect(within(desk).getByRole('button', { name: /^安装/ })).toBeInTheDocument();
     first.unmount();
     api({ plugins: [{ ...DESK, targets: ['device'], enabled: true }] });
-    const second = renderWithApp(<PluginsPage />, { route: '/plugins' });
-    expect(within(await card('审批台')).getByRole('button', { name: '在桌面端用' })).toBeDisabled();
+    const second = renderWithApp(<PluginsPage />, { route: '/plugins?tab=market' });
+    expect(within(await card('审批台')).getByRole('button', { name: '仅桌面端可用' })).toBeDisabled();
     second.unmount();
     api({ plugins: [] });
-    renderWithApp(<PluginsPage />, { route: '/plugins' });
+    renderWithApp(<PluginsPage />, { route: '/plugins?tab=market' });
     expect(await screen.findByText('市场里还没有插件')).toBeInTheDocument();
   });
 });
@@ -208,11 +209,11 @@ describe('插件页「已安装」', () => {
       { [`PUT ${B}/me/plugins/plan`]: jsonResponse({ key: 'plan', enabled: false }) },
     );
     renderWithApp(<PluginsPage />, { route: '/plugins' });
-    await userEvent.click(await screen.findByRole('tab', { name: '已安装' }));
+    expect(await screen.findByRole('tab', { name: '我的插件' })).toHaveAttribute('aria-selected', 'true');
     const goal = await card('长任务目标');
     expect(names()).toEqual(['长任务目标', '规划模式', '报销登记', '报销预审']);
-    expect(await card('报销登记')).toHaveTextContent('自己装的 · 1.2.0');
-    expect(goal).toHaveTextContent('空间提供');
+    expect(await card('报销登记')).toHaveTextContent('仅自己可用');
+    expect(goal).toHaveTextContent('对话工具');
     expect(goal.querySelector('.kw-cap-card-lock')).not.toBeInTheDocument();
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
     // 点名字打开详情，不另放「查看」
@@ -230,6 +231,34 @@ describe('插件页「已安装」', () => {
     renderWithApp(<PluginsPage />, { route: INSTALLED });
     await userEvent.click(await screen.findByRole('button', { name: '去市场看看' }));
     expect(await card('规划模式')).toBeInTheDocument();
+  });
+
+  it('同时有页面和工具时，主按钮打开页面，更多操作允许单独进入对话', async () => {
+    api({ plugins: [{ ...DESK, has_chat_tools: true }] });
+    shows({ [DESK.id]: { page: 'desk' } });
+    renderWithApp(<PluginsPage />, {
+      route: '/plugins',
+      path: '/plugins',
+      extraRoutes: { '/chat': <NewChatProbe /> },
+    });
+    const desk = await card('审批台');
+    expect(within(desk).getByRole('button', { name: '使用「审批台」' })).toBeEnabled();
+    await userEvent.click(within(desk).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '在对话中使用' }));
+    expect(await screen.findByText(/新对话：.*mentions/)).toHaveTextContent(DESK.id);
+  });
+
+  it('页面加载失败时提示重试，不跳到空对话', async () => {
+    api({ plugins: [{ ...DESK, page: { client: { places: ['page'] } } }] });
+    shows({ [DESK.id]: {} });
+    renderWithApp(<PluginsPage />, {
+      route: '/plugins',
+      path: '/plugins',
+      extraRoutes: { '/chat': <NewChatProbe /> },
+    });
+    await userEvent.click(within(await card('审批台')).getByRole('button', { name: '使用「审批台」' }));
+    expect(await screen.findByText('插件页面未能加载，请刷新后重试')).toBeInTheDocument();
+    expect(screen.queryByText(/新对话：/)).toBeNull();
   });
 
   it('有整页的「使用」去那一页；只有右侧标签的进新对话、带上要打开的插件', async () => {
@@ -287,7 +316,7 @@ describe('插件页「已安装」', () => {
     window.localStorage.clear();
   });
 
-  it('只适用于本机对话的预置插件：网页端写「在桌面端用」，不给「使用」', async () => {
+  it('只适用于本机对话的预置插件：网页端写「仅桌面端可用」，不给「使用」', async () => {
     onWeb();
     api(
       { plugins: [] },
@@ -308,7 +337,7 @@ describe('插件页「已安装」', () => {
       },
     );
     renderWithApp(<PluginsPage />, { route: INSTALLED });
-    expect(await card('电脑操作')).toHaveTextContent('在桌面端用');
+    expect(await card('电脑操作')).toHaveTextContent('仅桌面端可用');
     expect(screen.queryByRole('button', { name: /^使用/ })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: /更多操作/ }));
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['卸载']);
@@ -348,7 +377,7 @@ describe('插件页「已安装」', () => {
     }
   });
 
-  it('只给本机的：桌面端进本机新对话（有界面的打开界面，没有的 @）；网页端不放按钮，写「在桌面端用」', async () => {
+  it('只给本机的：桌面端进本机新对话（有界面的打开界面，没有的 @）；网页端不放按钮，写「仅桌面端可用」', async () => {
     const tool = { ...MINE, id: 'pi_' + 'd'.repeat(32), title: '字数统计' };
     shows({ [MINE.id]: { pane: 'mine-tab' } });
     api({ plugins: [MINE, tool] }, [], {
@@ -381,7 +410,7 @@ describe('插件页「已安装」', () => {
     renderWithApp(<PluginsPage />, page);
     for (const name of ['报销登记', '字数统计']) {
       const shown = await card(name);
-      expect(shown).toHaveTextContent('在桌面端用');
+      expect(shown).toHaveTextContent('仅桌面端可用');
       expect(within(shown).queryByRole('button', { name: /^使用/ })).not.toBeInTheDocument();
     }
   });
@@ -398,17 +427,65 @@ describe('插件页「已安装」', () => {
 describe('固定到侧栏', () => {
   const pinned = (over: object) => ({ ...SHARED, pinned: true, pinned_for_all: false, ...over });
 
-  it('卡片「…」里固定、取消固定；这里用不了的不能固定', async () => {
+  it('父菜单隐藏后不再提示可以固定，已固定的仍能取消', async () => {
+    api({ plugins: [pinned({}), DESK] }, [], {
+      [`GET ${B}/menu`]: jsonResponse({ items: [{ key: '/plugins', place: 'hidden' }] }),
+    });
+    renderWithApp(<PluginsPage />);
+    const first = await card('报销预审');
+    expect(first).not.toHaveTextContent('已固定在');
+    expect(within(await card('审批台')).queryByRole('button', { name: /固定到/ })).toBeNull();
+    await userEvent.click(within(first).getByRole('button', { name: /更多操作/ }));
+    expect(await screen.findByRole('menuitem', { name: '取消固定' })).toBeInTheDocument();
+  });
+
+  it.each(['main', 'more', 'hidden'])(
+    '已有独立菜单时去重，隐藏菜单后仍然保留个人固定记录（%s）',
+    async (place) => {
+      const calls = api({ plugins: [{ ...DESK, pinned: true }] }, [], {
+        [`GET ${B}/menu`]: jsonResponse({
+          items: [
+            { key: '/p/desk', place, label: '审批入口' },
+            { key: '/plugins', place: 'main', label: '应用' },
+          ],
+        }),
+      });
+      usePluginPages.setState({
+        views: { [DESK.id]: { page: 'desk' } },
+        menus: [{ id: 'desk', label: '审批台', defaultHidden: true }],
+      });
+      renderWithApp(
+        <>
+          <SidebarMenu collapsed={false} />
+          <PluginsPage />
+        </>,
+      );
+      const desk = await card('审批台');
+      if (place === 'more') await userEvent.click(await screen.findByRole('button', { name: '更多' }));
+      if (place === 'hidden') {
+        expect(await screen.findByRole('link', { name: '审批台' })).toHaveAttribute('href', '/p/desk');
+        expect(desk).toHaveTextContent('已固定在「应用」下方');
+        expect(within(desk).getByRole('button', { name: '取消固定' })).toBeEnabled();
+      } else {
+        expect(await screen.findByRole('link', { name: '审批入口' })).toHaveAttribute('href', '/p/desk');
+        expect(screen.queryByRole('link', { name: '审批台' })).toBeNull();
+        expect(desk).toHaveTextContent('审批入口');
+        expect(within(desk).queryByRole('button', { name: '取消固定' })).toBeNull();
+      }
+      expect(calls.calls.some((c) => c.method !== 'GET')).toBe(false);
+    },
+  );
+
+  it('卡片图钉固定、取消固定；这里用不了的不能固定', async () => {
     onWeb();
     const calls = api({ plugins: [SHARED, { ...DESK, pinned: true, pinned_for_all: true }, MINE] }, [], {
       [`PUT ${B}/me/plugins/uploads/*/pin`]: jsonResponse(SHARED),
     });
     renderWithApp(<PluginsPage />, { route: INSTALLED });
     const pick = async (name: string, item: string) => {
-      await userEvent.click(within(await card(name)).getByRole('button', { name: /更多操作/ }));
-      await userEvent.click(await screen.findByRole('menuitem', { name: item }));
+      await userEvent.click(within(await card(name)).getByRole('button', { name: item }));
     };
-    await pick('报销预审', '固定到侧栏');
+    await pick('报销预审', '固定到「插件」下方');
     await waitFor(() =>
       expect(calls.find('PUT', `${B}/me/plugins/uploads/${SHARED.id}/pin`)).toHaveLength(1),
     );
@@ -418,7 +495,7 @@ describe('固定到侧栏', () => {
     expect(calls.find('PUT', `${B}/me/plugins/uploads/${DESK.id}/pin`)[0]?.body).toEqual({ pinned: false });
     await userEvent.click(within(await card('报销登记')).getByRole('button', { name: /更多操作/ }));
     await screen.findByRole('menuitem', { name: '卸载' });
-    expect(screen.queryByRole('menuitem', { name: '固定到侧栏' })).not.toBeInTheDocument();
+    expect(within(await card('报销登记')).queryByRole('button', { name: /固定到/ })).not.toBeInTheDocument();
   });
 
   it('侧栏：管理员固定的在前，没装的、这里用不了的不列；点了和「使用」一样；多于 5 个收进「更多」', async () => {
@@ -475,14 +552,11 @@ describe('插件页自己装的插件', () => {
     expect(calls.find('PUT', `${B}/me/plugins/uploads/${MINE.id}`)[0]?.body).toEqual({ enabled: true });
 
     await userEvent.click(within(await card('审批台')).getByRole('button', { name: /更多操作/ }));
-    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-      '固定到侧栏',
-      '卸载',
-    ]);
+    expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual(['卸载']);
     await userEvent.keyboard('{Escape}');
     await userEvent.click(within(mine).getByRole('button', { name: /更多操作/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: '提交给空间' }));
-    const ask = await screen.findByRole('dialog', { name: '把「报销登记」提交给空间？' });
+    await userEvent.click(await screen.findByRole('menuitem', { name: '提交给管理员审核' }));
+    const ask = await screen.findByRole('dialog', { name: '提交「报销登记」给管理员审核？' });
     expect(calls.find('POST', `${B}/me/plugins/uploads/${MINE.id}/submit`)).toHaveLength(0);
     await userEvent.click(within(ask).getByRole('button', { name: '提交' }));
     await waitFor(() =>
@@ -521,7 +595,7 @@ describe('插件页自己装的插件', () => {
     const waiting = await card('报销登记');
     expect(waiting).toHaveTextContent('已提交，等管理员审核');
     await userEvent.click(within(waiting).getByRole('button', { name: /更多操作/ }));
-    expect(screen.queryByRole('menuitem', { name: '提交给空间' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: '提交给管理员审核' })).not.toBeInTheDocument();
     await userEvent.click(await screen.findByRole('menuitem', { name: '撤回提交' }));
     await waitFor(() =>
       expect(calls.find('POST', `${B}/me/plugins/uploads/${MINE.id}/withdraw`)).toHaveLength(1),
@@ -531,7 +605,7 @@ describe('插件页自己装的插件', () => {
     expect(rejected).toHaveTextContent('提交被退回');
     expect(rejected).toHaveTextContent('管理员退回了提交：和「报销预审」重复。改好以后可以再提交');
     await userEvent.click(within(rejected).getByRole('button', { name: /更多操作/ }));
-    await userEvent.click(await screen.findByRole('menuitem', { name: '提交给空间' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '提交给管理员审核' }));
     await userEvent.click(await screen.findByRole('button', { name: '提交' }));
     await waitFor(() =>
       expect(calls.find('POST', `${B}/me/plugins/uploads/${REJECTED.id}/submit`)).toHaveLength(1),
@@ -597,10 +671,10 @@ describe('插件页自己装的插件', () => {
     api({ plugins: [MINE] });
     renderWithApp(<PluginsPage />, { route: INSTALLED });
     const own = await card('报销登记');
-    expect(screen.queryByRole('button', { name: '添加' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '添加插件' })).not.toBeInTheDocument();
     await userEvent.click(within(own).getByRole('button', { name: '「报销登记」的更多操作' }));
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
-      '提交给空间',
+      '提交给管理员审核',
       '卸载',
     ]);
   });
@@ -623,7 +697,7 @@ describe('插件页「添加」（桌面端）', () => {
   afterEach(() => sync.mockClear());
   const page = { route: INSTALLED, path: '/plugins', extraRoutes: { '/chat': <NewChatProbe /> } };
   const add = async (item: string) => {
-    await userEvent.click(await screen.findByRole('button', { name: '添加' }));
+    await userEvent.click(await screen.findByRole('button', { name: '添加插件' }));
     await userEvent.click(await screen.findByRole('menuitem', { name: item }));
   };
 
@@ -660,7 +734,7 @@ describe('插件页「添加」（桌面端）', () => {
       [`POST ${B}/me/plugins/uploads`]: jsonResponse(MINE, 201),
       [`PUT ${B}/me/plugins/uploads/*`]: jsonResponse(DESK),
     });
-    renderWithApp(<PluginsPage />, { ...page, route: '/plugins' });
+    renderWithApp(<PluginsPage />, { ...page, route: '/plugins?tab=market' });
     await userEvent.click(await screen.findByRole('button', { name: '安装「审批台」' }));
     await waitFor(() => expect(sync).toHaveBeenCalledTimes(1));
     await add('安装本机的插件包');
@@ -676,7 +750,7 @@ describe('插件页「添加」（桌面端）', () => {
     api({ plugins: [MINE] });
     const first = renderWithApp(<PluginsPage />, page);
     await card('报销登记');
-    await userEvent.click(await screen.findByRole('button', { name: '添加' }));
+    await userEvent.click(await screen.findByRole('button', { name: '添加插件' }));
     expect(await screen.findByRole('menuitem', { name: '安装本机的插件包' })).toBeInTheDocument();
     expect(screen.queryByRole('menuitem', { name: '从 npm 安装' })).not.toBeInTheDocument();
     await userEvent.click(screen.getByRole('menuitem', { name: '创建插件' }));
@@ -694,7 +768,7 @@ describe('插件页「添加」（桌面端）', () => {
     expect(await screen.findByText('这个空间没有开放成员自己安装插件')).toBeInTheDocument();
     const own = await card('报销登记');
     expect(own).toHaveTextContent('管理员已禁用');
-    expect(screen.queryByRole('button', { name: '添加' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '添加插件' })).not.toBeInTheDocument();
     await userEvent.click(within(own).getByRole('button', { name: /更多操作/ }));
     expect(screen.queryByRole('menuitem', { name: '修改' })).not.toBeInTheDocument();
   });

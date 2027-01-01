@@ -39,8 +39,15 @@ describe('定位合并', () => {
       mergeLocators([
         { type: 'slide', page: 3, quote: '1.3 交付产物' },
         { type: 'slide', page: 3, quote: '乙方交付的具体产物包括：' },
+        { type: 'slide', page: 4, quote: '不在首张幻灯片查找下一页的文字' },
       ]),
-    ).toEqual({ type: 'pdf', page: 3, boxes: [], quotes: ['1.3 交付产物', '乙方交付的具体产物包括：'] });
+    ).toEqual({
+      type: 'pdf',
+      slide: true,
+      page: 3,
+      boxes: [],
+      quotes: ['1.3 交付产物', '乙方交付的具体产物包括：'],
+    });
     expect(
       mergeLocators([
         { type: 'sheet', sheet: '费用', row_start: 5, row_end: 8 },

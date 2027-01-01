@@ -165,3 +165,34 @@ async def test_only_the_owner_reads_and_device_conversations_have_no_server_file
         local = await alice.get(**content(device, "a.md"), headers=AUTH)
     assert other.status_code == 404 and anonymous.status_code == 401
     assert local.status_code == 409 and local.json()["detail"] == "这段对话在创建它的电脑上执行，文件在那台电脑上"
+
+
+async def test_pdf_ranges_are_versioned_and_authorized(files_db, tmp_path):
+    conv = await files_db.conversation()
+    http, artifacts, sandbox = setup(files_db, tmp_path)
+    sandbox.write_output("ws1", conv.id, "draft.pdf", b"%PDF-example")
+    await deliver(artifacts, sandbox, conv, "deck.pptx", b"PK example")
+    headers = {**AUTH, "range": "bytes=0-3"}
+    async with http:
+        first = await http.get(**preview(conv, "draft.pdf"), headers=headers)
+        assert first.status_code == 206 and first.content == b"%PDF"
+        assert first.headers["content-range"] == "bytes 0-3/12"
+        assert first.headers["accept-ranges"] == "bytes"
+        original = await http.get(**content(conv, "draft.pdf"), headers=headers)
+        assert original.status_code == 206 and original.content == first.content
+        assert original.headers["etag"] == first.headers["etag"]
+        assert first.headers["x-content-type-options"] == "nosniff"
+        follow = {**AUTH, "range": "bytes=-3", "if-match": first.headers["etag"]}
+        tail = await http.get(**preview(conv, "draft.pdf"), headers=follow)
+        assert tail.content == b"ple"
+        sandbox.write_output("ws1", conv.id, "draft.pdf", b"%PDF-changed")
+        changed = await http.get(**preview(conv, "draft.pdf"), headers=follow)
+        assert changed.status_code == 412 and not changed.content
+        invalid = await http.get(**preview(conv, "draft.pdf"), headers={**AUTH, "range": "bytes=12-"})
+        assert invalid.status_code == 416 and invalid.headers["content-range"] == "bytes */12"
+        assert (await http.get(**preview(conv, "../draft.pdf"), headers=headers)).status_code == 400
+        assert (await http.get(**preview(conv, "draft.pdf"), headers={"range": "bytes=0-3"})).status_code == 401
+        for _ in range(2):
+            partial = await http.get(**preview(conv, "deck.pptx"), headers=headers)
+            assert partial.status_code == 206 and partial.content == b"%PDF"
+        assert sandbox.conversions == [(conv.id, "pptx")]

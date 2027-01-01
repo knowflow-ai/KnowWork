@@ -10,27 +10,31 @@ import { pdfSource } from './previewKind';
 
 export interface ServerFileUrls {
   readonly name: string;
-  /** 原件地址：下载与原件预览都取它 */
+  /** 阅读器取文件内容的地址 */
   readonly url: string;
+  /** 未指定时沿用阅读地址。传 null 时不提供下载操作。 */
+  readonly downloadUrl?: string | null;
   /** PDF 阅读器取哪里；不给就是 url 后面接 /preview（产物预览接口：Word、PPT 转成的 PDF，PDF 原件原样） */
   readonly pdfUrl?: string;
   /** 给了就按 Word 渲染这里的 docx：知识库入库时把旧格式 Word（.doc）转成了 docx */
   readonly docxUrl?: string;
 }
 
-export function serverFile({ name, url, pdfUrl, docxUrl }: ServerFileUrls): PreviewFile {
+export function serverFile({ name, url, pdfUrl, docxUrl, downloadUrl = url }: ServerFileUrls): PreviewFile {
   const pdf = pdfUrl ?? pdfSource(url);
   return {
     name,
     id: url,
     read: (signal) => requestBytes(url, signal),
     pdf: (signal) => requestBytes(pdf, signal),
+    pdfRangeUrl: pdf,
     ...(docxUrl ? { docx: (signal?: AbortSignal) => requestBytes(docxUrl, signal) } : {}),
-    actions: (
-      <ButtonLink as="a" href={url} download={name} color="secondary" variant="outline" size="sm">
-        <Download />
-        下载
-      </ButtonLink>
-    ),
+    actions:
+      downloadUrl === null ? undefined : (
+        <ButtonLink as="a" href={downloadUrl} download={name} color="secondary" variant="outline" size="sm">
+          <Download />
+          下载
+        </ButtonLink>
+      ),
   };
 }

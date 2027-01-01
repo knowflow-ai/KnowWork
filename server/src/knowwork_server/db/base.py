@@ -4,7 +4,10 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 
+import asyncpg
 from sqlalchemy import event, text
+from sqlalchemy.engine import make_url
+from sqlalchemy.exc import InvalidatePoolError
 from sqlalchemy.ext.asyncio import AsyncEngine, async_sessionmaker, create_async_engine
 from sqlalchemy.orm import DeclarativeBase, Session
 from sqlalchemy.pool import NullPool
@@ -77,8 +80,32 @@ def _with_tcp_liveness(engine: AsyncEngine) -> AsyncEngine:
     return engine
 
 
-def make_engine(url: str, *, pool_size: int = 5, max_overflow: int = 10) -> AsyncEngine:
-    return _with_tcp_liveness(create_async_engine(url, pool_pre_ping=True, pool_size=pool_size, max_overflow=max_overflow))
+def _ping_on_checkout(connection, _record, _proxy) -> None:
+    """借出前用 asyncpg 无参数简单查询探活，不跨事务复用预编译语句。"""
+    try:
+        # SQLAlchemy 默认的 asyncpg 探活在普通连接上先 BEGIN、再探测、最后 ROLLBACK。
+        # 这里仍每次检查，但只需一次往返。空间设置与事务仍由 Session 在借出后管理。
+        connection.run_async(lambda driver: driver.execute("SELECT 1", timeout=TCP_USER_TIMEOUT_MS / 1000))
+    except (asyncpg.PostgresConnectionError, asyncpg.InterfaceError, asyncpg.AdminShutdownError,
+            asyncpg.CrashShutdownError, OSError) as error:
+        # 由连接池在业务 SQL 执行前重建。断线后的事务绝不能在这里重放。
+        raise InvalidatePoolError("数据库探活失败") from error
+
+
+def make_engine(url: str, *, pool_size: int = 5, max_overflow: int = 10, simple_ping: bool = False) -> AsyncEngine:
+    simple_ping = simple_ping and make_url(url).drivername == "postgresql+asyncpg"
+    engine = create_async_engine(url, pool_pre_ping=not simple_ping, pool_size=pool_size, max_overflow=max_overflow)
+    if simple_ping:
+        event.listen(engine.sync_engine, "checkout", _ping_on_checkout)
+    return _with_tcp_liveness(engine)
+
+
+def make_autocommit_engine(url: str, *, limit: int) -> AsyncEngine:
+    """独立有界连接池，语句自动提交，调用外部服务期间不持有数据库事务。"""
+    return _with_tcp_liveness(create_async_engine(
+        url, pool_size=limit, max_overflow=0, pool_pre_ping=True, isolation_level="AUTOCOMMIT",
+        connect_args={"timeout": 5},
+    ))
 
 
 def make_held_engine(url: str) -> AsyncEngine:

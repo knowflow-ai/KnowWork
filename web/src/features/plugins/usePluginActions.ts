@@ -35,6 +35,7 @@ function useStart() {
       return recent ? { to: `/chat/${recent}`, state: { openPlugin: target } } : use;
     },
     onSuccess: ({ to, state }) => navigate(to, state ? { state } : undefined),
+    onError: () => toast.error('插件页面未能加载，请刷新后重试'),
   });
 }
 
@@ -50,7 +51,7 @@ export function useRowUse() {
   const navigate = useNavigate();
   const start = useStart();
   const opener = slotItems('plugins.page').find((item) => item.usable());
-  const actionOf = ({ use }: PluginRow): RowUse | undefined => {
+  const actionOf = ({ use }: Pick<PluginRow, 'use'>): RowUse | undefined => {
     if (use === undefined) return undefined;
     if (use.state === undefined) return { page: use.to, run: () => void navigate(use.to), pending: false };
     return { run: () => start.mutate(use), pending: start.isPending };
@@ -60,7 +61,7 @@ export function useRowUse() {
 
 /** 装好以后什么时候能用。上传的插件发下一句前按新的插件集重开会话装上；预置的在会话开的时候装，只对新开的对话生效 */
 function installedText(row: PluginRow): string {
-  if (row.desktopOnly) return '已安装，在桌面端的本机对话里用';
+  if (row.desktopOnly) return '已安装，请在桌面端使用';
   return row.source === 'builtin' ? '已安装，新开的对话里就能用' : '已安装，下一句话起就能用';
 }
 
@@ -75,7 +76,7 @@ const DONE: Record<Change, (row: PluginRow) => string> = {
   uninstall: () => '已卸载',
   submit: () => '已提交。管理员通过后会上架到市场',
   withdraw: () => '已撤回提交',
-  pin: () => '已固定到侧栏',
+  pin: (row) => `已固定到「${row.pinParent}」下方`,
   unpin: () => '已从侧栏取消固定',
 };
 
@@ -128,8 +129,8 @@ export function usePluginChange(row: PluginRow, onChanged: () => Promise<unknown
   };
   const submit = async () => {
     const ok = await confirm({
-      title: `把「${row.title}」提交给空间？`,
-      description: '管理员会看到这个插件的内容，通过后上架到市场，空间里的人都能装。',
+      title: `提交「${row.title}」给管理员审核？`,
+      description: '管理员可以查看插件内容。审核通过后，获得授权的成员可以在插件市场安装。',
       okText: '提交',
     });
     if (ok) mutate('submit');

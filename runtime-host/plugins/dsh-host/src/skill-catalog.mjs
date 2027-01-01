@@ -25,8 +25,6 @@ const TIMEOUT_MS = 10_000
 // 附带文件：业务服务那边合计不超过 50MB（解开后），base64 以后再大三分之一
 const MAX_FILES_RESPONSE_BYTES = 72 * 1024 * 1024
 const FILES_TIMEOUT_MS = 60_000
-// 同业务服务上传技能包的文件数上限（skills/package.py），两边一起改
-const MAX_FILES = 10_000
 const MAX_FILE_PATH = 512
 
 /** 业务服务拒绝、不可达或返回了不合格的内容。message 可以给模型看，不含内部细节。 */
@@ -102,7 +100,7 @@ function safeRelative(path) {
  */
 export function filesOf(body, name) {
   const list = body?.files
-  if (!Array.isArray(list) || list.length > MAX_FILES) throw new SkillCatalogError(`技能 ${name} 的附带文件格式错误或数量超限`)
+  if (!Array.isArray(list)) throw new SkillCatalogError(`技能 ${name} 的附带文件格式错误`)
   const seen = new Set()
   return Object.freeze(list.map((item) => {
     const { path, sha256: digest, content } = item ?? {}

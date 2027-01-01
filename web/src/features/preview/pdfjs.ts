@@ -14,4 +14,4 @@ pdfjsLib.GlobalWorkerOptions.workerSrc = `${workerUrl}${workerUrl.includes('?') 
 // 官方查看器组件一加载就从 globalThis.pdfjsLib 取核心库，所以要在导入它之前挂上（导入它的模块先导入本文件）
 Reflect.set(globalThis, 'pdfjsLib', pdfjsLib);
 
-export const { getDocument } = pdfjsLib;
+export const { getDocument, PDFDataRangeTransport } = pdfjsLib;

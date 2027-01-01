@@ -7,7 +7,10 @@ import { request } from './http';
 import { bool, isRecord, num, str } from './parse';
 
 /** 解析模式：auto 按用途（知识库 hybrid、会话附件 pipeline），其余强制，附件与知识库都按它走 */
-export type ParserBackend = 'auto' | 'vlm-http-client' | 'hybrid-http-client' | 'pipeline';
+export const MINERU_TIERS = ['flash', 'basic', 'standard', 'advanced'] as const;
+export type MinerUTier = (typeof MINERU_TIERS)[number];
+export type ParserBackend =
+  `v4-${MinerUTier | 'auto'}` | 'auto' | 'vlm-http-client' | 'hybrid-http-client' | 'pipeline';
 
 export const PARSER_BACKENDS: readonly {
   readonly value: ParserBackend;
@@ -32,7 +35,11 @@ export const PARSER_BACKENDS: readonly {
   { value: 'pipeline', label: 'pipeline', description: '不用 VLM 服务，精度低一些' },
 ];
 
-const BACKEND_VALUES = PARSER_BACKENDS.map((b) => b.value);
+const BACKEND_VALUES: ParserBackend[] = [
+  ...PARSER_BACKENDS.map((b) => b.value),
+  'v4-auto',
+  ...MINERU_TIERS.map((t) => `v4-${t}` as const),
+];
 const needsVlm = (backend: ParserBackend) =>
   backend === 'vlm-http-client' || backend === 'hybrid-http-client';
 
@@ -103,6 +110,8 @@ export interface ParserProbe {
   readonly ok: boolean;
   readonly message: string;
   readonly latencyMs: number;
+  readonly version?: string;
+  readonly tiers?: readonly MinerUTier[];
 }
 
 const path = () => '/api/system/document-parser';
@@ -155,10 +164,17 @@ export async function testDocumentParser(
 ): Promise<ParserProbe> {
   const body = await request<unknown>(`${path()}/test`, {
     method: 'POST',
-    body: { kind, base_url: baseUrl.trim(), ...(apiKey ? { api_key: apiKey } : {}) },
+    body: { kind, base_url: baseUrl.trim(), ...(apiKey !== undefined ? { api_key: apiKey } : {}) },
   });
   const r = isRecord(body) ? body : {};
-  return { ok: bool(r.ok), message: str(r.message) ?? '', latencyMs: num(r.latency_ms) ?? 0 };
+  const tiers = Array.isArray(r.tiers) ? r.tiers : [];
+  return {
+    ok: bool(r.ok),
+    message: str(r.message) ?? '',
+    latencyMs: num(r.latency_ms) ?? 0,
+    version: str(r.version) ?? undefined,
+    tiers: MINERU_TIERS.filter((t) => tiers.includes(t)),
+  };
 }
 
 /** VLM 服务地址：VLM、hybrid 模式必填（不然 MinerU 直接报错），其余可以不填；填了要是 http(s) 地址。 */

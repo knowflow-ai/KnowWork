@@ -59,6 +59,7 @@ describe('citations api', () => {
     const [source] = Object.values(await listCitations('c1'));
     expect(source?.locate).toEqual({
       type: 'pdf',
+      slide: true,
       page: 21,
       boxes: [],
       quotes: ['三步部署开启企业知识飞轮', '快速部署'],

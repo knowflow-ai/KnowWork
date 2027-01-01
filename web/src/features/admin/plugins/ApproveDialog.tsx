@@ -11,22 +11,24 @@ import { pluginTitle } from '../../plugins/title';
 import { useAction } from '../useAction';
 import { pluginPagesKey } from '../../plugin-pages/usePluginPagesSync';
 import { hasPage, PAGE_WARNING } from './labels';
-import { uploadsKey } from './queries';
+import { myUploadsKey, uploadsKey } from './queries';
 
 export function ApproveDialog({
   plugin,
+  cloudAvailable,
   current,
   onClose,
 }: {
   readonly plugin: UploadedPlugin;
+  readonly cloudAvailable: boolean;
   /** 空间里已有的同名插件；没有就是第一次进空间 */
   readonly current: UploadedPlugin | undefined;
   readonly onClose: () => void;
 }) {
   const [preinstalled, setPreinstalled] = useState(false);
   const adopt = useAction((defaultInstall: boolean) => adoptMemberPlugin(plugin.id, defaultInstall), {
-    invalidate: [uploadsKey(currentWorkspaceId()), pluginPagesKey()],
-    success: '已通过。给谁用、分类到「插件」列表里改',
+    invalidate: [uploadsKey(currentWorkspaceId()), myUploadsKey(currentWorkspaceId()), pluginPagesKey()],
+    success: '已通过，可在插件列表中调整范围和分类',
     failure: '没能通过，请稍后重试',
   });
   const submit = async () => {
@@ -44,6 +46,14 @@ export function ApproveDialog({
       onSubmit={() => void submit()}
       footer={<DialogActions okText="通过并上架" loading={adopt.pending} onCancel={onClose} />}
     >
+      <p className="kw-secondary-text">
+        {plugin.cloudBlockers.length || (current && !current.targets.includes('cloud'))
+          ? '仅桌面端可用。'
+          : !cloudAvailable
+            ? '服务端试装已关闭，未通过检查的版本无法在网页端使用。'
+            : '网页端需当前版本通过兼容性检查。'}
+        {preinstalled ? '授权范围内的成员默认安装。' : '成员可以从插件市场按需安装。'}
+      </p>
       {hasPage(plugin) ? <p className="kw-secondary-text">{PAGE_WARNING}</p> : null}
       <DefaultInstall
         checked={preinstalled}

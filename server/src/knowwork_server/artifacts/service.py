@@ -7,6 +7,7 @@ from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from ..access.rls import set_workspace
+from ..byte_ranges import ByteRange, FilePart
 from ..conversations.models import Conversation
 from ..sessionfiles.storage import SessionStores
 from ..skills.errors import BlobIntegrityError
@@ -83,24 +84,32 @@ class ArtifactService:
             raise ArtifactUnavailable(artifact_id) from error
         return ArtifactContent(artifact=artifact_view(row), data=data)
 
-    async def preview_digest(self, conversation: Conversation, artifact_id: str) -> str | None:
+    async def preview_info(self, conversation: Conversation, artifact_id: str) -> tuple[ArtifactView, str | None]:
+        """命中预览缓存时不必再读一次 Office 原件。"""
         rows = await self._rows(conversation, Artifact.id == artifact_id)
-        return rows[0].preview_digest if rows else None
+        if not rows:
+            raise ArtifactNotFound(artifact_id)
+        return artifact_view(rows[0]), rows[0].preview_digest
 
-    async def read_preview(self, conversation: Conversation, digest: str, *, max_bytes: int) -> bytes | None:
+    async def read_preview(self, conversation: Conversation, digest: str, *, max_bytes: int,
+                           span: ByteRange | None = None) -> bytes | FilePart | None:
         """取缓存的预览 PDF；对象丢了或校验不过返回 None，由调用方重新转换。"""
         try:
-            return await self._stores(conversation.workspace_id, conversation.id).get(digest, max_bytes=max_bytes)
+            store = self._stores(conversation.workspace_id, conversation.id)
+            if span is not None:
+                return await store.get_range(digest, span, max_bytes=max_bytes)
+            return await store.get(digest, max_bytes=max_bytes)
         except BlobIntegrityError:
             log.warning("cached preview %s of %s unavailable", digest, conversation.id)
             return None
 
-    async def save_preview(self, conversation: Conversation, artifact_id: str, data: bytes) -> None:
+    async def save_preview(self, conversation: Conversation, artifact_id: str, data: bytes) -> str:
         digest = await self._stores(conversation.workspace_id, conversation.id).put(data)
         async with self._sessionmaker() as session, session.begin():
             await set_workspace(session, conversation.workspace_id)
             await session.execute(update(Artifact).where(Artifact.conversation_id == conversation.id,
                                                          Artifact.id == artifact_id).values(preview_digest=digest))
+        return digest
 
     async def erase(self, conversation: Conversation) -> None:
         """会话删除时调用：先删记录（立即不可下载），再删对象（含预览用的 PDF）。"""

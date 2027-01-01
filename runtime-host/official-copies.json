@@ -1,6 +1,6 @@
 {
   "$comment": "照抄的官方实现登记：官方哪个包的哪个文件（excerpt 是只比对文件里以它开头的那一行，加 block 是从那一行起的整个函数）、抄到我们哪里。宿主测试 tests/official-copies.test.mjs 按装着的官方包比对摘要，变了就报；对照同步后在仓库根跑 node runtime-host/scripts/official-copies.mjs --host runtime-host --update。说明见 scripts/official-copies.mjs",
-  "dsh": "0.4.0-rc.1",
+  "dsh": "0.4.0-rc.2",
   "copies": [
     {
       "source": "@deepseek-ai/dsh-im/src/dispatcher.ts",
@@ -301,7 +301,7 @@
         "web/src/styles/chat.css"
       ],
       "note": "输入框上方停靠条（待办、排队）的几何：卡片最宽、左右留白、往里缩 8px，在 .kw-composer-fallback 上按我们输入框的宽度对应",
-      "sha256": "f5feb869908223cb26ff85b949190be679fdeb834a6d81411a1be2563188a269"
+      "sha256": "3f3ac7629ea9d8dd5f923ba120afc06324fe6a37983f49e9c151ab9cc71cb12f"
     },
     {
       "source": "@deepseek-ai/dsh-client-ui-conversation/src/client/skeleton/ConversationRoot.module.css",

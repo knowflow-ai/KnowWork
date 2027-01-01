@@ -443,6 +443,13 @@ class KernelError(Exception):
         self.status = status
 
 
+class HostDraining(KernelError):
+    """在向宿主发出新工作之前拒绝。只由本地准入检查抛出，不能从宿主错误码推断未投递。"""
+
+    def __init__(self) -> None:
+        super().__init__("host_draining", "此会话的宿主正在维护，请稍后再试", 503)
+
+
 class SessionNotFound(KernelError):
     pass
 

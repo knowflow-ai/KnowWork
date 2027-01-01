@@ -23,6 +23,7 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 
+from ..db.base import in_workspace
 from ..kernel.contract import AgentKernel, SessionNotFound
 from .models import Conversation
 
@@ -161,6 +162,10 @@ class ToolCredentials:
         await asyncio.gather(*(bounded(entry) for entry in snapshot))
 
     async def _renew_one(self, entry: _Tracked) -> None:
+        with in_workspace(entry.conversation.workspace_id):
+            await self._renew_in_workspace(entry)
+
+    async def _renew_in_workspace(self, entry: _Tracked) -> None:
         conversation_id = entry.conversation.id
         try:
             token = await asyncio.wait_for(self._issue(entry.conversation), timeout=self._call_timeout)

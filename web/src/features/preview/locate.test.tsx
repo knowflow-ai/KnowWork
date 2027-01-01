@@ -24,7 +24,13 @@ describe('引用定位', () => {
       ranges: [],
       quotes: ['第三条'],
     });
-    expect(locateOf({ type: 'slide', page: 5 })).toEqual({ type: 'pdf', page: 5, boxes: [], quotes: [] });
+    expect(locateOf({ type: 'slide', page: 5 })).toEqual({
+      type: 'pdf',
+      slide: true,
+      page: 5,
+      boxes: [],
+      quotes: [],
+    });
     expect(locateOf({ type: 'sheet', sheet: '销售', row_start: 3, row_end: 5 })).toEqual({
       type: 'sheet',
       sheet: '销售',
@@ -52,6 +58,15 @@ describe('引用定位', () => {
     // 前 60 字一样、后面改过（例如文件小改后再转的 PDF）：只认前 60 字
     const common = `差旅费用应在 30 天内提交，${'按公司标准报销'.repeat(9)}`;
     expect(matchPieces(['前言', `${common}原来写的结尾`], `${common}后来改的结尾`)).toEqual([1]);
+  });
+
+  it('文本区间按码点换算，表情在选区之前和之内都不会错位', () => {
+    const { container, rerender } = render(
+      <TextView text={'开头📌\n\n目标段落'} focus={{ type: 'text', start: 5, end: 9, quote: '' }} />,
+    );
+    expect(container.querySelector('mark')?.textContent).toBe('目标段落');
+    rerender(<TextView text="甲📌乙𠮷丙尾" focus={{ type: 'text', start: 2, end: 5, quote: '' }} />);
+    expect(container.querySelector('mark')?.textContent).toBe('乙𠮷丙');
   });
 
   it('文本预览按区间或引用原文标出那一段', () => {

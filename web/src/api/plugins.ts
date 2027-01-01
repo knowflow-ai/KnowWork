@@ -246,6 +246,8 @@ export interface UploadedPlugin {
   readonly capabilities: readonly string[];
   /** checking 试装中、ready 可用、failed 没通过（原因在 reason）；只有可用的生效 */
   readonly status: UploadStatus;
+  /** 当前安装包是否在服务端通过试装，旧服务没有此字段。 */
+  readonly trialPassed?: boolean;
   readonly reason: string;
   /** 试装时看到它新增的工具 */
   readonly tools: readonly string[];
@@ -262,6 +264,8 @@ export interface UploadedPlugin {
   readonly page?: PluginPageInfo;
   /** 从哪来：upload 上传的、npm 从 npm 添加的 */
   readonly source: 'upload' | 'npm';
+  /** 当前版有实际归档，下载失败的占位行不能试装。 */
+  readonly hasArchive?: boolean;
   /** 正在从 npm 取这一版（还没有压缩包） */
   readonly fetching: boolean;
   /** 待生效的新版本（取包、试装通过了才换上）；没有为 undefined */
@@ -303,8 +307,11 @@ export interface MyUpload extends Pinning {
   readonly targets: readonly PluginTarget[];
   readonly capabilities: readonly string[];
   readonly status: UploadStatus;
+  /** 当前安装包是否在服务端通过试装，旧服务没有此字段。 */
+  readonly trialPassed?: boolean;
   readonly reason: string;
   readonly tools: readonly string[];
+  readonly hasChatTools?: boolean;
   readonly enabled: boolean;
   readonly blocked: boolean;
   /** 自己装的：已经提交给管理员 */
@@ -319,6 +326,7 @@ export interface MyUpload extends Pinning {
 
 /** 待生效的新版本：版本、试装状态、没通过的原因 */
 export interface PluginUpdate {
+  readonly retrial?: boolean;
   readonly version: string;
   readonly status: UploadStatus;
   readonly reason: string;
@@ -326,7 +334,12 @@ export interface PluginUpdate {
 
 const updateOf = (value: unknown): PluginUpdate | undefined =>
   isRecord(value)
-    ? { version: str(value.version) ?? '', status: statusOf(value.status), reason: str(value.reason) ?? '' }
+    ? {
+        version: str(value.version) ?? '',
+        status: statusOf(value.status),
+        reason: str(value.reason) ?? '',
+        ...(value.retrial === true && { retrial: true }),
+      }
     : undefined;
 
 export interface MyUploads {
@@ -360,6 +373,7 @@ function uploadedOf(value: unknown): UploadedPlugin | undefined {
     targets: targetsOf(value.targets),
     capabilities: strings(value.capabilities),
     status: statusOf(value.status),
+    ...(typeof value.trial_passed === 'boolean' && { trialPassed: value.trial_passed }),
     reason: str(value.reason) ?? '',
     tools: strings(value.tools),
     narrowed: bool(value.narrowed),
@@ -369,6 +383,7 @@ function uploadedOf(value: unknown): UploadedPlugin | undefined {
     rejection: str(value.rejection) ?? '',
     page: pageOf(value.page),
     source: value.source === 'npm' ? 'npm' : 'upload',
+    hasArchive: typeof value.size === 'number' ? value.size > 0 : undefined,
     fetching: bool(value.fetching),
     update: updateOf(value.update),
     cloudBlockers: strings(value.cloud_blockers),
@@ -394,8 +409,10 @@ function myUploadOf(value: unknown): MyUpload | undefined {
     targets: targetsOf(value.targets),
     capabilities: strings(value.capabilities),
     status: statusOf(value.status),
+    ...(typeof value.trial_passed === 'boolean' && { trialPassed: value.trial_passed }),
     reason: str(value.reason) ?? '',
     tools: strings(value.tools),
+    hasChatTools: bool(value.has_chat_tools),
     enabled: bool(value.enabled),
     blocked: bool(value.blocked),
     submitted: bool(value.submitted),
@@ -470,6 +487,13 @@ export async function updateWorkspacePlugin(
   await request<unknown>(workspacePath(`/plugins/uploads/${encodeURIComponent(id)}`), {
     method: 'PUT',
     body: changes,
+  });
+}
+
+export async function retryWorkspacePluginTrial(plugin: UploadedPlugin): Promise<void> {
+  const query = plugin.targets.includes('cloud') ? '' : '?enable_cloud=true';
+  await request<unknown>(workspacePath(`/plugins/uploads/${encodeURIComponent(plugin.id)}/trial${query}`), {
+    method: 'POST',
   });
 }
 

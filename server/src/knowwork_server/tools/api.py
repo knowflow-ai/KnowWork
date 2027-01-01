@@ -16,12 +16,15 @@ message 可以直接给模型看，不含内部细节。
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from fastapi import APIRouter, Header, Request
+from fastapi import APIRouter, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from starlette.requests import HTTPConnection
 
 from ..kernel.contract import ANSWER_MODE_PATTERN
-from .service import ExecuteRequest, ToolAccessError, ToolService
+from ..kernel.tokens import TokenError
+from .service import ExecuteRequest, HostDeadline, ToolAccessError, ToolService, check_callback
+from .tokens import ToolTokenSigner
 
 PREFIX = "/internal/extensions/tools"
 PUBLIC_PREFIX = "/api/extensions/tools"
@@ -56,14 +59,35 @@ def _bearer(authorization: str | None) -> str:
     return authorization[7:]
 
 
+def tool_admission(master_key: str, deadline: HostDeadline | None):
+    """插件数据、扩展等入口可接受多种凭据。仅对签名有效的工具令牌追加租约检查，原路由仍负责鉴权。"""
+    signer = ToolTokenSigner.from_master_key(master_key)
+
+    async def guard(connection: HTTPConnection) -> None:
+        scheme, _, token = connection.headers.get("authorization", "").partition(" ")
+        if scheme.lower() != "bearer":
+            return
+        try:
+            claims = signer.verify(token)
+        except TokenError:
+            return
+        try:
+            await check_callback(claims, deadline)
+        except ToolAccessError as error:
+            raise HTTPException(error.status, detail={"code": error.code, "message": str(error)}) from error
+
+    return guard
+
+
 def build_internal_router(service: ToolService, grants: GrantCheck | None = None, *,
-                          path_prefix: str = PREFIX) -> APIRouter:
+                          path_prefix: str = PREFIX, deadline: HostDeadline | None = None) -> APIRouter:
     router = APIRouter(include_in_schema=False)
 
     @router.post(f"{path_prefix}/approval-grant")
     async def approval_grant(request: Request, authorization: str | None = Header(default=None)):
         try:
             claims = service.verify(_bearer(authorization))
+            await check_callback(claims, deadline)
             try:
                 body = _GrantBody.model_validate(await request.json())
             except (ValueError, ValidationError) as error:
@@ -78,6 +102,7 @@ def build_internal_router(service: ToolService, grants: GrantCheck | None = None
     async def list_tools(authorization: str | None = Header(default=None)):
         try:
             claims = service.verify(_bearer(authorization))
+            await check_callback(claims, deadline)
             specs = await service.list_tools(claims)
         except ToolAccessError as error:
             return _error(error.status, error.code, str(error))
@@ -89,12 +114,13 @@ def build_internal_router(service: ToolService, grants: GrantCheck | None = None
                       idempotency_key: str | None = Header(default=None)):
         try:
             claims = service.verify(_bearer(authorization))
+            await check_callback(claims, deadline)
             body = await _parse(request)
             if idempotency_key != f"{body.agent_session_id}:{body.call_id}":
                 raise ToolAccessError(400, "invalid_request", "Idempotency-Key 必须是「会话 ID:调用 ID」")
             result = await service.execute(claims, ExecuteRequest(
                 tool_name=body.tool_name, arguments=body.arguments, agent_session_id=body.agent_session_id,
-                call_key=idempotency_key, answer_mode=body.answer_mode))
+                call_key=idempotency_key, answer_mode=body.answer_mode), deadline=deadline)
         except ToolAccessError as error:
             return _error(error.status, error.code, str(error))
         return {"actionId": result.action_id, "status": result.status, "content": result.content,

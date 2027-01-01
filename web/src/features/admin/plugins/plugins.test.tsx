@@ -143,17 +143,19 @@ describe('管理后台的插件页', () => {
     const search = screen.getByText('联网搜索').closest('tr')!;
     // 状态只显示，改它是操作列里的动作；上架时当场选要不要默认安装
     expect(within(row).getByText('未上架')).toBeInTheDocument();
-    expect(within(search).getByText('已上架')).toBeInTheDocument();
+    expect(within(search).getByText('按需安装')).toBeInTheDocument();
     expect(within(row).queryByRole('button', { name: /未上架/ })).not.toBeInTheDocument();
-    await userEvent.click(within(search).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(search).getByRole('button', { name: /^管理「/ }));
     expect((await screen.findAllByRole('menuitem')).map((item) => item.textContent)).toEqual([
+      '下架',
       '设为默认安装',
-      '固定到所有人侧栏',
+      '默认固定到「插件」下方',
       '设置使用范围',
       '配置',
     ]);
     await userEvent.keyboard('{Escape}');
-    await userEvent.click(within(row).getByRole('button', { name: '上架' }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '上架' }));
     const publish = await screen.findByRole('dialog', { name: '上架「长任务目标」' });
     expect(within(publish).getByRole('checkbox', { name: /默认安装/ })).not.toBeChecked();
     await userEvent.click(within(publish).getByRole('button', { name: '上架' }));
@@ -171,11 +173,12 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('expense-check')).closest('tr')!;
-    await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
     await screen.findByRole('menuitem', { name: '设置使用范围' });
     expect(screen.queryByRole('menuitem', { name: /默认安装/ })).not.toBeInTheDocument();
     await userEvent.keyboard('{Escape}');
-    await userEvent.click(within(row).getByRole('button', { name: '上架' }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '上架' }));
     const publish = await screen.findByRole('dialog');
     await userEvent.click(within(publish).getByRole('checkbox', { name: /默认安装/ }));
     await userEvent.click(within(publish).getByRole('button', { name: '上架' }));
@@ -185,9 +188,9 @@ describe('管理后台的插件页', () => {
   });
 
   it.each([
-    [{ mode: 'optional' }, '固定到所有人侧栏', true, /会同时设为默认安装/],
-    [{ mode: 'on' }, '固定到所有人侧栏', true, /不想要的可以自己取消/],
-    [{ mode: 'on', pinned: true }, '取消固定到所有人侧栏', false, /自己固定过的成员还留着/],
+    [{ mode: 'optional' }, '默认固定到「插件」下方', true, /会同时设为默认安装/],
+    [{ mode: 'on' }, '默认固定到「插件」下方', true, /不想要的可以自己取消/],
+    [{ mode: 'on', pinned: true }, '取消默认固定', false, /自己固定过的成员还留着/],
   ])('%j 时「%s」：先说清影响，确认了才改', async (state, action, pinned, says) => {
     const calls = routeFetch({
       ...ADMIN_EXTRA,
@@ -198,7 +201,7 @@ describe('管理后台的插件页', () => {
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('expense-check')).closest('tr')!;
     expect(within(row).queryByText(/已固定/) !== null).toBe(!pinned);
-    await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: action }));
     expect(await screen.findByText(says)).toBeInTheDocument();
     expect(calls.find('PUT', `${B}/plugins/uploads/${SHARED.id}`)).toHaveLength(0);
@@ -208,9 +211,9 @@ describe('管理后台的插件页', () => {
   });
 
   it.each([
-    ['optional', /更多操作/, '设为默认安装', 'on', /不想用的可以自己卸/],
+    ['optional', /^管理「/, '设为默认安装', 'on', /不想用的可以自己卸/],
     ['optional', '下架', '下架', 'off', /已经装了的成员也用不了/],
-    ['on', /更多操作/, '取消默认安装', 'optional', /没有自己装过的成员就没有它了/],
+    ['on', /^管理「/, '取消默认安装', 'optional', /没有自己装过的成员就没有它了/],
     ['on', '下架', '下架', 'off', /已经装了的成员也用不了/],
   ])('状态是 %s 时点 %s 做「%s」：先说清影响谁，确认了才改', async (mode, button, action, wanted, says) => {
     const calls = routeFetch({
@@ -221,8 +224,8 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('expense-check')).closest('tr')!;
-    await userEvent.click(within(row).getByRole('button', { name: button }));
-    if (button !== '下架') await userEvent.click(await screen.findByRole('menuitem', { name: action }));
+    await userEvent.click(within(row).getByRole('button', { name: button === '下架' ? /^管理「/ : button }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: action }));
     const ask = await screen.findByRole('dialog');
     expect(ask).toHaveTextContent(says);
     expect(calls.find('PUT', `${B}/plugins/uploads/${SHARED.id}`)).toHaveLength(0);
@@ -281,7 +284,8 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('expense-check')).closest('tr')!;
-    expect(within(row).getByText('云端与本机对话')).toBeInTheDocument();
+    expect(within(row).getByText('待确认')).toBeInTheDocument();
+    expect(within(row).getByText('仅本机运行')).toBeInTheDocument();
     expect(within(row).getByText('全体成员')).toBeInTheDocument();
 
     await userEvent.click(screen.getByRole('button', { name: '上传插件' }));
@@ -290,13 +294,13 @@ describe('管理后台的插件页', () => {
     await userEvent.click(within(dialog).getByRole('button', { name: '上传' }));
     expect(await within(dialog).findByRole('alert')).toHaveTextContent('请先选一个 .tgz 或 .zip 压缩包');
     fireEvent.change(within(dialog).getByLabelText('选择插件压缩包'), { target: { files: [archive()] } });
-    await userEvent.click(within(dialog).getByRole('checkbox', { name: /本机对话/ }));
+    await userEvent.click(within(dialog).getByRole('checkbox', { name: /员工电脑/ }));
     expect(within(dialog).queryByText(/没有容器隔离/)).not.toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole('button', { name: '上传' }));
     await waitFor(() => expect(calls.find('POST', `${B}/plugins/uploads`)).toHaveLength(1));
     expect(calls.find('POST', `${B}/plugins/uploads`)[0]?.query.get('targets')).toBe('cloud');
 
-    await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: '删除' }));
     await userEvent.click(await screen.findByRole('button', { name: '删除' }));
     await waitFor(() => expect(calls.find('DELETE', `${B}/plugins/uploads/${SHARED.id}`)).toHaveLength(1));
@@ -322,7 +326,7 @@ describe('管理后台的插件页', () => {
     const dialog = await screen.findByRole('dialog');
     fireEvent.change(within(dialog).getByLabelText('选择插件压缩包'), { target: { files: [archive()] } });
     await userEvent.click(within(dialog).getByRole('button', { name: '上传' }));
-    expect(await screen.findByText(/只适用于本机对话：会直接往宿主的磁盘写文件/)).toBeInTheDocument();
+    expect(await screen.findByText(/仅桌面端可用。会直接往宿主的磁盘写文件/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: 'expense-check' }));
     expect(await screen.findByText('不能给云端对话用')).toBeInTheDocument();
     expect(screen.getByText('只改界面的插件装上没有效果')).toBeInTheDocument();
@@ -347,7 +351,7 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     expect(await screen.findByText(/正在从 npm 下载/)).toBeInTheDocument();
-    expect(screen.getByText('下载后判定')).toBeInTheDocument();
+    expect(screen.getAllByText('待检查')).toHaveLength(2);
     expect(screen.getByText(/新版本 2.0.0 没通过.*带了原生组件/)).toBeInTheDocument();
     await userEvent.click(screen.getByRole('button', { name: '从 npm 添加' }));
     const dialog = await screen.findByRole('dialog');
@@ -375,7 +379,7 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('expense-check')).closest('tr')!;
-    await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: '设置使用范围' }));
     const dialog = await screen.findByRole('dialog');
     expect(within(dialog).getAllByText('全体成员').length).toBeGreaterThan(0);
@@ -402,7 +406,7 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('expense-check')).closest('tr')!;
-    await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: '设置使用范围' }));
     const dialog = await screen.findByRole('dialog');
     await userEvent.click(within(dialog).getByRole('button', { name: '全体成员' }));
@@ -438,7 +442,7 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('长任务目标')).closest('tr')!;
-    await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: '设置使用范围' }));
     const dialog = await screen.findByRole('dialog');
     expect(dialog.querySelector('.kw-tiered-users')).toBeNull();
@@ -476,7 +480,7 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />);
     const row = (await screen.findByText('expense-check')).closest('tr')!;
-    await userEvent.click(within(row).getByRole('button', { name: /更多操作/ }));
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
     await userEvent.click(await screen.findByRole('menuitem', { name: '改分类' }));
     const dialog = await screen.findByRole('dialog', { name: '「expense-check」的分类' });
     await userEvent.click(within(dialog).getByRole('button', { name: '效率' }));
@@ -499,7 +503,7 @@ describe('管理后台的插件页', () => {
       [`PUT ${B}/plugins/settings`]: jsonResponse(SETTINGS),
     });
     renderWithApp(<PluginsPage />);
-    await userEvent.click(await screen.findByRole('tab', { name: '成员插件' }));
+    await userEvent.click(await screen.findByRole('tab', { name: '安装策略' }));
     const row = (await screen.findByText('my-weekly')).closest('tr')!;
     expect(within(row).getByText('用到文件接口、执行命令')).toBeInTheDocument();
     expect(await within(row).findByText('王芳')).toBeInTheDocument();
@@ -537,7 +541,7 @@ describe('管理后台的插件页', () => {
       [`POST ${B}/plugins/uploads/*/adopt`]: jsonResponse(SHARED, 201),
     });
     renderWithApp(<PluginsPage />);
-    await userEvent.click(await screen.findByRole('tab', { name: '成员插件（1 个待审核）' }));
+    await userEvent.click(await screen.findByRole('tab', { name: '发布审核（1 个待审核）' }));
     const waiting = await screen.findByRole('region', { name: '待审核' });
     expect(within(waiting).getByText('部门报销台账')).toBeInTheDocument();
     expect(within(waiting).queryByText('my-weekly')).not.toBeInTheDocument();
@@ -603,9 +607,11 @@ describe('管理后台的插件页', () => {
     });
     renderWithApp(<PluginsPage />, { route: '/admin/plugins?tab=members' });
     await screen.findByText('部门报销台账');
+    await userEvent.click(screen.getByRole('tab', { name: '安装策略' }));
     const own = screen.getByRole('region', { name: '成员自己装的' });
     expect(within(own).getByText(/提交已退回/)).toBeInTheDocument();
     expect(within(own).queryByRole('button', { name: '退回' })).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole('tab', { name: /发布审核/ }));
     const waiting = screen.getByRole('region', { name: '待审核' });
     await userEvent.click(within(waiting).getByRole('button', { name: '退回' }));
     const dialog = await screen.findByRole('dialog', { name: '退回「部门报销台账」' });
@@ -625,11 +631,33 @@ describe('管理后台的插件页', () => {
 });
 
 describe('上传的插件的试装结果', () => {
+  it('只对已上架且可用的整页显示设置侧栏入口', async () => {
+    const app = { ...SHARED, page: { client: { places: ['page'] } }, trial_passed: false };
+    routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse({
+        ...NO_UPLOADS,
+        plugins: [
+          app,
+          { ...app, id: 'pi_b', title: '待检查', mode: 'on', targets: ['cloud'] },
+          { ...app, id: 'pi_c', title: '本机工具', mode: 'on', targets: ['device'] },
+          { ...app, id: 'pi_d', title: '试装失败', mode: 'on', status: 'failed' },
+        ],
+      }),
+    });
+    renderWithApp(<PluginsPage />);
+    const link = await screen.findByRole('link', { name: '设置侧栏入口' });
+    expect(link.closest('tr')).toHaveTextContent('本机工具');
+    expect(link).toHaveAttribute('href', '/admin/sidebar-menu');
+  });
+
   it('管理页：正在试装的、没通过的在名字下面写明，详情里有试装结果和新增的工具；试装中隔一会儿刷新', async () => {
     const passed = {
       ...SHARED,
       id: 'pi_' + 'c'.repeat(32),
       name: 'stamp',
+      trial_passed: true,
       tools: ['kw_stamp', 'stamp_confirm'],
       title: '盖章台',
       capabilities: ['official-config'],
@@ -671,5 +699,91 @@ describe('上传的插件的试装结果', () => {
     expect(within(sheet).getByText('confirm')).toBeInTheDocument();
     expect(within(sheet).getByText('api.example.com')).toBeInTheDocument();
     expect(within(sheet).getByText(/有自己的设置/)).toBeInTheDocument();
+  });
+});
+
+describe('历史插件的网页端状态与重新试装', () => {
+  it('旧包就绪但未试装，确认后保留当前版本，试装通过后刷新可用状态', async () => {
+    const path = `${B}/plugins/uploads/${SHARED.id}/trial`;
+    let submitted = false;
+    let done = false;
+    const calls = routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: () =>
+        jsonResponse({
+          ...NO_UPLOADS,
+          plugins: [
+            {
+              ...SHARED,
+              mode: 'on',
+              trial_passed: done,
+              update:
+                submitted && !done ? { version: SHARED.version, status: 'checking', retrial: true } : null,
+            },
+          ],
+        }),
+      [`POST ${path}`]: () => {
+        submitted = true;
+        return jsonResponse({}, 202);
+      },
+    });
+    renderWithApp(<PluginsPage />);
+    const row = (await screen.findByText('expense-check')).closest('tr')!;
+    expect(row).toHaveTextContent('待检查');
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '重新试装' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(calls.find('POST', path)).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole('button', { name: '重新试装' }));
+    expect(await screen.findByText('检查中')).toBeInTheDocument();
+    expect(calls.find('POST', path)).toHaveLength(1);
+    done = true;
+    await waitFor(() => expect(within(row).getAllByText('可用')).toHaveLength(2), { timeout: 5000 });
+    await userEvent.click(
+      within(screen.getByText('expense-check').closest('tr')!).getByRole('button', { name: /^管理「/ }),
+    );
+    await screen.findByRole('menuitem', { name: '改分类' });
+    expect(screen.queryByRole('menuitem', { name: '重新试装' })).not.toBeInTheDocument();
+  });
+
+  it('仅本机的旧包明确确认后才请求增加云端范围', async () => {
+    const path = `${B}/plugins/uploads/${SHARED.id}/trial`;
+    const calls = routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse({
+        ...NO_UPLOADS,
+        plugins: [{ ...SHARED, mode: 'on', targets: ['device'], trial_passed: false }],
+      }),
+      [`POST ${path}`]: jsonResponse({}, 202),
+    });
+    renderWithApp(<PluginsPage />);
+    const row = (await screen.findByText('expense-check')).closest('tr')!;
+    expect(row).toHaveTextContent('仅本机运行');
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: '试装并启用云端' }));
+    const dialog = await screen.findByRole('dialog');
+    expect(calls.find('POST', path)).toHaveLength(0);
+    await userEvent.click(within(dialog).getByRole('button', { name: '试装并启用云端' }));
+    expect(calls.find('POST', path)[0]?.query.get('enable_cloud')).toBe('true');
+  });
+
+  it('未开启试装时解释网页端不可用且不提供重新试装入口', async () => {
+    routeFetch({
+      ...ADMIN_EXTRA,
+      [`GET ${B}/plugins`]: jsonResponse({ plugins: [] }),
+      [`GET ${B}/plugins/uploads`]: jsonResponse({
+        ...NO_UPLOADS,
+        cloud_available: false,
+        plugins: [{ ...SHARED, mode: 'on', trial_passed: false }],
+      }),
+    });
+    renderWithApp(<PluginsPage />);
+    const row = (await screen.findByText('expense-check')).closest('tr')!;
+    expect(row).toHaveTextContent('检查已关闭');
+    await userEvent.click(within(row).getByRole('button', { name: /^管理「/ }));
+    await screen.findByRole('menuitem', { name: '改分类' });
+    expect(screen.queryByRole('menuitem', { name: '重新试装' })).not.toBeInTheDocument();
   });
 });

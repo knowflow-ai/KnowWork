@@ -141,3 +141,41 @@ async def test_s3_ensure_bucket_reports_other_errors():
                               expected_params={"Bucket": "kw-bucket"})
         with pytest.raises(BlobIntegrityError):
             await store.ensure_bucket()
+
+
+@pytest.mark.anyio
+async def test_preview_reads_only_requested_bytes_and_bounds_the_object(tmp_path):
+    from knowwork_server.byte_ranges import ByteRange
+
+    store = LocalBlobStore(tmp_path)
+    digest = await store.put(DATA)
+    part = await store.get_range(digest, ByteRange(2, 5), max_bytes=len(DATA))
+    assert (part.data, part.total, part.start, part.version) == (DATA[2:5], len(DATA), 2, digest)
+    assert (await store.get_range(digest, ByteRange(-3), max_bytes=len(DATA))).data == DATA[-3:]
+    with pytest.raises(BlobIntegrityError):
+        await store.get_range(digest, ByteRange(0, 1), max_bytes=len(DATA) - 1)
+    (tmp_path / "sha256" / digest[:2] / digest).write_bytes(b"broken")
+    with pytest.raises(BlobIntegrityError):
+        await store.get_range(digest, ByteRange(0, 1024), max_bytes=len(DATA))
+
+
+@pytest.mark.anyio
+async def test_s3_preview_reads_a_bounded_range():
+    from knowwork_server.byte_ranges import ByteRange
+
+    client = _client()
+    store = S3BlobStore(client, "kw-bucket")
+    args = {"Bucket": "kw-bucket", "Key": KEY}
+    with Stubber(client) as stub:
+        stub.add_response("get_object", {"Body": _body(DATA[1:4]), "ContentRange": f"bytes 1-3/{len(DATA)}"},
+                          {**args, "Range": "bytes=1-3"})
+        part = await store.get_range(DIGEST, ByteRange(1, 4), max_bytes=1024)
+        assert part.data == DATA[1:4] and part.total == len(DATA)
+        stub.add_response("get_object", {"Body": _body(DATA)}, {**args, "Range": "bytes=1-3"})
+        with pytest.raises(BlobIntegrityError):
+            await store.get_range(DIGEST, ByteRange(1, 4), max_bytes=1024)
+        stub.add_client_error("get_object", service_error_code="InvalidRange", http_status_code=416,
+                              expected_params={**args, "Range": "bytes=999-"})
+        stub.add_response("head_object", {"ContentLength": len(DATA)}, args)
+        empty = await store.get_range(DIGEST, ByteRange(999), max_bytes=1024)
+        assert not empty.data and empty.total == len(DATA)

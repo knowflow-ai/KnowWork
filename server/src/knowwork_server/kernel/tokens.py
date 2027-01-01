@@ -21,6 +21,15 @@ from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 TOOLS_AUDIENCE = "tools"  # 宿主工具桥回调业务服务内部工具接口
 
 
+@dataclass(frozen=True)
+class HostBinding:
+    """公开的分区和进程标识。续租凭据只留在宿主，不能随会话令牌分发。"""
+
+    partition: str
+    generation: int
+    epoch: str
+
+
 class TokenError(Exception):
     """令牌无效：格式、签名、受众或过期不符。对外只说无效，不说具体原因。"""
 

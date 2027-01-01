@@ -12,6 +12,9 @@ export interface PluginMenu {
   /** 插件给这个入口起的编号，也是整页的地址：/p/<编号> */
   readonly id: string;
   readonly label: string;
+  /** 没有显式菜单配置时只在插件页列出 */
+  readonly defaultHidden?: boolean;
+  readonly onDevice?: boolean;
 }
 
 export interface PlaceProps {

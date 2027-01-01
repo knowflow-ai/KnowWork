@@ -6,6 +6,7 @@
 对外只给固定文案，原始错误只写服务端日志。
 """
 
+import asyncio
 import hmac
 import json
 import logging
@@ -25,6 +26,7 @@ from ..kernel.contract import (
     MODEL_ALIAS_PATTERN,
     PRESET_PATTERN,
     CommandUnknown,
+    HostDraining,
     KernelError,
     ModelUnknown,
     QuestionAnswer,
@@ -45,12 +47,14 @@ from .models import Conversation
 from .organize import ConversationActive, ConversationArchived
 from .quota import QuotaExceeded
 from .replay import Outgoing, parse_cursor
+from .requests import RequestConflict
 from .scopes import ConversationScopes, ScopeClaim, ScopeRejected, ScopeUnavailable
 from .service import (
     MAX_PAGE,
     AttachmentUnavailable,
     ConversationNotFound,
     ConversationService,
+    PresetUnavailable,
     RunsOnDevice,
     UnknownModel,
 )
@@ -299,6 +303,8 @@ def runs_on_device() -> HTTPException:
 
 
 def upstream_error(error: Exception, action: str) -> HTTPException:
+    if isinstance(error, HostDraining):
+        return HTTPException(status_code=503, detail={"code": error.code, "message": str(error)})
     if isinstance(error, SessionBusy):
         return HTTPException(status_code=409, detail={"code": "session_busy", "message": "会话正忙，请稍后重试"})
     if isinstance(error, SessionNotFound):
@@ -324,10 +330,12 @@ def credential_error(error: Exception) -> HTTPException:
 
 # 准备这一轮时会拒的：云端发消息与设备上执行的对话开始一轮（扩展的路由）是同一套准备，错误也同一套说法
 TURN_REJECTIONS = (UnknownAnswerMode, MentionRejected, AnswerModeUnavailable, ScopeUnavailable, AttachmentUnavailable,
-                   UnknownModel, ProfileUnavailable, QuotaExceeded)
+                   UnknownModel, ProfileUnavailable, QuotaExceeded, PresetUnavailable)
 
 
 def turn_rejected(error: Exception) -> HTTPException:
+    if isinstance(error, PresetUnavailable):
+        return HTTPException(status_code=409, detail=str(error))
     if isinstance(error, QuotaExceeded):
         return HTTPException(status_code=429, detail=error.detail())
     if isinstance(error, UnknownAnswerMode):
@@ -365,12 +373,44 @@ def feedback_view(item: Feedback) -> dict:
     return {"runId": item.run_id, "rating": item.rating, "category": item.category, "note": item.note}
 
 
+def _admission(limit: int, queue_size: int, timeout: float):
+    """只限制新工作的投递阶段，排队时不占数据库连接、不写幂等回执。"""
+    slots = asyncio.Semaphore(limit)
+    pending = 0
+
+    async def admit():
+        nonlocal pending
+        busy = HTTPException(status_code=503, headers={"Retry-After": "2"},
+                             detail={"code": "runtime_overloaded", "message": "当前请求较多，本次未提交，请稍后重试"})
+        # 同一事件循环中先记总数再等待。取消和超时也必须退还名额。
+        if pending >= limit + queue_size:
+            raise busy
+        pending += 1
+        try:
+            try:
+                async with asyncio.timeout(timeout):
+                    await slots.acquire()
+            except TimeoutError as error:
+                raise busy from error
+            try:
+                yield
+            finally:
+                slots.release()
+        finally:
+            pending -= 1
+
+    return admit
+
+
 def build_router(service: ConversationService, current_actor: ActorDependency,
                  feedback: FeedbackStore | None = None, scopes: ConversationScopes | None = None,
-                 embedded: Embedded | None = None) -> APIRouter:
+                 embedded: Embedded | None = None, *, turn_concurrency: int = 0,
+                 turn_queue_size: int = 64, turn_queue_timeout: float = 8.0) -> APIRouter:
     """embedded：网页嵌入（channels/web.py）。没给时带着渠道的调用者新建对话一律 403。"""
     router = APIRouter(prefix="/api/workspaces/{workspace_id}/conversations")
     Who = Annotated[Actor, Depends(current_actor)]
+    admission = ([Depends(_admission(turn_concurrency, turn_queue_size, turn_queue_timeout), scope="function")]
+                 if turn_concurrency else [])
 
     async def views(items) -> list[dict]:
         states = await service.states.of([c.id for c in items])
@@ -381,6 +421,18 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             return await service.get(conversation_id=conversation_id, workspace_id=who.workspace_id, user_id=who.user_id)
         except ConversationNotFound as error:
             raise HTTPException(status_code=404, detail="会话不存在") from error
+
+    RequestKey = Annotated[str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._:-]{1,128}$")]
+
+    async def once(conversation: Conversation, who: Actor, key: str | None, operation: str,
+                   body: BaseModel | None, execute: Callable[[], Awaitable[dict]], target: str = "") -> dict:
+        payload = (who.user_id, who.channel_id, who.visitor, target, body.model_dump(mode="json") if body else None)
+        try:
+            return await service.requests.run(conversation, key, operation, payload, execute)
+        except HostDraining as error:
+            raise upstream_error(error, operation) from error
+        except RequestConflict as error:
+            raise HTTPException(status_code=409, detail=str(error)) from error
 
     async def embedded_mine(who: Actor) -> list[Conversation]:
         """从网页嵌入进来的人只看得到自己从这个渠道开的会话（公开访问时渠道账号是大家共用的）。"""
@@ -393,7 +445,7 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
                 continue
         return found
 
-    @router.post("", status_code=201)
+    @router.post("", status_code=201, dependencies=admission)
     async def create(body: CreateConversation, who: Who, request: Request):
         """新建对话"""
         # 个人助理的对话只由宿主收到主人的 IM 消息时经激活接口建（conversations/activation.py）：页面上自己建的那段会拿到
@@ -420,6 +472,8 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
                                                 source=EMBED_SOURCE if who.channel_id else "",
                                                 scope=body.scope.claim() if body.scope else None,
                                                 preset=body.preset)
+        except PresetUnavailable as error:
+            raise turn_rejected(error) from error
         except ScopeRejected as error:
             raise scope_rejected(error) from error
         except CREDENTIAL_ERRORS as error:
@@ -540,8 +594,9 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
         """取消归档"""
         return await organized(await service.set_archived(await owned(conversation_id, who), False))
 
-    @router.post("/{conversation_id}/messages", status_code=202)
-    async def send(conversation_id: str, body: SendMessage, who: Who, request: Request):
+    @router.post("/{conversation_id}/messages", status_code=202, dependencies=admission)
+    async def send(conversation_id: str, body: SendMessage, who: Who, request: Request,
+                   key: RequestKey = None):
         """发消息（提问或插话）"""
         conversation = await owned(conversation_id, who)
         if who.channel_id is not None and embedded is not None:
@@ -549,20 +604,26 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
                 await embedded.admit(who, client_ip(request))
             except Throttled as error:
                 raise HTTPException(status_code=429, detail=str(error)) from error
-        try:
-            message_id = await service.send(conversation, body.turn(), body.selection(),
-                                            tuple(body.attachments or ()), visitor=who.visitor)
-        except RunsOnDevice as error:
-            raise runs_on_device() from error
-        except TURN_REJECTIONS as error:
-            raise turn_rejected(error) from error
-        except ModelUnknown as error:
-            raise HTTPException(status_code=503, detail="这个模型暂时用不了，请稍后再试或换一个") from error
-        except CREDENTIAL_ERRORS as error:
-            raise credential_error(error) from error
-        except HOST_ERRORS as error:
-            raise upstream_error(error, "send") from error
-        return {"messageId": message_id}
+
+        async def execute() -> dict:
+            try:
+                message_id = await service.send(conversation, body.turn(), body.selection(),
+                                                tuple(body.attachments or ()), visitor=who.visitor)
+            except RunsOnDevice as error:
+                raise runs_on_device() from error
+            except TURN_REJECTIONS as error:
+                raise turn_rejected(error) from error
+            except ModelUnknown as error:
+                raise HTTPException(status_code=503, detail="这个模型暂时用不了，请稍后再试或换一个") from error
+            except CREDENTIAL_ERRORS as error:
+                raise credential_error(error) from error
+            except HostDraining:
+                raise
+            except HOST_ERRORS as error:
+                raise upstream_error(error, "send") from error
+            return {"messageId": message_id}
+
+        return await once(conversation, who, key, "send", body, execute)
 
     if feedback is not None:
         RunId = Annotated[str, Path(pattern=RUN_ID.pattern)]
@@ -612,18 +673,23 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
         await service.warm(await owned(conversation_id, who))
 
     @router.post("/{conversation_id}/cancel")
-    async def cancel(conversation_id: str, who: Who):
+    async def cancel(conversation_id: str, who: Who,
+                     key: RequestKey = None):
         """停止正在进行的回答
 
         排在下一轮的消息留着不发，等用户接着发（POST …/queue/resume）或删掉。"""
         conversation = await owned(conversation_id, who)
-        try:
-            result = await service.cancel(conversation, keep_queue=True)
-        except RunsOnDevice as error:
-            raise runs_on_device() from error
-        except HOST_ERRORS as error:
-            raise upstream_error(error, "cancel") from error
-        return {"settled": result.settled, "status": result.status}
+
+        async def execute() -> dict:
+            try:
+                result = await service.cancel(conversation, keep_queue=True)
+            except RunsOnDevice as error:
+                raise runs_on_device() from error
+            except HOST_ERRORS as error:
+                raise upstream_error(error, "cancel") from error
+            return {"settled": result.settled, "status": result.status}
+
+        return await once(conversation, who, key, "cancel", None, execute)
 
     @router.get("/{conversation_id}/commands")
     async def commands(conversation_id: str, who: Who):
@@ -653,7 +719,7 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             raise upstream_error(error, "read goal") from error
         return {"armed": armed}
 
-    @router.post("/{conversation_id}/commands")
+    @router.post("/{conversation_id}/commands", dependencies=admission)
     async def run_command(conversation_id: str, body: CommandBody, who: Who):
         """执行一行 / 命令
         直接作用在这段对话的智能体上，不发给模型、不算一轮；结果当场返回，也记进对话历史。"""
@@ -680,21 +746,26 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
         return [a.model_dump(exclude={"schema_version"}) for a in pending]
 
     @router.post("/{conversation_id}/approvals/{approval_id}")
-    async def decide(conversation_id: str, body: Decision, who: Who, approval_id: Annotated[str, APPROVAL_ID]):
+    async def decide(conversation_id: str, body: Decision, who: Who, approval_id: Annotated[str, APPROVAL_ID],
+                     key: RequestKey = None):
         """批准或拒绝一个操作"""
         conversation = await owned(conversation_id, who)
         annotate(allow=body.allow, scope=body.scope)
-        try:
-            await service.decide(conversation, approval_id, body.allow, remember=body.allow and body.scope == "session")
-        except RunsOnDevice as error:
-            raise runs_on_device() from error
-        except KernelError as error:
-            if error.status == 404:
-                raise HTTPException(status_code=404, detail="审批不存在或已结束") from error
-            raise upstream_error(error, "decide approval") from error
-        except (httpx.HTTPError, OSError) as error:
-            raise upstream_error(error, "decide approval") from error
-        return {"approvalId": approval_id, "allow": body.allow, "scope": body.scope}
+
+        async def execute() -> dict:
+            try:
+                await service.decide(conversation, approval_id, body.allow, remember=body.allow and body.scope == "session")
+            except RunsOnDevice as error:
+                raise runs_on_device() from error
+            except KernelError as error:
+                if error.status == 404:
+                    raise HTTPException(status_code=404, detail="审批不存在或已结束") from error
+                raise upstream_error(error, "decide approval") from error
+            except (httpx.HTTPError, OSError) as error:
+                raise upstream_error(error, "decide approval") from error
+            return {"approvalId": approval_id, "allow": body.allow, "scope": body.scope}
+
+        return await once(conversation, who, key, "decide", body, execute, approval_id)
 
     @router.get("/{conversation_id}/questions")
     async def questions(conversation_id: str, who: Who):
@@ -708,25 +779,30 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             "schema_version": True, "options": {"__all__": {"schema_version"}}}}}) for q in pending]
 
     @router.post("/{conversation_id}/questions/{question_id}")
-    async def answer(conversation_id: str, body: Answer, who: Who, question_id: Annotated[str, QUESTION_ID]):
+    async def answer(conversation_id: str, body: Answer, who: Who, question_id: Annotated[str, QUESTION_ID],
+                     key: RequestKey = None):
         """回答智能体的问题"""
         conversation = await owned(conversation_id, who)
         annotate(answers=len(body.answers))  # 回答内容可能敏感，审计只记题数
-        try:
-            await service.answer(conversation, question_id, body.contract())
-        except RunsOnDevice as error:
-            raise runs_on_device() from error
-        except CREDENTIAL_ERRORS as error:
-            raise credential_error(error) from error
-        except KernelError as error:
-            if error.code in QUESTION_ERRORS:
-                status, message = QUESTION_ERRORS[error.code]
-                log.info("answer question %s rejected by host: %s", question_id, error)
-                raise HTTPException(status_code=status, detail={"code": error.code, "message": message}) from error
-            raise upstream_error(error, "answer question") from error
-        except (httpx.HTTPError, OSError) as error:
-            raise upstream_error(error, "answer question") from error
-        return {"questionId": question_id}
+
+        async def execute() -> dict:
+            try:
+                await service.answer(conversation, question_id, body.contract())
+            except RunsOnDevice as error:
+                raise runs_on_device() from error
+            except CREDENTIAL_ERRORS as error:
+                raise credential_error(error) from error
+            except KernelError as error:
+                if error.code in QUESTION_ERRORS:
+                    status, message = QUESTION_ERRORS[error.code]
+                    log.info("answer question %s rejected by host: %s", question_id, error)
+                    raise HTTPException(status_code=status, detail={"code": error.code, "message": message}) from error
+                raise upstream_error(error, "answer question") from error
+            except (httpx.HTTPError, OSError) as error:
+                raise upstream_error(error, "answer question") from error
+            return {"questionId": question_id}
+
+        return await once(conversation, who, key, "answer", body, execute, question_id)
 
     @router.get("/{conversation_id}/queue")
     async def queue(conversation_id: str, who: Who):
@@ -747,6 +823,8 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
             return await step
         except RunsOnDevice as error:
             raise runs_on_device() from error
+        except HostDraining:
+            raise
         except KernelError as error:
             if error.code in known:
                 status, message = known[error.code]
@@ -783,37 +861,50 @@ def build_router(service: ConversationService, current_actor: ActorDependency,
         await _host_call(service.stop_work(await owned(conversation_id, who), work_id), WORK_ERRORS, "stop work")
         return {"accepted": True}
 
-    async def _queue_step(conversation_id: str, who, item_id: str, action, text: str | None = None) -> dict:
+    async def _queue_step(conversation_id: str, who: Actor, item_id: str, action, key: str | None,
+                          body: QueueEdit | None = None) -> dict:
         conversation = await owned(conversation_id, who)
-        await _queue_call(service.update_queue(conversation, item_id, action, text))
-        return {"itemId": item_id}
 
-    @router.post("/{conversation_id}/queue/resume")
-    async def resume_queue(conversation_id: str, who: Who):
+        async def execute() -> dict:
+            await _queue_call(service.update_queue(conversation, item_id, action, body.text if body else None))
+            return {"itemId": item_id}
+
+        return await once(conversation, who, key, f"queue.{action}", body, execute, item_id)
+
+    @router.post("/{conversation_id}/queue/resume", dependencies=admission)
+    async def resume_queue(conversation_id: str, who: Who, key: RequestKey = None):
         """接着发排着的消息
 
         停止回答以后排着的消息留在排队栏里，这里从第一条开始按顺序发；没有排着的回 404。"""
-        await _queue_call(service.resume_queue(await owned(conversation_id, who)))
-        return {"accepted": True}
+        conversation = await owned(conversation_id, who)
+
+        async def execute() -> dict:
+            await _queue_call(service.resume_queue(conversation))
+            return {"accepted": True}
+
+        return await once(conversation, who, key, "queue.resume", None, execute)
 
     @router.patch("/{conversation_id}/queue/{item_id}")
-    async def edit_queued(conversation_id: str, body: QueueEdit, who: Who, item_id: Annotated[str, QUESTION_ID]):
+    async def edit_queued(conversation_id: str, body: QueueEdit, who: Who, item_id: Annotated[str, QUESTION_ID],
+                          key: RequestKey = None):
         """改一条排着的消息
 
         只改用户原话，跟着的附件、@ 照留；已经发出去的回 404。"""
-        return await _queue_step(conversation_id, who, item_id, "edit", body.text)
+        return await _queue_step(conversation_id, who, item_id, "edit", key, body)
 
     @router.delete("/{conversation_id}/queue/{item_id}")
-    async def remove_queued(conversation_id: str, who: Who, item_id: Annotated[str, QUESTION_ID]):
+    async def remove_queued(conversation_id: str, who: Who, item_id: Annotated[str, QUESTION_ID],
+                            key: RequestKey = None):
         """删掉一条排着的消息"""
-        return await _queue_step(conversation_id, who, item_id, "remove")
+        return await _queue_step(conversation_id, who, item_id, "remove", key)
 
     @router.post("/{conversation_id}/queue/{item_id}/steer")
-    async def steer_queued(conversation_id: str, who: Who, item_id: Annotated[str, QUESTION_ID]):
+    async def steer_queued(conversation_id: str, who: Who, item_id: Annotated[str, QUESTION_ID],
+                           key: RequestKey = None):
         """把一条排着的消息插话发送
 
         交给正在跑的这一轮（同回答过程中按 Ctrl/⌘ + 回车）；这一轮已经结束回 409。"""
-        return await _queue_step(conversation_id, who, item_id, "steer")
+        return await _queue_step(conversation_id, who, item_id, "steer", key)
 
     async def _question_step(conversation_id: str, who, question_id: str, step, label: str) -> None:
         """限时提问的认领与到时：题不在前台等了回 404（页面按对话状态收起），别的照作答处理。"""

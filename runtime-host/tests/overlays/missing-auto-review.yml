@@ -1,0 +1,3 @@
+# 模拟选用了 Auto，但审查插件没有激活。
+- id: auto-review
+  disabled: true

@@ -277,7 +277,15 @@ async function start(first: readonly PluginPage[]) {
     const menus = entries('sidebar.panellist')
       .filter(({ options }) => options.id)
       .toSorted((a, b) => (a.options.order ?? 0) - (b.options.order ?? 0))
-      .map((entry) => ({ id: entry.options.id!, label: labelOf(entry) }));
+      .map((entry) => {
+        const owner = pages.find((page) => page.name === entry.module);
+        return {
+          id: entry.options.id!,
+          label: labelOf(entry),
+          onDevice: owner?.onDevice,
+          ...(owner?.defaultHidden ? { defaultHidden: true } : {}),
+        };
+      });
     const keys = (slot: PluginSlot) => entries(slot).flatMap(({ options }) => options.key ?? []);
     // 一个插件登记了几个时用头一个
     const firstOf = (slot: PluginSlot, name: string) =>

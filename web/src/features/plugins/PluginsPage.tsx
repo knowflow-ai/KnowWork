@@ -1,9 +1,4 @@
-/**
- * 「插件」页（使用端，从侧栏主菜单进来，和「技能」并列），两个页签（方案 tech-design-plugin-market）：
- * - 市场：管理员上架给我的，自己装、自己卸；默认安装的也在，装了的按钮是「使用」；
- * - 已安装：默认安装的、从市场装的、自己装的，一个列表，来源写在名字下面。
- * 自己装插件只在桌面端（插槽 plugins.add），在右上角「添加」。网址里的 tab 指定打开哪一页，切换时跟着改；原来两个页签的地址照旧能用。
- */
+/** 个人入口默认先看已经安装的插件，市场和旧版链接仍可直达。 */
 import { useEffect, useRef } from 'react';
 import { useSearchParams } from 'react-router';
 import { Button } from '@openai/apps-sdk-ui/components/Button';
@@ -41,7 +36,7 @@ export default function PluginsPage() {
   const installer = uploads?.canInstall ? device : undefined;
   useInstallWhenFetched(rows.filter((row) => row.fetching).length);
   const wanted = params.get('tab') ?? '';
-  const tab = (OLD_TABS[wanted] ?? wanted) === 'installed' ? 'installed' : 'market';
+  const tab = (OLD_TABS[wanted] ?? wanted) === 'market' ? 'market' : 'installed';
   const open = (next: string) => setParams({ tab: next }, { replace: true });
 
   const body = (content: React.ReactNode) => {
@@ -52,23 +47,8 @@ export default function PluginsPage() {
   };
   const items = [
     {
-      key: 'market',
-      label: '市场',
-      children: body(
-        <CapabilityList
-          items={rows.filter((row) => row.market)}
-          matches={matches}
-          placeholder="搜索插件"
-          byCategory
-          empty={<Empty title="市场里还没有插件" description="管理员上架以后会出现在这里" />}
-        >
-          {(row) => <MarketCard row={row} onChanged={refresh} />}
-        </CapabilityList>,
-      ),
-    },
-    {
       key: 'installed',
-      label: '已安装',
+      label: '我的插件',
       children: body(
         <>
           {device && !installer ? (
@@ -94,11 +74,27 @@ export default function PluginsPage() {
         </>,
       ),
     },
+    {
+      key: 'market',
+      label: '插件市场',
+      children: body(
+        <CapabilityList
+          items={rows.filter((row) => row.market)}
+          matches={matches}
+          placeholder="搜索插件"
+          byCategory
+          group={{ label: '已安装', ids: new Set(rows.filter((row) => row.installed).map((row) => row.id)) }}
+          empty={<Empty title="市场里还没有插件" description="管理员上架以后会出现在这里" />}
+        >
+          {(row) => <MarketCard row={row} onChanged={refresh} />}
+        </CapabilityList>,
+      ),
+    },
   ];
   return (
     <AdminPage
       title="插件"
-      description="插件给智能体添上新的工具，有的还带自己的界面。"
+      description="打开常用应用，或在对话中使用工具。"
       actions={
         installer && uploads ? (
           <AddPluginMenu installer={installer} npmAvailable={uploads.npmAvailable} onAdded={refresh} />

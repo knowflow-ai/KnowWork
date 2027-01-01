@@ -19,7 +19,7 @@ class HostStorageUnit(Base):
 
     __tablename__ = "host_storage_unit"
 
-    name: Mapped[str] = mapped_column(String(64), primary_key=True)
+    name: Mapped[str] = mapped_column(String(100), primary_key=True)
     version: Mapped[int] = mapped_column(Integer)
     global_value: Mapped[Any] = mapped_column(JSONB, nullable=True)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
@@ -30,7 +30,7 @@ class HostStorageRecord(Base):
 
     __tablename__ = "host_storage_record"
 
-    unit: Mapped[str] = mapped_column(String(64), ForeignKey("host_storage_unit.name", ondelete="CASCADE"),
+    unit: Mapped[str] = mapped_column(String(100), ForeignKey("host_storage_unit.name", ondelete="CASCADE"),
                                       primary_key=True)
     table_name: Mapped[str] = mapped_column(String(64), primary_key=True)
     key: Mapped[str] = mapped_column(Text, primary_key=True)

@@ -1,7 +1,7 @@
 /**
  * 底部输入框，照 ChatGPT：大圆角白框，上面是待发的附件和 @ 的小标签，中间是会随内容长高的输入区，
  * 底部一行左边是附件与 @，右边是对话模型下拉（ModelSelect，聊天页才有）、停止与发送（深色圆形按钮）。附件可以点回形针选，
- * 也可以拖进来。
+ * 也可以拖进来，图片还可以直接粘贴。
  * 运行中照官方：回车 = 排队发送（followup，排在下一轮，输入框上方的排队栏里看得到），Ctrl/⌘ + 回车 = 插话发送（steer，
  * 交给正在跑的这一轮）；有排队消息时输入框空着按 Ctrl/⌘ + 回车，把排着的全部插话发送；显示停止按钮。
  * 打 @（或点 @ 按钮）弹出点名菜单（mentions/），选中的变成小标签；发出去以后小标签留着，这个对话后面每一问都带上，
@@ -21,6 +21,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type ClipboardEvent,
   type DragEvent,
   type KeyboardEvent,
   type ReactNode,
@@ -28,6 +29,7 @@ import {
 import { Button } from '@openai/apps-sdk-ui/components/Button';
 import { ArrowUp, AtSign, Play, PlusComposer, StopSm } from '@openai/apps-sdk-ui/components/Icon';
 import { Tooltip } from '@openai/apps-sdk-ui/components/Tooltip';
+import { clipboardFiles } from '@deepseek-ai/dsh-client-ui-conversation/src/client/input/file-intake.ts';
 import { QuotePreview } from '@deepseek-ai/dsh-client-ui-primitives/src/client/QuotePreview.tsx';
 import { withQuotes } from '../quotes';
 import { usePromptRecall } from '../hooks/usePromptRecall';
@@ -53,6 +55,7 @@ import { SLASH_MENU_ID, slashOptionId, useSlashMenu, type SlashCommands } from '
 import { claimedLine, takesInput, useCommandClaim } from '../mentions/useCommandClaim';
 import { MentionChips } from '../mentions/MentionChips';
 import { MentionMenu } from '../mentions/MentionMenu';
+import { BaseMentionPicker } from '../mentions/BaseMentionPicker';
 import type { FileReference } from '../sources';
 import { suggestMode } from '../mentions/suggest';
 import {
@@ -176,6 +179,14 @@ const NO_FILES_IN_QUICK = '快速问答不能带附件，去掉附件或切换�
 const PICK_TIP = '选这台电脑上的文件，写成 @路径交给智能体（不上传）';
 const UNPARSED = '有文件没能解析，已按原文件交给模型';
 const SETTLE_POLL_MS = 200;
+
+// 服务端按扩展名和文件内容一起校验，剪贴板里的截图可能没有文件名或扩展名。
+function nameClipboardImage(file: File): File {
+  if (file.name.includes('.')) return file;
+  const extension = file.type === 'image/png' ? 'png' : file.type === 'image/jpeg' ? 'jpg' : null;
+  if (!extension) return file;
+  return new File([file], `${file.name || '截图'}.${extension}`, { type: file.type });
+}
 
 const NOTES: Partial<Record<DraftAttachment['state'], Pick<AttachmentChip, 'note' | 'busy'>>> = {
   uploading: { note: '上传中', busy: true },
@@ -357,6 +368,8 @@ export function Composer({
   const placeCaret = (position: number) => {
     setCaret(position);
     requestAnimationFrame(() => {
+      // 快速进入点名分组后，上一帧安排的光标复位不能抢走搜索框焦点。
+      if (document.activeElement?.closest('[data-mention-picker]')) return;
       input.current?.focus();
       input.current?.setSelectionRange(position, position);
     });
@@ -449,9 +462,26 @@ export function Composer({
   };
 
   const addFiles = (incoming: readonly File[]) => {
+    if (disabled) return;
+    if (noFiles) {
+      toast.warning(noFiles.blocked);
+      return;
+    }
     const problem = draft.add(incoming);
     if (problem) toast.warning(problem);
     if (incoming.length > 0) onAttach?.(incoming.map((file) => file.name));
+  };
+  const onPaste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const data = event.clipboardData;
+    if (disabled || !data) return;
+    const files = data.items?.length ? clipboardFiles(data).files : [];
+    const images = (files.length ? files : Array.from(data.files ?? [])).filter((file) =>
+      file.type.startsWith('image/'),
+    );
+    if (!images.length) return;
+    // 图文一起复制时，让输入框按原来的选区和光标位置粘贴文字。
+    if (!data.types?.includes('text/plain')) event.preventDefault();
+    addFiles(images.map(nameClipboardImage));
   };
   // 插在光标处：前面不是空白就先空一格，后面跟一个空格。按输入框此刻的内容插（等桌面端回话的工夫用户可能又打了字）
   const insertAtCaret = (words: string) => {
@@ -488,8 +518,7 @@ export function Composer({
       if (files.length > 0) void insertMentions(() => dropFiles(files), '没能读出拖进来的文件');
       return;
     }
-    if (noFiles) toast.warning(noFiles.blocked);
-    else addFiles(files);
+    addFiles(files);
   };
 
   /** / 开头的一行：认得的命令就执行、认得的技能就变成小标签（后面的字照常发）；都不是就提示，不当提问发出去（同官方）。
@@ -722,7 +751,35 @@ export function Composer({
         ) : null}
         {/* @ 菜单贴着输入框弹出，不算上面那一行 */}
         <div className="kw-composer-main">
-          <MentionMenu menu={menu} />
+          {menu.open && menu.group === 'bases' && trigger ? (
+            <BaseMentionPicker
+              key={trigger.start}
+              bases={menu.options.bases}
+              query={trigger.query}
+              current={mentions}
+              onApply={(next) => {
+                setMentions(next);
+                setValue(withoutTrigger(value, trigger, caret));
+                menu.leave();
+                placeCaret(trigger.start);
+              }}
+              onBack={() => {
+                menu.leave();
+                placeCaret(caret);
+              }}
+              onCancel={() => {
+                menu.leave();
+                setValue(withoutTrigger(value, trigger, caret));
+                placeCaret(trigger.start);
+              }}
+              onDismiss={() => {
+                menu.leave();
+                setDismissed(trigger.start);
+              }}
+            />
+          ) : (
+            <MentionMenu menu={menu} onReturn={() => placeCaret(caret)} />
+          )}
           <SlashMenu menu={slashMenu} unopened={ownAccount ? unopened : []} />
           <div
             className={cx('kw-composer-box', dragging && 'is-dragging', disabled && 'is-disabled')}
@@ -810,8 +867,16 @@ export function Composer({
                 setCaret(event.target.selectionStart);
               }}
               onSelect={(event) => setCaret(event.currentTarget.selectionStart)}
-              onBlur={() => setDismissed(found?.start ?? null)}
+              onBlur={(event) => {
+                if (!(
+                  event.relatedTarget instanceof Element &&
+                  event.relatedTarget.closest('[data-mention-picker]')
+                )) {
+                  setDismissed(found?.start ?? null);
+                }
+              }}
               onFocus={() => setDismissed(null)}
+              onPaste={onPaste}
               onKeyDown={onKeyDown}
             />
             <div className="kw-composer-bar">

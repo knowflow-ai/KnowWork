@@ -931,7 +931,7 @@ def _question_reply(state: ProjectionState, payload: dict, seq: int, time: int) 
 
 # 宿主插件写进会话日志的事实（宿主 state.mjs 的 recordFact）：自动批准、插件用程序发起的提问、技能加载、技能门。还原成原来的帧
 # （kind 是事件类型、data 是事件内容），投影、技能运行事实照旧按它们认
-HOST_FACTS = frozenset({"approval/auto", "question/asked", "question/settled", "skill/loaded",
+HOST_FACTS = frozenset({"approval/auto", "approval/review", "question/asked", "question/settled", "skill/loaded",
                         "skill-gate/passed", "skill-gate/failed", "skill-gate/nudged"})
 # 宿主 12-04 起写官方插件记录（类型「plugin:knowwork/<原类型>」，带 ignorable，宿主 state.mjs 的 RECORD_PREFIX；不这样写
 # 官方从日志恢复会话时拒绝解读整份日志），先去掉前缀；以前直接写的原类型照样认

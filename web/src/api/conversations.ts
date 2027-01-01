@@ -1,4 +1,5 @@
 /** 会话接口封装（server/src/knowwork_server/conversations/api.py）。 */
+import { randomHex } from '../utils/randomId';
 import { ApiError, request, seg } from './http';
 import { mentionBody, type Mention } from './mentions';
 import { isRecord, listOf, str, text } from './parse';
@@ -184,7 +185,7 @@ export async function createConversation(
   first: FirstTurn = {},
   scope?: ScopeClaim,
   preset?: string,
-): Promise<{ readonly id: string; readonly title: string }> {
+): Promise<{ readonly id: string; readonly title: string; readonly preset?: string }> {
   const { answerMode, mentions = [] } = first;
   // 第一轮的回答方式：服务端按它定进不进「最近」（只在扩展页面里用的方式，例如扩展页面右栏里的对话，不进）
   const firstTurn = {
@@ -203,7 +204,12 @@ export async function createConversation(
   });
   const id = isRecord(body) ? text(body.id) : undefined;
   if (!id) throw new Error('服务返回的数据不完整，请稍后重试');
-  return { id, title: isRecord(body) ? (str(body.title) ?? '') : '' };
+  const selected = isRecord(body) ? str(body.preset) : undefined;
+  return {
+    id,
+    title: isRecord(body) ? (str(body.title) ?? '') : '',
+    ...(selected ? { preset: selected } : {}),
+  };
 }
 
 /** 看到了：turn 是页面上看到的最近结束的那一轮（结束那一行是服务端后台写的，可能还没落库），不给就读到服务端此刻的 */
@@ -339,9 +345,14 @@ export function turnRequest(value: string, mode: SendMode, extras: SendExtras = 
   };
 }
 
-export function sendMessage(conversationId: string, turn: TurnRequest): Promise<{ messageId: string }> {
+export function sendMessage(
+  conversationId: string,
+  turn: TurnRequest,
+  requestKey = randomHex(),
+): Promise<{ messageId: string }> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/messages`), {
     method: 'POST',
+    headers: { 'Idempotency-Key': requestKey },
     body: turn,
   });
 }
@@ -389,8 +400,11 @@ export function warmConversation(conversationId: string): Promise<unknown> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/warm`), { method: 'POST' });
 }
 
-export function cancelRun(conversationId: string): Promise<unknown> {
-  return request(workspacePath(`/conversations/${seg(conversationId)}/cancel`), { method: 'POST' });
+export function cancelRun(conversationId: string, requestKey = randomHex()): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/cancel`), {
+    method: 'POST',
+    headers: { 'Idempotency-Key': requestKey },
+  });
 }
 
 /** remember：批准并勾了「本会话内同类操作不再询问」，服务端记会话授权，之后同一工具不再弹审批。 */
@@ -399,9 +413,11 @@ export function decideApproval(
   approvalId: string,
   allow: boolean,
   remember = false,
+  requestKey = randomHex(),
 ): Promise<unknown> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/approvals/${seg(approvalId)}`), {
     method: 'POST',
+    headers: { 'Idempotency-Key': requestKey },
     body: allow && remember ? { allow, scope: 'session' } : { allow },
   });
 }
@@ -420,9 +436,11 @@ export function answerQuestion(
   conversationId: string,
   questionId: string,
   answers: readonly QuestionAnswer[],
+  requestKey = randomHex(),
 ): Promise<unknown> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/questions/${seg(questionId)}`), {
     method: 'POST',
+    headers: { 'Idempotency-Key': requestKey },
     body: { answers },
   });
 }
@@ -446,30 +464,49 @@ export async function questionDeadlines(conversationId: string): Promise<Readonl
 }
 
 /** 排队栏：改一条排在下一轮的消息的原话（跟着的附件、@ 照留）；已经发出去报 404 */
-export function editQueued(conversationId: string, itemId: string, text: string): Promise<unknown> {
+export function editQueued(
+  conversationId: string,
+  itemId: string,
+  text: string,
+  requestKey = randomHex(),
+): Promise<unknown> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/queue/${seg(itemId)}`), {
+    headers: { 'Idempotency-Key': requestKey },
     method: 'PATCH',
     body: { text },
   });
 }
 
 /** 排队栏：删掉一条排着的消息 */
-export function removeQueued(conversationId: string, itemId: string): Promise<unknown> {
+export function removeQueued(
+  conversationId: string,
+  itemId: string,
+  requestKey = randomHex(),
+): Promise<unknown> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/queue/${seg(itemId)}`), {
+    headers: { 'Idempotency-Key': requestKey },
     method: 'DELETE',
   });
 }
 
 /** 排队栏：把一条排着的消息插话发送（交给正在跑的这一轮）；这一轮结束了报 409 */
-export function steerQueued(conversationId: string, itemId: string): Promise<unknown> {
+export function steerQueued(
+  conversationId: string,
+  itemId: string,
+  requestKey = randomHex(),
+): Promise<unknown> {
   return request(workspacePath(`/conversations/${seg(conversationId)}/queue/${seg(itemId)}/steer`), {
+    headers: { 'Idempotency-Key': requestKey },
     method: 'POST',
   });
 }
 
 /** 停止以后接着发排着的消息；没有排着的报 404 */
-export function resumeQueue(conversationId: string): Promise<unknown> {
-  return request(workspacePath(`/conversations/${seg(conversationId)}/queue/resume`), { method: 'POST' });
+export function resumeQueue(conversationId: string, requestKey = randomHex()): Promise<unknown> {
+  return request(workspacePath(`/conversations/${seg(conversationId)}/queue/resume`), {
+    method: 'POST',
+    headers: { 'Idempotency-Key': requestKey },
+  });
 }
 
 /** 一件后台任务最近的输出；truncated 是前面还有、没给的 */

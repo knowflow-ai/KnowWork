@@ -12,7 +12,9 @@ import { pdfSource, previewKindOf } from './previewKind';
 import { parseSheets } from './sheets';
 
 vi.mock('./PdfView', () => ({
-  default: ({ data }: { data: ArrayBuffer }) => <div>PDF 阅读器：{new TextDecoder().decode(data)}</div>,
+  default: ({ data }: { data: ArrayBuffer | { pages: number } }) => (
+    <div>PDF 阅读器：{'pages' in data ? data.pages : new TextDecoder().decode(data)}</div>
+  ),
 }));
 vi.mock('./DocxView', () => ({
   default: ({ data }: { data: ArrayBuffer }) => <div>Word 原件：{new TextDecoder().decode(data)}</div>,
@@ -453,4 +455,23 @@ describe('文件预览', () => {
     expect(screen.getByText('这种文件不能在这里预览')).toBeInTheDocument();
     expect(screen.getAllByRole('link', { name: /下载/ }).length).toBeGreaterThan(0);
   });
+});
+
+it('提前打开的演示文稿会自动显示首批页，再接上完整版', async () => {
+  const url = '/api/documents/slides/preview';
+  const responses = [
+    jsonResponse({ version: null, pages: [] }, 202),
+    jsonResponse({ version: 'v1', pages: [3] }, 202),
+    jsonResponse({ version: 'v1', pages: [3, 3] }, 202),
+    new Response(null, { status: 503 }),
+    new Response('full'),
+  ];
+  const calls = routeFetch({ [`GET ${url}`]: () => responses.shift()! });
+  const file = { ...serverFile({ name: '报告.pptx', url: URL_DOCX }), pdfRangeUrl: url };
+  renderWithApp(<FilePreview file={file} onClose={() => undefined} />);
+  expect(await screen.findByText(/正在准备预览/)).toBeInTheDocument();
+  expect(await screen.findByText('PDF 阅读器：3', {}, { timeout: 3000 })).toBeInTheDocument();
+  expect(await screen.findByText('PDF 阅读器：6', {}, { timeout: 3000 })).toBeInTheDocument();
+  expect(await screen.findByText('PDF 阅读器：full', {}, { timeout: 4500 })).toBeInTheDocument();
+  expect(calls.find('GET', url)).toHaveLength(5);
 });

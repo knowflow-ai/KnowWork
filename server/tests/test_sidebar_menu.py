@@ -51,6 +51,20 @@ async def test_admin_saves_and_resets_for_one_workspace(env):
     assert (await http.get(path, headers=by("alice"))).json() == {"items": None}
 
 
+async def test_names_belong_to_workspace_and_survive_reordering(env):
+    path, other, http = env
+    items = [{"key": "@new-chat", "place": "main", "label": "开始会话"},
+             {"key": "/p/report", "place": "more", "label": "报表"},
+             {"key": "@more", "place": "main", "label": "更多应用"}, *ITEMS]
+    body = [{**items[0], "label": "  开始会话  "}, *items[1:]]
+    saved = await http.put(path, json={"items": body}, headers=by("admin"))
+    assert saved.json() == {"items": items}
+    assert (await http.get(path, headers=by("alice"))).json() == {"items": items}
+    assert (await http.get(other, headers=by("alice"))).json() == {"items": None}
+    assert (await http.delete(path, headers=by("admin"))).status_code == 204
+    assert (await http.get(path, headers=by("alice"))).json() == {"items": None}
+
+
 async def test_members_cannot_change_it(env):
     path, _, http = env
     await http.put(path, json={"items": ITEMS}, headers=by("boss"))
@@ -62,6 +76,9 @@ async def test_members_cannot_change_it(env):
 @pytest.mark.parametrize("items", [
     [ITEMS[0], ITEMS[0]], [{"key": "//evil.example", "place": "main"}], [{"key": "https://evil.example", "place": "main"}],
     [{"key": "/library", "place": "top"}], [{"key": "/library"}],
+    [{"key": "@more", "place": "hidden", "label": "更多应用"}],
+    [{"key": "@new-chat", "place": "main"}], [{"key": "@unknown", "place": "main", "label": "菜单"}],
+    *[[{**ITEMS[0], "label": label}] for label in ("  ", "a\nb", "a\x00b", "字" * 25)],
     [{"key": f"/x{n}", "place": "main"} for n in range(201)]])
 async def test_bad_settings_are_rejected(env, items):
     path, _, http = env

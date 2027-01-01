@@ -30,7 +30,8 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from ..access.members import PLATFORM_WORKSPACE_ID
 from ..access.rls import set_workspace
-from ..attachments.mineru import HTTP_CLIENT_BACKENDS
+from ..attachments.mineru import HTTP_CLIENT_BACKENDS, MinerUError
+from ..attachments.mineru_v4 import discover
 from ..attachments.settings import AttachmentSettings
 from ..models.crypto import SecretBox, SecretError, last4
 from .kinds import SELF_HOSTED, ParserKind, ParserKinds
@@ -42,7 +43,8 @@ CACHE_SECONDS = 5.0
 SECRET_SCOPE = "document-parser"  # 加密时的关联数据：解不开别处的密文
 PROBE_TIMEOUT = 10.0
 Lang = Literal["ch", "en", "japan", "korean", "chinese_cht", "latin", "arabic", "cyrillic", "devanagari"]
-Backend = Literal["auto", "vlm-http-client", "hybrid-http-client", "pipeline"]  # attachments.mineru.CHOOSABLE_BACKENDS
+Backend = Literal["auto", "vlm-http-client", "hybrid-http-client", "pipeline",
+                  "v4-auto", "v4-flash", "v4-basic", "v4-standard", "v4-advanced"]
 AUTO = "auto"
 
 
@@ -106,6 +108,8 @@ class ProbeView:
     ok: bool
     message: str
     latency_ms: int
+    version: str | None = None
+    tiers: tuple[str, ...] = ()
 
 
 def _clean_url(value: str) -> str:
@@ -275,7 +279,7 @@ class DocumentParsers:
                 session.add(row)
             row.kind, row.enabled, row.lang = body.kind, body.enabled, body.lang
             row.base_url = registered.base_url if registered is not None else body.base_url
-            row.server_url = None if registered is not None else body.server_url or None
+            row.server_url = None if registered or body.backend.startswith("v4-") else body.server_url or None
             row.backend = AUTO if registered is not None else body.backend
             row.max_concurrency, row.updated_by = body.max_concurrency, actor
             if key is not None or switched:  # 换了部署方式又没给新令牌：原来的清掉
@@ -291,7 +295,7 @@ class DocumentParsers:
             registered = self._registered(body.kind)
         except ParserError as error:
             return ProbeView(False, error.message, 0)
-        api_key = body.api_key.strip() if body.api_key else await self._saved_key(body.kind)
+        api_key = body.api_key.strip() if body.api_key is not None else await self._saved_key(body.kind)
         if registered is not None:
             return await self._probe_registered(registered, api_key)
         headers = {"Authorization": f"Bearer {api_key}"} if api_key else {}
@@ -300,6 +304,28 @@ class DocumentParsers:
             client = self._http or httpx.AsyncClient(timeout=PROBE_TIMEOUT)
             try:
                 response = await client.get(f"{body.base_url}/openapi.json", headers=headers, timeout=PROBE_TIMEOUT)
+                try:
+                    schema = response.json() if response.is_success else {}
+                    paths = schema.get("paths") if isinstance(schema, dict) else None
+                except ValueError:
+                    paths = None
+                if isinstance(paths, dict) and ("/tasks" in paths or "/file_parse" in paths):
+                    return ProbeView(True, "连接正常，MinerU 3.x", self._elapsed(started), "3.x")
+                # 4.5.8 可关闭 OpenAPI，健康接口的 version 才是发布版本。
+                try:
+                    v4 = await discover(client, body.base_url, headers)
+                except MinerUError as error:
+                    return ProbeView(False, error.message, self._elapsed(started))
+                if v4:
+                    # health 和 tiers 是公开端点，令牌错误不能显示连接正常。
+                    usage = await client.get(f"{body.base_url}/v1/usage", headers=headers, timeout=PROBE_TIMEOUT)
+                    if usage.status_code in (401, 403):
+                        return ProbeView(False, "服务要求令牌，或令牌不对", self._elapsed(started))
+                    if not usage.is_success:
+                        return ProbeView(False, f"解析服务用量接口返回 HTTP {usage.status_code}，请检查服务和网关配置",
+                                         self._elapsed(started))
+                    return ProbeView(True, f"MinerU {v4.version} 可访问，Office 原件使用 Flash",
+                                     self._elapsed(started), v4.version, v4.tiers)
             finally:
                 if self._http is None:
                     await client.aclose()
@@ -311,14 +337,7 @@ class DocumentParsers:
             return ProbeView(False, "服务要求令牌，或令牌不对", elapsed)
         if response.status_code != 200:
             return ProbeView(False, f"服务返回了 HTTP {response.status_code}，看起来不是 MinerU 的接口地址", elapsed)
-        try:
-            paths = response.json().get("paths", {})
-        except ValueError:
-            paths = {}
-        if not any(path in paths for path in ("/tasks", "/file_parse")):
-            return ProbeView(False, "连上了，但没找到 MinerU 的解析接口（/tasks 或 /file_parse），确认是 MinerU 3.x 的 API 地址",
-                             elapsed)
-        return ProbeView(True, "连接正常", elapsed)
+        return ProbeView(False, "未识别到支持的 MinerU 服务，请确认是 3.x 或 4.5.8 的 API 地址", elapsed)
 
     async def _probe_registered(self, kind: ParserKind, api_key: str | None) -> ProbeView:
         if not api_key:

@@ -52,6 +52,7 @@ const SENTENCES: Readonly<Record<string, string>> = {
   'plugin.upload': '上传了空间插件',
   'plugin.update': '修改了空间插件',
   'plugin.delete': '删除了空间插件',
+  'plugin.trial': '重新试装了空间插件',
   'plugin.adopt': '把个人插件转成了空间插件',
   'plugin.settings_update': '修改了插件管控',
   'plugin.page_call': '在插件页面上做了一次操作',
